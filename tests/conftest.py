@@ -51,3 +51,62 @@ def settings_file(tmp_path: Path):
         return path
 
     return write
+
+
+def write_dictionary(path: Path, rows, headers=("Account Number", "Account ID")) -> Path:
+    """Write an Excel account dictionary.
+
+    rows is a list of (number, id) tuples. A number given as str is stored as
+    text (keeps leading zeros); given as int it is stored as a number, the way
+    Excel often stores pasted account numbers.
+    """
+    import openpyxl
+
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(list(headers))
+    for row in rows:
+        sheet.append(list(row))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    workbook.save(path)
+    return path
+
+
+def read_dictionary(path: Path):
+    """Return the dictionary's data rows as a list of (number, id) tuples."""
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(path)
+    rows = [tuple(r) for r in workbook.worksheets[0].iter_rows(min_row=2, values_only=True)]
+    workbook.close()
+    return rows
+
+
+SAMPLE_ROWS = [("000012345", "ACC001"), ("000023456", "ACC002"), ("000034567", "ACC003")]
+
+
+@pytest.fixture
+def dictionary_path(tmp_path: Path) -> Path:
+    """A dictionary file holding the three sample rows from the user's example."""
+    return write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+
+
+@pytest.fixture
+def make_settings(tmp_path: Path, dictionary_path: Path):
+    """Return a function building Settings (defaults + keyword overrides).
+
+    The dictionary points at the sample dictionary and output goes to
+    tmp_path/out, unless overridden.
+    """
+    from dataclasses import replace
+
+    from scrubber.settings import load_settings
+
+    def build(**changes):
+        ini = tmp_path / "test-settings.ini"
+        ini.write_text("", encoding="utf-8")
+        settings = load_settings(ini)
+        settings = replace(settings, dictionary=dictionary_path, output_folder=tmp_path / "out")
+        return replace(settings, **changes)
+
+    return build

@@ -20,6 +20,14 @@ KEY RULES
       the caller says it sits under an SSN column header.
     * Numbers that can never be SSNs (area 000, 666 or 9xx, group 00, serial
       0000) are ignored, which removes many false positives.
+    * An account number already in the dictionary is found anywhere. A NEW
+      account number (6-17 digits by default) is found only when an account
+      keyword is just before it with no exclude word (phone, date, ...) in
+      between, when it follows another account number in a list
+      ("Accounts: 12345678, 23456789"), or when the caller says it sits under
+      an account column header.
+    * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
+      (01/15/2024) are never account candidates.
 """
 
 from __future__ import annotations
@@ -27,7 +35,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Iterable, List
+from typing import Callable, Iterable, List
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -48,12 +56,14 @@ class Finding:
     start, end  character positions in the text (Python slice: text[start:end])
     kind        "ssn" or "account"
     text        the original characters, exactly as they appear
+    known       True for an account number already in the dictionary
     """
 
     start: int
     end: int
     kind: str
     text: str
+    known: bool = False
 
 
 def digits_only(text: str) -> str:
@@ -81,52 +91,169 @@ def is_valid_ssn(digits: str) -> bool:
     return group != "00" and serial != "0000"
 
 
-def keyword_before(text: str, position: int, keywords: Iterable[str], window: int) -> bool:
+def _word_pattern(keyword: str) -> str:
+    """Regex for keyword as a whole word: no letter or digit touching it.
+
+    A plural "s" is allowed, so "accounts" matches the keyword "account".
+    """
+    return r"(?<![a-z0-9])" + re.escape(keyword) + r"s?(?![a-z0-9])"
+
+
+def contains_keyword(text: str, keywords: Iterable[str]) -> bool:
+    """True if any keyword appears in text as a whole word (case ignored).
+
+    Used for column headers: "Account Number" contains "account".
+    """
+    lowered = text.lower()
+    return any(re.search(_word_pattern(k), lowered) for k in keywords)
+
+
+def keyword_before(text: str, position: int, keywords: Iterable[str], window: int,
+                   exclude: Iterable[str] = ()) -> bool:
     """True if one of the keywords ends within `window` characters before position.
 
-    The text between the keyword and the number must contain no digits, so
-    "SSN 078-05-1120, phone 5551234567" does not tie "SSN" to the phone.
+    The text between the keyword and the number (the "gap") must:
+      * contain no digits, so "SSN 078-05-1120, phone 5551234567" does not
+        tie "SSN" to the phone number;
+      * contain none of the exclude words, so "Account holder phone:
+        5551234567" is not an account number.
     Matching ignores case, and a keyword must be a whole word ("ssn" is not
-    found inside "lessness").
+    found inside "classnames").
     """
     start = max(0, position - window)
     before = text[start:position].lower()
+    exclude = tuple(exclude)
     for keyword in keywords:
-        # Whole-word match: no letter or digit right before or after it.
-        pattern = r"(?<![a-z0-9])" + re.escape(keyword) + r"(?![a-z0-9])"
-        for match in re.finditer(pattern, before):
+        for match in re.finditer(_word_pattern(keyword), before):
             gap = before[match.end():]
-            if not any(ch.isdigit() for ch in gap):
-                return True
+            if any(ch.isdigit() for ch in gap):
+                continue
+            if exclude and contains_keyword(gap, exclude):
+                continue
+            return True
     return False
 
 
-def find_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
-    """Find every SSN in text.
+def find_formatted_ssns(text: str) -> List[Finding]:
+    """Find SSNs written with separators (123-45-6789 or 123 45 6789).
 
-    keywords       SSN keywords from settings (lower case).
-    column_is_ssn  True when the text sits under a column header containing
-                   an SSN keyword; then a plain 9-digit number needs no
-                   keyword of its own.
-
-    Returns findings in text order. Overlaps are impossible: the two
-    patterns can never match the same characters.
+    These are recognised by their shape alone; no keyword is needed.
     """
-    keywords = tuple(keywords)
     findings = []
-
-    # 1. Formatted SSNs are recognised by their shape alone.
     for match in SSN_FORMATTED.finditer(text):
         digits = digits_only(match.group(1) + match.group(3) + match.group(4))
         if is_valid_ssn(digits):
             findings.append(Finding(match.start(), match.end(), "ssn", match.group(0)))
+    return findings
 
-    # 2. Plain 9-digit numbers need a keyword or a column header.
+
+def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+    """Find plain 9-digit SSNs (123456789).
+
+    A plain 9-digit number is only an SSN when an SSN keyword is just before
+    it, or column_is_ssn is True (the text sits under an SSN column header).
+    """
+    keywords = tuple(keywords)
+    findings = []
     for match in NINE_DIGITS.finditer(text):
         if not is_valid_ssn(digits_only(match.group(0))):
             continue
         if column_is_ssn or keyword_before(text, match.start(), keywords, SSN_KEYWORD_WINDOW):
             findings.append(Finding(match.start(), match.end(), "ssn", match.group(0)))
+    return findings
 
+
+def find_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+    """Find every SSN in text: formatted ones plus keyword-marked plain ones.
+
+    keywords       SSN keywords from settings (lower case).
+    column_is_ssn  True when the text sits under a column header containing
+                   an SSN keyword.
+
+    Returns findings in text order. The two patterns can never match the same
+    characters, so there are no overlaps.
+    """
+    findings = find_formatted_ssns(text) + find_bare_ssns(text, keywords, column_is_ssn)
     findings.sort(key=lambda f: f.start)
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# Account numbers
+# ---------------------------------------------------------------------------
+
+# How far back (in characters) an account keyword may be from the number.
+ACCOUNT_KEYWORD_WINDOW = 40
+
+# A candidate account number. Two shapes:
+#   * groups of 4 digits separated by single spaces (1234 5678 9012), the
+#     only case where spaces may sit inside a number, so "account 12345678
+#     2024" is not read as one 12-digit number;
+#   * digits, optionally joined by single dashes (12345678, 0000-12345).
+# Before it: no letter/digit/_, '-', '/', '.', or currency sign, and not a
+# thousands group ("1,234,567"). After it: no letter/digit/_, '-', '/', and
+# no decimal or thousands part (".89", ",567").
+ACCOUNT_CANDIDATE = re.compile(
+    r"(?<![\w\-/.$€£¥])(?<!\d,)"
+    r"(?:\d{4}(?: \d{4})+(?: \d{1,4})?|\d+(?:-\d+)*)"
+    r"(?![\w\-/]|[.,]\d)"
+)
+
+# What may sit between two account numbers in a list: a separator word or
+# punctuation, nothing else ("12345678, 23456789", "12345678 and 23456789").
+LIST_CONNECTOR = re.compile(r"\s*(?:,|;|&|\band\b|\bor\b)?\s*", re.IGNORECASE)
+
+
+def _overlaps(start: int, end: int, spans: Iterable[Finding]) -> bool:
+    """True if [start, end) overlaps any finding's span."""
+    return any(start < f.end and f.start < end for f in spans)
+
+
+def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
+                  min_digits: int, max_digits: int,
+                  is_known: Callable[[str], bool],
+                  column_is_account: bool = False,
+                  skip: Iterable[Finding] = ()) -> List[Finding]:
+    """Find account numbers in text.
+
+    keywords / exclude     account keywords and exclude words from settings
+    min_digits/max_digits  length range for NEW account numbers
+    is_known               is_known(digits) -> True if the dictionary has it
+    column_is_account      the text sits under an account column header
+    skip                   spans already taken (SSNs); never matched again
+
+    A candidate is accepted when (checked in this order):
+      1. the dictionary already knows it (any length, any context);
+      2. it is the right length AND one of: the column is an account column;
+         it follows an accepted account number with only a list connector in
+         between; an account keyword is just before it.
+    """
+    keywords, exclude, skip = tuple(keywords), tuple(exclude), tuple(skip)
+    findings = []
+    chain_end = None  # end of the last accepted number, for lists
+
+    for match in ACCOUNT_CANDIDATE.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        if _overlaps(start, end, skip):
+            chain_end = None  # an SSN breaks a list of accounts
+            continue
+        digits = digits_only(raw)
+
+        if is_known(digits):
+            findings.append(Finding(start, end, "account", raw, known=True))
+            chain_end = end
+            continue
+
+        if not min_digits <= len(digits) <= max_digits:
+            chain_end = None
+            continue
+
+        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        if (column_is_account or in_list
+                or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude)):
+            findings.append(Finding(start, end, "account", raw))
+            chain_end = end
+        else:
+            chain_end = None
+
     return findings
