@@ -1,0 +1,5 @@
+# Libraries needed only to run the tests.
+-r requirements.txt
+python-docx==1.2.0   # Builds sample Word files inside the tests
+pytest==8.4.2
+pytest-cov==7.1.0

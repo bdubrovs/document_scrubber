@@ -1,0 +1,7 @@
+# Runtime libraries for the document scrubber.
+# Install once (needs internet):  pip install -r requirements.txt
+# After that the scrubber runs fully offline.
+openpyxl==3.1.5      # Excel .xlsx read/write (also reads the account dictionary)
+lxml==6.2.1          # Word .docx XML editing
+defusedxml==0.7.1    # Makes openpyxl parse XML safely (blocks XML bomb attacks)
+PyMuPDF==1.26.5      # PDF text extraction and true redaction (AGPL license)
