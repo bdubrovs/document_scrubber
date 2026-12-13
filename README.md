@@ -188,7 +188,7 @@ your terminal and any saved report keep what's printed.
 |---|---|---|
 | `.csv` | Every cell | Encoding, delimiter and line endings kept. Quoting may be tidied. |
 | `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments | Formatting kept. A changed formula gets a warning to check it. Charts may not survive (an openpyxl limit). |
-| `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked deletions, document title/author | Numbers split across bold/plain text are caught. Formatting kept. |
+| `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The saved file is re-checked part by part and deleted if anything is still readable. |
 | `.pdf` | Page text, form fields, sticky notes, bookmarks, document properties | **True redaction**: the original text is removed, not covered. The output is re-checked and deleted if anything is still readable. |
 
 Not handled:
@@ -196,8 +196,8 @@ Not handled:
   skipped and not copied. A PDF with some scanned pages is scrubbed and the
   scanned pages are named in a warning.
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
-- Excel sheet names, header/footer text and defined names; Word text inside
-  embedded objects.
+- Pictures, and embedded objects other than Excel/Word files: a warning
+  names them.
 
 PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.
 

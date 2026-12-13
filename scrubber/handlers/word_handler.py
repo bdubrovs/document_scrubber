@@ -5,86 +5,124 @@ WHERE IT SITS
     Called by cli.py through handlers.handler_for() for .docx files.
 
 DATA FLOW
-    A .docx is a zip of XML files. We copy every zip entry to the output
-    unchanged, except the parts that hold document text:
-        word/document.xml    body (paragraphs, tables, text boxes)
-        word/header*.xml     headers
-        word/footer*.xml     footers
-        word/footnotes.xml, word/endnotes.xml, word/comments.xml
-        docProps/core.xml    title, author, subject and similar properties
-    In each part, every paragraph's text pieces (w:t, and w:delText for
-    tracked deletions) are joined, scrubbed as one string, and the changes
-    are written back into the pieces.
+    A .docx is a zip of XML parts. Each entry is copied to the output, after:
+      1. Paragraph text (body, headers, footers, footnotes, endnotes,
+         comments, the glossary): each paragraph's pieces are joined and
+         scrubbed as one string, and the changes written back into the pieces.
+      2. Every XML part (including the ones above): every remaining text node
+         and attribute is scrubbed on its own. This covers field codes,
+         hyperlink targets, form-field defaults, picture alt text, document
+         properties (core, app, custom), content-control data (customXml),
+         charts and SmartArt.
+      3. Embedded Excel/Word files are scrubbed with their own handlers.
+         Other embedded objects and pictures can't be read: warnings say so.
+    Finally the saved file is re-read part by part (office_zip.verify_output);
+    if anything sensitive is still readable, the output is deleted.
 
 KEY RULES
-    * Word often splits one number across several pieces ("Acct 1234" bold +
-      "5678" plain). Scrubbing the joined paragraph text catches it; the
-      replacement goes into the piece where the number starts and the rest
-      of the number is removed from the following pieces, so formatting of
-      surrounding text is kept.
+    * Word often splits one number across pieces ("Acct 1234" bold + "5678"
+      plain). The replacement goes into the piece where the number starts
+      and the rest of the number is cut from later pieces, so formatting of
+      the surrounding text is kept.
+    * Tabs and line breaks join as a space/newline, and Word's non-breaking
+      hyphen as "-", so "SSN<tab>345-67-8901" reads as "SSN 345-67-8901".
+      If a number contains such a marker, the marker element is removed.
+    * Tracked changes are scrubbed twice: the text as it reads with changes
+      accepted, and as it read before (deleted text is still in the file).
     * Table cells below the first row use the first row's cell in the same
-      column as a header hint ("Account Number" marks the column).
-    * Tracked deletions are scrubbed too: deleted text is still inside the file.
-    * XML is parsed with entity expansion and network access turned off, and
-      zip entries above MAX_PART_BYTES are refused (protects against
-      malicious "zip bomb" or "XML bomb" files).
+      column as a header hint.
 """
 
 from __future__ import annotations
 
 import re
+import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple
 
 from lxml import etree
 
 from scrubber.handlers import FileResult
-from scrubber.scrub import TextScrubber
+from scrubber.handlers.office_zip import (
+    check_zip_limits,
+    is_xml_part,
+    safe_parser,
+    scrub_xml_part,
+    verify_output,
+)
+from scrubber.scrub import Replacement, TextScrubber
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
 
-# Zip parts holding body text, and the label used for them in the report.
-_TEXT_PARTS = re.compile(r"^word/(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
-_PROPERTIES_PART = "docProps/core.xml"
+# Parts holding paragraphs, and the report label for each.
+_PARAGRAPH_PARTS = re.compile(
+    r"^word/(glossary/)?(document|header\d*|footer\d*|footnotes|endnotes|comments)\.xml$")
 
-# Largest single zip entry we will read (uncompressed).
-MAX_PART_BYTES = 200 * 1024 * 1024
+# Elements holding paragraph text, and markers that stand for a character.
+_TEXT_TAGS = (W + "t", W + "delText")
+_MARKERS = {W + "tab": " ", W + "br": "\n", W + "cr": "\n",
+            W + "noBreakHyphen": "-", W + "softHyphen": ""}
+
+# Text inside these is only in one "view" of a tracked change.
+_INSERTED = (W + "ins", W + "moveTo")
+_DELETED = (W + "moveFrom",)
 
 
-def _safe_parser() -> etree.XMLParser:
-    """An XML parser that never expands entities or fetches anything."""
-    return etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False,
-                           load_dtd=False, dtd_validation=False)
+class _Piece:
+    """One piece of a paragraph's text: a w:t/w:delText element or a marker.
+
+    Markers (tab, break, non-breaking hyphen) stand for fixed text; they are
+    never edited, only removed when a replacement covers them.
+    """
+
+    def __init__(self, element):
+        self.element = element
+        self.is_marker = element.tag in _MARKERS
+        self.text = _MARKERS[element.tag] if self.is_marker else (element.text or "")
 
 
 def scrub_docx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
     """Scrub one .docx from source into target."""
+    check_zip_limits(source)
     result = FileResult()
+    pictures = 0
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(target, "w") as zout:
         for info in zin.infolist():
-            if info.file_size > MAX_PART_BYTES:
-                raise ValueError(f"{info.filename} is too large to process safely")
             data = zin.read(info)
-            match = _TEXT_PARTS.match(info.filename)
-            if match:
-                data = _scrub_text_part(data, match.group(1), scrubber, result)
-            elif info.filename == _PROPERTIES_PART:
-                data = _scrub_properties(data, scrubber, result)
+            name = info.filename
+            if is_xml_part(name):
+                data = _scrub_xml(name, data, scrubber, result)
+            elif name.startswith("word/embeddings/"):
+                data = _scrub_embedded(name, data, scrubber, result)
+            elif name.startswith("word/media/"):
+                pictures += 1
             # Same name, date and compression as the original entry.
             zout.writestr(info, data)
+    if pictures:
+        result.warnings.append(f"{pictures} picture(s) were not checked (text in images needs OCR)")
+    verify_output(target, result.replacements, scrubber.settings.min_digits)
     return result
 
 
+def _scrub_xml(name: str, data: bytes, scrubber: TextScrubber, result: FileResult) -> bytes:
+    """Paragraph pass (for paragraph parts), then the every-node pass."""
+    match = _PARAGRAPH_PARTS.match(name)
+    if match:
+        label = ("glossary " if match.group(1) else "") + (
+            "body" if match.group(2) == "document" else match.group(2))
+        data = _scrub_paragraphs(data, label, scrubber, result)
+    return scrub_xml_part(data, name, scrubber, result.replacements, skip_tags=_TEXT_TAGS)
+
+
 # ---------------------------------------------------------------------------
-# Body, header, footer, notes and comments parts
+# Paragraph text
 # ---------------------------------------------------------------------------
 
-def _scrub_text_part(data: bytes, part: str, scrubber: TextScrubber, result: FileResult) -> bytes:
+def _scrub_paragraphs(data: bytes, label: str, scrubber: TextScrubber, result: FileResult) -> bytes:
     """Scrub every paragraph in one XML part; return the new XML bytes."""
-    root = etree.fromstring(data, _safe_parser())
-    label = "body" if part == "document" else part
+    root = etree.fromstring(data, safe_parser())
     tables = list(root.iter(W + "tbl"))
     header_cache: Dict[Tuple[int, int], str] = {}
     paragraph_number = 0
@@ -98,66 +136,82 @@ def _scrub_text_part(data: bytes, part: str, scrubber: TextScrubber, result: Fil
             header = ""
         else:
             table, row_index, col_index = cell
-            table_number = tables.index(table) + 1
-            location = f"{label}, table {table_number}, row {row_index + 1}, cell {col_index + 1}"
-            header = _column_header(table, row_index, col_index, header_cache) if row_index > 0 else ""
+            location = (f"{label}, table {tables.index(table) + 1}, "
+                        f"row {row_index + 1}, cell {col_index + 1}")
+            header = _column_header(table, col_index, header_cache) if row_index > 0 else ""
 
-        pieces = _text_pieces(paragraph)
-        text = "".join(piece.text or "" for piece in pieces)
-        planned = scrubber.plan(text, location, column_header=header)
-        if planned:
-            _apply(pieces, planned)
-            result.replacements.extend(record for *_, record in planned)
-            changed = True
+        # View 1: the text with tracked changes accepted. View 2: the text as
+        # it was before (only differs when the paragraph has tracked changes).
+        for view in ("accepted", "original"):
+            pieces = _pieces(paragraph, view)
+            text = "".join(piece.text for piece in pieces)
+            planned = scrubber.plan(text, location, column_header=header)
+            if planned:
+                _apply(pieces, planned)
+                result.replacements.extend(record for *_, record in planned)
+                changed = True
 
     if not changed:
         return data  # untouched parts are copied byte-for-byte
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
 
 
-def _text_pieces(paragraph) -> List:
-    """The w:t / w:delText elements that belong to this paragraph itself.
+def _pieces(paragraph, view: str) -> List[_Piece]:
+    """The text pieces and markers that belong to this paragraph, in order.
 
-    Text boxes put whole paragraphs inside a paragraph; their text belongs to
-    the inner paragraph (handled on its own turn), so it's left out here.
+    view "accepted": leaves out deleted text (w:delText, w:moveFrom).
+    view "original": leaves out inserted text (w:ins, w:moveTo).
+    Text-box paragraphs nested inside this one are left out; they are
+    handled on their own turn.
     """
     pieces = []
-    for element in paragraph.iter(W + "t", W + "delText"):
-        owner = next(element.iterancestors(W + "p"), None)
-        if owner is paragraph:
-            pieces.append(element)
+    for element in paragraph.iter(*_TEXT_TAGS, *_MARKERS):
+        if next(element.iterancestors(W + "p"), None) is not paragraph:
+            continue
+        ancestors = {a.tag for a in element.iterancestors()}
+        if view == "accepted" and (element.tag == W + "delText" or ancestors & set(_DELETED)):
+            continue
+        if view == "original" and ancestors & set(_INSERTED):
+            continue
+        pieces.append(_Piece(element))
     return pieces
 
 
-def _apply(pieces: List, planned: List) -> None:
-    """Write replacements back into the text pieces of one paragraph.
+def _apply(pieces: List[_Piece], planned: List) -> None:
+    """Write replacements back into one paragraph's pieces.
 
     planned holds (start, end, new_text, record) positions in the joined text.
-    Each replacement goes into the piece where it starts; the rest of the
-    original number is cut out of any later pieces it spills into. Working
-    from the last replacement to the first keeps all earlier positions valid.
+    Each replacement goes into the text piece where it starts; the rest of
+    the original is cut from later pieces, and markers it covers are removed.
+    Working from the last replacement to the first keeps earlier positions
+    valid.
     """
-    texts = [piece.text or "" for piece in pieces]
-    # Where each piece starts and ends in the joined text, before any change.
-    spans = []
+    texts = [piece.text for piece in pieces]
+    spans = []  # where each piece starts and ends in the joined text
     position = 0
     for text in texts:
         spans.append((position, position + len(text)))
         position += len(text)
 
+    removed = set()
     for start, end, new_text, _ in reversed(planned):
         for i, (text_start, text_end) in enumerate(spans):
             if text_end <= start or text_start >= end:
-                continue  # this piece isn't part of the number
+                continue  # this piece isn't part of the value
+            if pieces[i].is_marker:
+                removed.add(i)  # e.g. a non-breaking hyphen inside an SSN
+                continue
             local_start = max(start, text_start) - text_start
             local_end = min(end, text_end) - text_start
             insert = new_text if text_start <= start < text_end else ""
             texts[i] = texts[i][:local_start] + insert + texts[i][local_end:]
 
-    for piece, text in zip(pieces, texts):
-        if piece.text != text:
-            piece.text = text
-            piece.set(XML_SPACE, "preserve")  # keep leading/trailing spaces
+    for i, (piece, text) in enumerate(zip(pieces, texts)):
+        if i in removed:
+            piece.element.getparent().remove(piece.element)
+        elif not piece.is_marker and piece.element.text != text:
+            piece.element.text = text
+            piece.element.set(XML_SPACE, "preserve")  # keep leading/trailing spaces
 
 
 def _table_cell(paragraph) -> Optional[Tuple[object, int, int]]:
@@ -169,41 +223,44 @@ def _table_cell(paragraph) -> Optional[Tuple[object, int, int]]:
     table = row.getparent()
     if row.tag != W + "tr" or table.tag != W + "tbl":
         return None  # unusual nesting (e.g. content controls); treat as body text
-    rows = table.findall(W + "tr")
-    cells = row.findall(W + "tc")
-    return table, rows.index(row), cells.index(cell)
+    return table, table.findall(W + "tr").index(row), row.findall(W + "tc").index(cell)
 
 
-def _column_header(table, row_index: int, col_index: int, cache: Dict) -> str:
+def _column_header(table, col_index: int, cache: Dict) -> str:
     """Text of the first-row cell in the same column (cached per table/column)."""
     key = (id(table), col_index)
     if key not in cache:
         first_row = table.find(W + "tr")
         cells = first_row.findall(W + "tc") if first_row is not None else []
-        if col_index < len(cells):
-            cache[key] = "".join(t.text or "" for t in cells[col_index].iter(W + "t"))
-        else:
-            cache[key] = ""
+        cache[key] = ("".join(t.text or "" for t in cells[col_index].iter(W + "t"))
+                      if col_index < len(cells) else "")
     return cache[key]
 
 
 # ---------------------------------------------------------------------------
-# Document properties (title, subject, author, keywords, description)
+# Embedded files
 # ---------------------------------------------------------------------------
 
-def _scrub_properties(data: bytes, scrubber: TextScrubber, result: FileResult) -> bytes:
-    """Scrub the text of every element in docProps/core.xml."""
-    root = etree.fromstring(data, _safe_parser())
-    changed = False
-    for element in root.iter():
-        if not isinstance(element.tag, str) or not element.text:
-            continue
-        name = etree.QName(element).localname
-        new_text, records = scrubber.scrub(element.text, f"document properties ({name})")
-        if records:
-            element.text = new_text
-            result.replacements.extend(records)
-            changed = True
-    if not changed:
+def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: FileResult) -> bytes:
+    """Scrub an embedded .xlsx/.docx with its own handler; warn for anything else.
+
+    Embedded workbooks hold the data behind charts and pasted tables, so they
+    can carry the same numbers as the document.
+    """
+    from scrubber.handlers.excel_handler import scrub_xlsx  # avoid an import cycle
+
+    suffix = PurePosixPath(name).suffix.lower()
+    handlers = {".xlsx": scrub_xlsx, ".docx": scrub_docx}
+    if suffix not in handlers:
+        result.warnings.append(f"embedded object {PurePosixPath(name).name} was NOT scrubbed")
         return data
-    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
+    with tempfile.TemporaryDirectory() as folder:
+        source, target = Path(folder) / f"in{suffix}", Path(folder) / f"out{suffix}"
+        source.write_bytes(data)
+        inner = handlers[suffix](source, target, scrubber)
+        prefix = f"embedded {PurePosixPath(name).name}: "
+        result.replacements.extend(
+            Replacement(r.kind, r.original, r.replacement, prefix + r.location, r.new_id)
+            for r in inner.replacements)
+        result.warnings.extend(prefix + w for w in inner.warnings)
+        return target.read_bytes()

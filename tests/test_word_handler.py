@@ -20,8 +20,8 @@ from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 
 from scrubber.dictionary import AccountDictionary
-from scrubber.handlers import word_handler
-from scrubber.handlers.word_handler import _apply, scrub_docx
+from scrubber.handlers import office_zip
+from scrubber.handlers.word_handler import _apply, _Piece, scrub_docx
 from scrubber.scrub import TextScrubber
 from tests.conftest import zip_text
 
@@ -108,7 +108,7 @@ def test_headers_footers_comments_properties(tmp_path, scrubber):
         assert original not in raw
     locations = {r.location for r in result.replacements}
     assert {"header1, paragraph 1", "footer1, paragraph 1", "comments, paragraph 1",
-            "document properties (title)"} <= locations
+            "docProps/core.xml"} <= locations
 
 
 # Scenario: a tracked deletion that still holds an SSN.
@@ -191,22 +191,195 @@ def test_xml_entities_not_expanded(tmp_path, scrubber):
 def test_oversized_part_refused(tmp_path, scrubber, monkeypatch):
     d = docx.Document()
     d.add_paragraph("x")
-    monkeypatch.setattr(word_handler, "MAX_PART_BYTES", 10)
+    monkeypatch.setattr(office_zip, "MAX_ENTRY_BYTES", 10)
     with pytest.raises(ValueError, match="too large"):
         run(tmp_path, scrubber, d)
 
 
-# Scenario: _apply with a replacement spanning three pieces and an empty one.
-# Protects: the splice logic in isolation.
+# Scenario: _apply with a replacement spanning three pieces, an empty piece
+# and a marker (non-breaking hyphen) in the middle.
+# Protects: the splice logic in isolation, including marker removal.
 # A failure means text is lost or duplicated around replacements.
 def test_apply_spans_pieces():
-    class Piece:
-        def __init__(self, text):
-            self.text, self.attrs = text, {}
+    paragraph = OxmlElement("w:p")
+    run_el = OxmlElement("w:r")
+    paragraph.append(run_el)
+    elements = []
+    for tag, text in [("w:t", "ab12"), ("w:t", ""), ("w:noBreakHyphen", None),
+                      ("w:t", "34"), ("w:t", "56cd")]:
+        element = OxmlElement(tag)
+        if text is not None:
+            element.text = text
+        run_el.append(element)
+        elements.append(element)
+    pieces = [_Piece(e) for e in elements]
+    _apply(pieces, [(2, 9, "X", None)])
+    assert "".join(t.text or "" for t in paragraph.iter(qn("w:t"))) == "abXcd"
+    assert not list(paragraph.iter(qn("w:noBreakHyphen")))
 
-        def set(self, key, value):
-            self.attrs[key] = value
 
-    pieces = [Piece("ab12"), Piece(""), Piece("34"), Piece("56cd")]
-    _apply(pieces, [(2, 8, "X", None)])
-    assert [p.text for p in pieces] == ["abX", "", "", "cd"]
+def _paragraph_xml(d, inner_xml):
+    """Append a paragraph built from raw WordprocessingML run XML."""
+    from docx.oxml import parse_xml
+    ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    d.element.body.append(parse_xml(f"<w:p {ns}>{inner_xml}</w:p>"))
+
+
+def _add_parts(path, parts):
+    """Rewrite a .docx adding or replacing zip parts {name: bytes}."""
+    data = {}
+    with zipfile.ZipFile(path) as zin:
+        infos = zin.infolist()
+        data = {i.filename: zin.read(i) for i in infos}
+    data.update(parts)
+    with zipfile.ZipFile(path, "w") as zout:
+        for name, content in data.items():
+            zout.writestr(name, content)
+
+
+# Scenario: a label and number separated by a tab or a line break, and an
+# SSN written with Word's non-breaking hyphens.
+# Protects: markers read as space/newline/hyphen, so the number isn't glued
+# to the label.
+# A failure means the most common form layout ("SSN<tab>number") leaks.
+def test_tabs_breaks_and_nonbreaking_hyphens(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, "<w:r><w:t>Employee SSN</w:t><w:tab/><w:t>345-67-8901</w:t></w:r>")
+    _paragraph_xml(d, "<w:r><w:t>Account Number</w:t><w:br/><w:t>98765432</w:t></w:r>")
+    _paragraph_xml(d, "<w:r><w:t>456</w:t><w:noBreakHyphen/><w:t>78</w:t>"
+                      "<w:noBreakHyphen/><w:t>9012</w:t></w:r>")
+    _, result, path = run(tmp_path, scrubber, d)
+    raw = zip_text(path)
+    assert "345-67-8901" not in raw and "98765432" not in raw and ">9012<" not in raw
+    assert len(result.replacements) == 3
+
+
+# Scenario: a tracked change that replaces one SSN with another.
+# Protects: both the deleted and the inserted SSN are scrubbed.
+# A failure means "deleted" SSNs (or new ones) survive tracked changes.
+def test_tracked_replacement(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, '<w:r><w:t xml:space="preserve">SSN: </w:t></w:r>'
+                      '<w:del w:id="1" w:author="x"><w:r><w:delText>123-45-6789</w:delText></w:r></w:del>'
+                      '<w:ins w:id="2" w:author="x"><w:r><w:t>234-56-7890</w:t></w:r></w:ins>')
+    _, result, path = run(tmp_path, scrubber, d)
+    raw = zip_text(path)
+    assert "123-45-6789" not in raw and "234-56-7890" not in raw
+    assert len(result.replacements) == 2
+
+
+# Scenario: text outside paragraphs: field codes, a simple field, a legacy
+# form-field default, picture alt text, app.xml, custom.xml, customXml data,
+# a glossary part and a hyperlink target.
+# Protects: every XML part and text attribute is scrubbed.
+# A failure means SSNs hide in parts users never see.
+def test_other_parts_and_attributes(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, '<w:r><w:instrText>HYPERLINK "https://x/?ssn=567-89-0123"</w:instrText></w:r>'
+                      '<w:fldSimple w:instr="MERGEFIELD ssn 678-90-1234"/>'
+                      '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:textInput>'
+                      '<w:default w:val="SSN 789-01-2345"/></w:textInput></w:ffData></w:fldChar></w:r>')
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {
+        "docProps/app.xml": b'<?xml version="1.0"?><Properties><Company>SSN 111-22-3333</Company></Properties>',
+        "docProps/custom.xml": b'<?xml version="1.0"?><Properties><p name="x">acct 000012345</p></Properties>',
+        "customXml/item1.xml": b'<?xml version="1.0"?><data><ssn>222-33-4444</ssn></data>',
+        "word/glossary/document.xml": (b'<?xml version="1.0"?><w:document xmlns:w="http://schemas.'
+                                       b'openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p>'
+                                       b'<w:r><w:t>SSN 333-44-5555</w:t></w:r></w:p></w:body></w:document>'),
+        "word/_rels/extra.xml.rels": (b'<?xml version="1.0"?><Relationships><Relationship Id="r9" '
+                                      b'Target="https://x/?ssn=444-55-6666" TargetMode="External"/>'
+                                      b'</Relationships>'),
+        "word/charts/chart1.xml": b'<?xml version="1.0"?><c><v>SSN 555-66-7777</v><pic descr="SSN 166-77-8888"/></c>',
+    })
+    target = tmp_path / "out.docx"
+    result = scrub_docx(source, target, scrubber)
+    raw = zip_text(target)
+    for original in ("567-89-0123", "678-90-1234", "789-01-2345", "111-22-3333", "000012345",
+                     "222-33-4444", "333-44-5555", "444-55-6666", "555-66-7777", "166-77-8888"):
+        assert original not in raw, original
+    locations = {r.location for r in result.replacements}
+    assert "glossary body, paragraph 1" in locations
+    assert "word/_rels/extra.xml.rels (Target)" in locations
+
+
+# Scenario: revision IDs and colours that look like numbers.
+# Protects: non-text attributes are never changed (that would corrupt the
+# file), even when they equal a dictionary number.
+# A failure means Word can't open the scrubbed file.
+def test_code_attributes_untouched(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, '<w:pPr><w:rPr><w:color w:val="000012"/></w:rPr></w:pPr>'
+                      '<w:r w:rsidR="00012345"><w:t>hi</w:t></w:r>')
+    _, result, path = run(tmp_path, scrubber, d)
+    assert result.replacements == [] and 'w:rsidR="00012345"' in zip_text(path)
+
+
+# Scenario: an embedded workbook (chart data), an embedded OLE object and a
+# picture.
+# Protects: embedded .xlsx is scrubbed with the Excel handler; what can't be
+# read is named in warnings.
+# A failure means chart data leaks or unread content goes unmentioned.
+def test_embedded_files_and_pictures(tmp_path, scrubber):
+    import io
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.append(["SSN"])
+    wb.active.append(["123-45-6789"])
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {"word/embeddings/Sheet1.xlsx": buffer.getvalue(),
+                        "word/embeddings/oleObject1.bin": b"\x00binary",
+                        "word/media/image1.png": b"\x89PNG"})
+    target = tmp_path / "out.docx"
+    result = scrub_docx(source, target, scrubber)
+    with zipfile.ZipFile(target) as archive:
+        inner = archive.read("word/embeddings/Sheet1.xlsx")
+    inner_path = tmp_path / "inner.xlsx"
+    inner_path.write_bytes(inner)
+    assert "123-45-6789" not in zip_text(inner_path)
+    assert result.replacements[0].location == "embedded Sheet1.xlsx: Sheet!A2"
+    assert "embedded object oleObject1.bin was NOT scrubbed" in result.warnings
+    assert "1 picture(s) were not checked (text in images needs OCR)" in result.warnings
+
+
+# Scenario: the post-save check finds a value still readable.
+# Protects: an unsafe output is deleted and the error names only the part.
+# A failure means a missed spot ships silently.
+def test_verify_deletes_unsafe_output(tmp_path, scrubber, monkeypatch):
+    d = docx.Document()
+    d.add_paragraph("SSN 078-05-1120")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    # Simulate a bug: the every-node pass stops scrubbing anything.
+    monkeypatch.setattr("scrubber.handlers.word_handler._scrub_paragraphs",
+                        lambda data, *a: data)
+    monkeypatch.setattr("scrubber.handlers.word_handler.scrub_xml_part",
+                        lambda data, *a, **k: data)
+    with pytest.raises(ValueError) as info:
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
+    assert "word/document.xml" in str(info.value) and "078" not in str(info.value)
+    assert not (tmp_path / "out.docx").exists()
+
+
+# Scenario: zip files with too many parts or too much total data.
+# Protects: zip bombs are refused before anything is unpacked.
+# A failure means a crafted file could fill the disk or memory.
+def test_zip_limits(tmp_path, scrubber, monkeypatch):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    monkeypatch.setattr(office_zip, "MAX_ENTRIES", 3)
+    with pytest.raises(ValueError, match="too many parts"):
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
+    monkeypatch.setattr(office_zip, "MAX_ENTRIES", 10_000)
+    monkeypatch.setattr(office_zip, "MAX_TOTAL_BYTES", 100)
+    with pytest.raises(ValueError, match="too large"):
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
