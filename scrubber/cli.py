@@ -7,8 +7,9 @@ WHERE IT SITS
 
 DATA FLOW
     1. Read the command line and settings.ini (flags override the file).
-    2. List the files to scrub (folders are searched, sub-folders included).
-    3. Load the account dictionary (dictionary mode only).
+    2. Load the account dictionary (dictionary mode only).
+    3. List the files to scrub (folders are searched, sub-folders included)
+       and check that no write can land on a protected file.
     4. Scrub each file into a hidden staging folder inside the output folder.
        A file that fails is reported; the others carry on.
     5. Save new dictionary rows (once, with a backup).
@@ -17,7 +18,10 @@ DATA FLOW
 
 KEY RULES
     * Original files are never written to. The run refuses to start if an
-      output file would land on an input file.
+      output file or the --report file would land on an input file, the
+      dictionary (or its lock/backups) or the settings file.
+    * SSNs and account numbers in file and folder names are scrubbed too, so
+      the output folder and the report never show them.
     * Steps 5-6 order matters: scrubbed files reference new dictionary IDs, so
       they are only published once the dictionary holding those IDs is saved.
       If anything crashes before that, the staging folder is deleted and the
@@ -39,13 +43,14 @@ import os
 import shutil
 import sys
 import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
-from scrubber.dictionary import AccountDictionary, DictionaryError
+from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
 from scrubber.handlers import FileResult, handler_for, supported_extensions
 from scrubber.report import FileReport, clean, format_report, safe_error, write_report_csv
-from scrubber.scrub import TextScrubber
+from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
@@ -72,8 +77,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dictionary", type=Path, help="Excel account dictionary")
     parser.add_argument("--out", type=Path, dest="output_folder", help="output folder")
     parser.add_argument("--mode", choices=("dictionary", "last3"), help="how to replace account numbers")
-    parser.add_argument("--show-originals", action="store_true", default=None,
-                        help="print full original numbers in the report (masked otherwise)")
+    parser.add_argument("--show-originals", action=argparse.BooleanOptionalAction, default=None,
+                        help="print full original numbers in the report (masked otherwise); "
+                             "--no-show-originals masks them even if settings.ini says yes")
     parser.add_argument("--report", type=Path, help="also write the report to this CSV file")
     parser.add_argument("--quiet", action="store_true", help="print only failures and the summary")
     return parser
@@ -84,8 +90,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         settings = _load_settings(args)
-        jobs = collect_jobs(args.inputs, settings)
         dictionary = _load_dictionary(settings)
+        scrubber = TextScrubber(settings, dictionary)
+        jobs = collect_jobs(args.inputs, settings, scrubber)
+        check_paths(jobs, settings, args.report)
     except (SettingsError, DictionaryError, UsageError) as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
@@ -94,12 +102,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("No files to scrub.")
         return EXIT_OK
 
-    scrubber = TextScrubber(settings, dictionary)
     settings.output_folder.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
     try:
-        reports = [_scrub_one(source, staging / relative, relative, scrubber)
-                   for source, relative in jobs]
+        reports = [_scrub_one(job, staging, scrubber) for job in jobs]
 
         dictionary_note = ""
         if dictionary is not None:
@@ -151,16 +157,33 @@ def _load_dictionary(settings: Settings) -> Optional[AccountDictionary]:
     return AccountDictionary.load(settings.dictionary, settings.new_id_prefix, settings.new_id_digits)
 
 
-def collect_jobs(inputs: List[Path], settings: Settings) -> List[Tuple[Path, Path]]:
-    """List (source file, output path relative to the output folder) pairs.
+@dataclass
+class Job:
+    """One file to scrub.
+
+    source   the original file
+    output   where its scrubbed copy goes, relative to the output folder,
+             with sensitive values already scrubbed out of every name in it
+    renamed  Replacements made in the file/folder names (for the report)
+    """
+
+    source: Path
+    output: Path
+    renamed: List[Replacement] = field(default_factory=list)
+
+
+def collect_jobs(inputs: List[Path], settings: Settings, scrubber: TextScrubber) -> List[Job]:
+    """List the files to scrub and where each scrubbed copy goes.
 
     Files given directly keep just their name; files found in a folder keep
-    their path inside that folder. Raises UsageError for missing inputs, an
-    output folder equal to an input folder, or two inputs that would write
-    the same output file.
+    their path inside that folder. A name holding an SSN or account number
+    ("Bob 234-56-7890.csv") is scrubbed too ("Bob XXX-XX-XXXX.csv"), so the
+    output folder and the report never show it.
+    Raises UsageError for a missing input or an output folder equal to an
+    input folder.
     """
     output = settings.output_folder.resolve()
-    jobs: List[Tuple[Path, Path]] = []
+    jobs: List[Job] = []
     for given in inputs:
         path = given.expanduser()
         if not path.exists():
@@ -169,19 +192,59 @@ def collect_jobs(inputs: List[Path], settings: Settings) -> List[Tuple[Path, Pat
             if path.resolve() == output:
                 raise UsageError("the output folder can't be the folder being scrubbed")
             for source in _walk(path, settings):
-                jobs.append((source, source.relative_to(path)))
+                jobs.append(_job(source, source.relative_to(path), scrubber))
         elif not _is_excluded(path, settings):
-            jobs.append((path, Path(path.name)))
-
-    seen = {}
-    for source, relative in jobs:
-        target = (output / relative).resolve()
-        if target == source.resolve():
-            raise UsageError(f"output would overwrite the original: {source}")
-        if target in seen:
-            raise UsageError(f"two inputs would write the same output file: {relative}")
-        seen[target] = source
+            jobs.append(_job(path, Path(path.name), scrubber))
     return jobs
+
+
+def _job(source: Path, relative: Path, scrubber: TextScrubber) -> Job:
+    """Build a Job, scrubbing each folder name and the file name (not its extension)."""
+    parts, renamed = [], []
+    *folders, filename = relative.parts
+    for folder in folders:
+        new_folder, records = scrubber.scrub(folder, "folder name")
+        parts.append(new_folder)
+        renamed.extend(records)
+    stem, suffix = Path(filename).stem, Path(filename).suffix
+    new_stem, records = scrubber.scrub(stem, "file name")
+    parts.append(new_stem + suffix)
+    renamed.extend(records)
+    return Job(source, Path(*parts), renamed)
+
+
+def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> None:
+    """Refuse to start if any write could land on a file we must not change.
+
+    Protected: every input file, the dictionary, its Excel lock file and its
+    backups, and the settings file. Checked: every scrubbed output and the
+    --report file. Two outputs with the same name are refused too (the
+    second would silently replace the first).
+    Messages name the scrubbed output path, never an original file name.
+    """
+    output = settings.output_folder.resolve()
+    protected = {job.source.resolve() for job in jobs}
+    protected |= {settings.dictionary.resolve(), lock_file_for(settings.dictionary).resolve(),
+                  settings.settings_file.resolve()}
+
+    def is_protected(path: Path) -> bool:
+        return path in protected or _is_dictionary_backup(path, settings)
+
+    targets = set()
+    for job in jobs:
+        target = (output / job.output).resolve()
+        if is_protected(target):
+            raise UsageError(f"output {job.output} would overwrite an input file, "
+                             f"the dictionary or the settings file")
+        if target in targets:
+            raise UsageError(f"two inputs would write the same output file: {job.output}")
+        targets.add(target)
+
+    if report is not None:
+        report = report.expanduser().resolve()
+        if is_protected(report) or report in targets:
+            raise UsageError("--report would overwrite an input file, an output file, "
+                             "the dictionary or the settings file")
 
 
 def _walk(folder: Path, settings: Settings) -> List[Path]:
@@ -206,29 +269,41 @@ def _is_excluded(path: Path, settings: Settings) -> bool:
     name = path.name
     if name.startswith(".") or name.startswith("~$"):
         return True
+    if path.resolve() == settings.dictionary.resolve():
+        return True
+    return _is_dictionary_backup(path, settings)
+
+
+def _is_dictionary_backup(path: Path, settings: Settings) -> bool:
+    """True for <dictionary folder>/<dictionary name>.backup-*, made by dictionary.save()."""
     dictionary = settings.dictionary
-    if path.resolve() == dictionary.resolve():
-        return True
-    if path.parent.resolve() == dictionary.parent.resolve() and name.startswith(dictionary.stem + ".backup-"):
-        return True
-    return False
+    return (path.resolve().parent == dictionary.resolve().parent
+            and path.name.startswith(dictionary.stem + ".backup-"))
 
 
-def _scrub_one(source: Path, target: Path, name: Path, scrubber: TextScrubber) -> FileReport:
-    """Scrub one file into its staging path; never raises."""
-    handler = handler_for(source)
+def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
+    """Scrub one file into its staging path; never raises.
+
+    The report shows the scrubbed output name, and name changes are listed
+    first among the file's replacements.
+    """
+    name = str(job.output)
+    target = staging / job.output
+    handler = handler_for(job.source)
     if handler is None:
-        return FileReport(str(name), FileResult(
+        return FileReport(name, FileResult(
+            replacements=list(job.renamed),
             skipped=f"unsupported file type (supported: {', '.join(supported_extensions())})"))
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        result = handler(source, target, scrubber)
+        result = handler(job.source, target, scrubber)
     except Exception as exc:  # one bad file must not stop the run
         target.unlink(missing_ok=True)
-        return FileReport(str(name), error=f"{type(exc).__name__}: {exc}")
+        return FileReport(name, error=f"{type(exc).__name__}: {exc}")
     if result.skipped:
         target.unlink(missing_ok=True)  # nothing unscrubbed reaches the output
-    return FileReport(str(name), result)
+    result.replacements[:0] = job.renamed
+    return FileReport(name, result)
 
 
 def _publish(staging: Path, output: Path) -> None:

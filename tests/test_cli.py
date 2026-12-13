@@ -168,6 +168,16 @@ def test_options(ws, capsys):
     assert out.startswith("Summary:") and "ACC001" not in out
 
 
+# Scenario: settings.ini says show_originals = yes, but --no-show-originals
+# is given.
+# Protects: originals can be hidden for one run whatever the file says.
+# A failure means there's no way to mask a single run.
+def test_no_show_originals_overrides_settings(ws, capsys):
+    ws.settings.write_text(ws.settings.read_text() + "[report]\nshow_originals = yes\n")
+    assert ws.run("--no-show-originals") == 0
+    assert "078-05-1120" not in capsys.readouterr().out
+
+
 # Scenario: last3 mode.
 # Protects: accounts keep their last 3 digits and the dictionary is untouched.
 # A failure means last3 mode edits the dictionary or leaks digits.
@@ -197,11 +207,17 @@ def test_refuses_to_start(ws, capsys, setup, args, message):
     ws.assert_inputs_unchanged(allow_dictionary_change=False)
 
 
+# Scenario: an input path that doesn't exist.
+# Protects: a clear error and exit 2 before anything is done.
+# A failure means typos in paths go unnoticed or crash.
 def test_missing_input(ws, capsys):
     assert ws.run(inputs=[ws.root / "nope"]) == 2
     assert "not found" in capsys.readouterr().err
 
 
+# Scenario: two input files with the same name given directly.
+# Protects: the second output can't silently replace the first.
+# A failure means one scrubbed file is lost without warning.
 def test_duplicate_output_names(ws, capsys):
     other = ws.root / "other"
     other.mkdir()
@@ -210,9 +226,56 @@ def test_duplicate_output_names(ws, capsys):
     assert "same output file" in capsys.readouterr().err
 
 
+# Scenario: the output folder is the folder an input file is in.
+# Protects: the scrubbed copy can never replace its own original.
+# A failure means an original is destroyed.
 def test_output_would_overwrite_original(ws, capsys):
     assert ws.run("--out", str(ws.inputs), inputs=[ws.inputs / "clients.csv"]) == 2
-    assert "overwrite the original" in capsys.readouterr().err
+    assert "would overwrite an input file" in capsys.readouterr().err
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+# Scenario: the output folder holds the dictionary, and an input has the
+# same file name as the dictionary.
+# Protects: a scrubbed file can never replace the dictionary.
+# A failure means every dictionary row is lost after a "successful" run.
+def test_output_would_overwrite_dictionary(ws, capsys):
+    other = ws.root / "in2"
+    other.mkdir()
+    (other / "accounts.xlsx").write_bytes(ws.dictionary.read_bytes())
+    assert ws.run("--out", str(ws.root), inputs=[other]) == 2
+    assert "would overwrite an input file, the dictionary" in capsys.readouterr().err
+    assert read_dictionary(ws.dictionary) == SAMPLE_ROWS
+
+
+# Scenario: --report pointed at an input file, the dictionary, the settings
+# file, or one of the outputs.
+# Protects: the report can never replace a file we must not change.
+# A failure means an original or the dictionary is overwritten by a report.
+@pytest.mark.parametrize("target", ["in/clients.csv", "accounts.xlsx", "settings.ini",
+                                    "out/clients.csv", "accounts.backup-x.xlsx"])
+def test_report_cannot_overwrite_protected_files(ws, capsys, target):
+    assert ws.run("--report", str(ws.root / target)) == 2
+    assert "--report would overwrite" in capsys.readouterr().err
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+# Scenario: a file and a folder whose names contain an SSN and an account.
+# Protects: names are scrubbed in the output and never shown in the report,
+# even in the report CSV; the rename is listed as a change.
+# A failure means sensitive values leak through file names.
+def test_sensitive_file_and_folder_names(ws, capsys):
+    folder = ws.inputs / "Acct 87654321"
+    folder.mkdir()
+    (folder / "Bob 234-56-7890.csv").write_text("x\n")
+    report = ws.root / "r.csv"
+    assert ws.run("--report", str(report)) == 0
+    out = capsys.readouterr().out
+    assert (ws.out / "Acct ACC004" / "Bob XXX-XX-XXXX.csv").exists()
+    for original in ("234-56-7890", "87654321"):
+        assert original not in out and original not in report.read_text()
+    assert "folder name" in out and "file name" in out
+    assert not [p for p in ws.out.rglob("*") if "234-56-7890" in str(p)]
 
 
 # Scenario: the dictionary can't be saved at the end (Excel opened it).

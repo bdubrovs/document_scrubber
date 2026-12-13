@@ -45,7 +45,13 @@ python -m scrubber path/to/folder
 
 You can pass files, folders, or several of each. Folders are searched
 including sub-folders, and the scrubbed copies keep the same sub-folder
-layout in the output folder.
+layout in the output folder. SSNs and account numbers in file and folder
+names are scrubbed too (`Bob 234-56-7890.csv` becomes
+`Bob XXX-XX-XXXX.csv`).
+
+The tool refuses to start, and changes nothing, if an output file or the
+`--report` file would land on an input file, the dictionary (or its
+backups) or the settings file.
 
 | Option | What it does |
 |---|---|
@@ -54,7 +60,7 @@ layout in the output folder.
 | `--mode dictionary` / `--mode last3` | Replace account numbers with dictionary IDs, or keep the last 3 digits |
 | `--settings FILE` | Use a different settings file |
 | `--report FILE.csv` | Also save the report as a CSV file |
-| `--show-originals` | Show full original numbers in the report (masked otherwise) |
+| `--show-originals` / `--no-show-originals` | Show full original numbers in the report, or mask them even if settings.ini says to show them |
 | `--quiet` | Print only failures and the summary |
 
 Exit codes: `0` everything scrubbed, `1` some files failed (the rest were
