@@ -86,6 +86,8 @@ def test_bare_nine_digits_with_keyword(text):
     "classnames 123456789",                          # "ssn" inside a word
     "SSN 078-05-1120 then order 123456789",          # digits in between
     "SSN: 912345678",                                # invalid SSN
+    "SSN: XXX-XX-XXXX. Order 123456789",             # sentence break
+    "SSN not on file for this one 123456789",        # too many words
 ])
 def test_bare_nine_digits_not_tied_to_keyword(text):
     assert "123456789" not in found(text) and "912345678" not in found(text)

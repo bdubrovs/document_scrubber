@@ -40,6 +40,13 @@ from typing import Callable, Iterable, List
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
 
+# Most words allowed between a keyword and its number ("number on file").
+MAX_GAP_WORDS = 3
+
+# A word (letters only) and a sentence break (". " followed by a capital).
+_WORD = re.compile(r"[^\W\d_]+")
+_SENTENCE_BREAK = re.compile(r"[.!?]\s+[A-Z]")
+
 # 3 digits, separator, 2 digits, the SAME separator, 4 digits.
 # (?<![\w-]) / (?![\w-]) stop matches inside longer codes such as
 # "ID-123-45-6789" or "123-45-67890".
@@ -116,12 +123,17 @@ def keyword_before(text: str, position: int, keywords: Iterable[str], window: in
       * contain no digits, so "SSN 078-05-1120, phone 5551234567" does not
         tie "SSN" to the phone number;
       * contain none of the exclude words, so "Account holder phone:
-        5551234567" is not an account number.
+        5551234567" is not an account number;
+      * hold at most MAX_GAP_WORDS words ("Account number on file:" is fine);
+      * not cross a sentence break (". " then a capital letter), so in
+        "SSN: XXX-XX-XXXX. Order 503770455" the order number is not an SSN.
+        This also keeps a second run over scrubbed output from changing it.
     Matching ignores case, and a keyword must be a whole word ("ssn" is not
     found inside "classnames").
     """
     start = max(0, position - window)
-    before = text[start:position].lower()
+    original = text[start:position]
+    before = original.lower()
     exclude = tuple(exclude)
     for keyword in keywords:
         for match in re.finditer(_word_pattern(keyword), before):
@@ -129,6 +141,10 @@ def keyword_before(text: str, position: int, keywords: Iterable[str], window: in
             if any(ch.isdigit() for ch in gap):
                 continue
             if exclude and contains_keyword(gap, exclude):
+                continue
+            if len(_WORD.findall(gap)) > MAX_GAP_WORDS:
+                continue
+            if _SENTENCE_BREAK.search(original[match.end():]):
                 continue
             return True
     return False

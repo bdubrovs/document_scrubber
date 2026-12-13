@@ -34,6 +34,7 @@ def found(text, column=False, known=KNOWN, min_digits=6, max_digits=17):
 @pytest.mark.parametrize("text, expected", [
     ("Account: 87654321", ["87654321"]),
     ("Acct # 87654321", ["87654321"]),
+    ("Acct. 87654321", ["87654321"]),
     ("acct #87654321", ["87654321"]),
     ("Account number on file: 87654321.", ["87654321"]),
     ("A/C 87654321", ["87654321"]),
@@ -74,6 +75,8 @@ def test_account_lists_chain():
     "Account REF-87654321",                 # part of a code
     "Account " + "x" * 45 + " 87654321",    # keyword too far away
     "accountant 87654321",                  # keyword inside a word
+    "Account: ACC001. Order 87654321",      # sentence break after a replacement
+    "Account was closed by the bank 87654321",  # too many words in between
 ])
 def test_not_new_accounts(text):
     assert found(text) == []
