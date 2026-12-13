@@ -1,1 +1,220 @@
 # document_scrubber
+
+Removes **Social Security numbers** and **account numbers** from CSV, Excel,
+Word and PDF files. It runs entirely on your own computer and never connects
+to the internet. Your original files are never changed; scrubbed copies go to
+an output folder.
+
+- SSNs become `XXX-XX-XXXX`.
+- Account numbers become their ID from your Excel dictionary (`ACC001`).
+  New account numbers get the next ID, which is added to the dictionary. You
+  can choose to keep only the last 3 digits (`*****789`) instead.
+- Every change is listed on screen, with the original numbers masked.
+
+## Contents
+
+- [Setup (once)](#setup-once)
+- [Running it](#running-it)
+- [Google Sheets and Google Docs](#google-sheets-and-google-docs)
+- [What gets scrubbed](#what-gets-scrubbed)
+- [The account dictionary](#the-account-dictionary)
+- [Settings](#settings)
+- [The report](#the-report)
+- [Supported files and limits](#supported-files-and-limits)
+- [Running the tests](#running-the-tests)
+- [How the code is organised](#how-the-code-is-organised)
+
+## Setup (once)
+
+Needs Python 3.9 or newer. Installing the libraries is the only step that
+needs an internet connection.
+
+```bash
+cd document_scrubber
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+## Running it
+
+```bash
+source .venv/bin/activate
+python -m scrubber path/to/folder
+```
+
+You can pass files, folders, or several of each. Folders are searched
+including sub-folders, and the scrubbed copies keep the same sub-folder
+layout in the output folder.
+
+| Option | What it does |
+|---|---|
+| `--out FOLDER` | Output folder (default from settings: `data/scrubbed`) |
+| `--dictionary FILE` | Account dictionary to use for this run |
+| `--mode dictionary` / `--mode last3` | Replace account numbers with dictionary IDs, or keep the last 3 digits |
+| `--settings FILE` | Use a different settings file |
+| `--report FILE.csv` | Also save the report as a CSV file |
+| `--show-originals` | Show full original numbers in the report (masked otherwise) |
+| `--quiet` | Print only failures and the summary |
+
+Exit codes: `0` everything scrubbed, `1` some files failed (the rest were
+scrubbed), `2` nothing was done (bad settings, dictionary or paths).
+
+## Google Sheets and Google Docs
+
+The scrubber works offline, so it can't open files inside Google Drive.
+Download them first, then scrub the downloaded file:
+
+- **Google Sheets:** File → Download → **Microsoft Excel (.xlsx)** (or
+  **Comma-separated values (.csv)** for one sheet).
+- **Google Docs:** File → Download → **Microsoft Word (.docx)**.
+
+## What gets scrubbed
+
+**SSNs**
+- Written as `123-45-6789` or `123 45 6789`: always.
+- Written as 9 digits in a row (`123456789`): when a word like "SSN" or
+  "Social Security" is just before it, or it's in a column headed "SSN".
+- Numbers that can't be real SSNs (starting 000, 666 or 9, or with an all-zero
+  group) are left alone.
+
+**Account numbers**
+- Any number already in your dictionary: always, wherever it appears, in any
+  written form (`000012345`, `12345`, `0000-12345`).
+- A new 6–17 digit number (dashes allowed, or groups of 4 separated by
+  spaces): when a word like "account", "acct", "a/c" or "routing" is just
+  before it, when it follows another account number in a list
+  (`Accounts: 12345678, 23456789`), or when it's in a column whose header
+  mentions an account.
+- Not when an exclude word sits between the keyword and the number
+  (`Account holder phone: 5551234567`).
+
+**Left alone:** phone numbers, dates, money amounts (`$12345678`,
+`1,234,567.89`), and numbers with no account word nearby.
+
+## The account dictionary
+
+An Excel file whose first sheet has these two columns in row 1 (any order,
+other columns are ignored):
+
+| Account Number | Account ID |
+|---|---|
+| 000012345 | ACC001 |
+| 000023456 | ACC002 |
+| 000034567 | ACC003 |
+
+- **Matching ignores leading zeros, dashes and spaces**, because Excel often
+  turns `000012345` into `12345`. This means `12345` and `0012345` count as
+  the same account.
+- **New numbers** get the next ID in the same pattern (`ACC004`) and are added
+  as new rows at the bottom, stored as text so their leading zeros stay.
+  Existing rows are never changed.
+- The same new number found in several files gets **one** ID.
+- Before adding rows, a dated **backup** is saved next to the file
+  (`accounts.backup-20261213-153000.xlsx`).
+- The dictionary is written **once, at the end**. Scrubbed files are only
+  placed in the output folder after it's saved, so the two always agree. If
+  the run is interrupted, nothing is written at all.
+- **Close the dictionary in Excel** before running; the tool stops if Excel
+  has it open.
+- If the file has a problem (missing columns, one number with two IDs, one ID
+  for two numbers, a row with only a number or only an ID), the tool stops
+  and names the rows before changing anything.
+
+## Settings
+
+`settings.ini` holds the defaults. The first run creates it from
+[settings.example.ini](settings.example.ini); edit `settings.ini`, not the
+example. Every line is commented. Relative paths are read from the folder the
+settings file is in. Command-line options override the file for one run.
+
+`settings.ini` and the `data/` folder are in `.gitignore`, so your paths and
+real files never go into git.
+
+| Section | Setting | Default | Meaning |
+|---|---|---|---|
+| `[paths]` | `dictionary` | `data/accounts.xlsx` | Account dictionary |
+| | `output_folder` | `data/scrubbed` | Where scrubbed copies go |
+| `[accounts]` | `mode` | `dictionary` | `dictionary` or `last3` |
+| | `keywords` | `account, acct, a/c, routing` | Words marking an account number |
+| | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
+| | `min_digits` / `max_digits` | `6` / `17` | Length range for new account numbers |
+| | `new_id_prefix` / `new_id_digits` | `ACC` / `3` | ID format, only for an empty dictionary |
+| | `backup_dictionary` | `yes` | Back up before adding rows |
+| `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
+| | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
+| `[report]` | `show_originals` | `no` | Show full originals in the report |
+
+A misspelled setting or bad value stops the run and names the setting.
+
+## The report
+
+```
+Scrubbing 3 files with settings.ini (dictionary: data/accounts.xlsx)
+
+statements.xlsx
+  Sheet1!B4  account  ******345   -> ACC001
+  Sheet2!C9  account  *****891    -> ACC004  (new, added to dictionary)
+  Sheet1!E4  SSN      ***-**-6789 -> XXX-XX-XXXX
+
+letter.docx
+  body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
+  body, table 1, row 2, cell 2  account  ******345   -> ACC001
+
+notes.pdf   SKIPPED: image-only PDF (needs OCR)
+
+Summary: 2 scrubbed, 1 skipped | 2 SSNs, 3 account numbers (1 new ID added)
+Dictionary: 1 new row added to data/accounts.xlsx (backup: accounts.backup-20261213-153000.xlsx)
+Output: data/scrubbed
+```
+
+Originals are masked: SSNs show the last 4 digits, account numbers the last 3.
+`--show-originals` prints them in full (with a warning line). Remember that
+your terminal and any saved report keep what's printed.
+
+## Supported files and limits
+
+| Type | What is scrubbed | Notes |
+|---|---|---|
+| `.csv` | Every cell | Encoding, delimiter and line endings kept. Quoting may be tidied. |
+| `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments | Formatting kept. A changed formula gets a warning to check it. Charts may not survive (an openpyxl limit). |
+| `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked deletions, document title/author | Numbers split across bold/plain text are caught. Formatting kept. |
+| `.pdf` | Page text, form fields, sticky notes, bookmarks, document properties | **True redaction**: the original text is removed, not covered. The output is re-checked and deleted if anything is still readable. |
+
+Not handled:
+- **Scanned PDFs** (pictures of pages) need OCR. A PDF with no text at all is
+  skipped and not copied. A PDF with some scanned pages is scrubbed and the
+  scanned pages are named in a warning.
+- Password-protected PDFs, old `.xls` and `.doc` files, and images.
+- Excel sheet names, header/footer text and defined names; Word text inside
+  embedded objects.
+
+PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.
+
+## Running the tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The suite blocks all network access while it runs, builds every sample file
+itself (no real data is committed), and fails if line+branch coverage drops
+below 90%.
+
+## How the code is organised
+
+```
+scrubber/
+  cli.py          command line: settings -> dictionary -> handlers -> report
+  settings.py     reads and checks settings.ini
+  detectors.py    finds SSNs and account numbers in text
+  dictionary.py   the Excel account dictionary (read, look up, add, save)
+  scrub.py        decides each replacement and applies it to text
+  report.py       the on-screen report and the CSV report
+  handlers/       one file per document type (csv, excel, word, pdf)
+tests/            one test file per module, plus end-to-end tests
+```
+
+Every file starts with a comment explaining where it sits and how data flows
+through it, and every test says what it protects.
