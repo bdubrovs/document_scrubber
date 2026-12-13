@@ -139,30 +139,39 @@ class TextScrubber:
             return mask_account(finding.text), False
         return self.dictionary.id_for(finding.text)
 
+    def plan(self, text: str, location: str, column_header: str = "") -> List[Tuple[int, int, str, Replacement]]:
+        """Decide every replacement in text without changing it.
+
+        Returns (start, end, new_text, Replacement) per finding, in reading
+        order. Handlers whose text is split into pieces (Word runs, PDF
+        characters) use this to place each replacement themselves; everyone
+        else uses scrub().
+        """
+        if not text:
+            return []
+        planned = []
+        # Reading order, so new IDs are numbered in the order a person
+        # reading the document would meet them.
+        for finding in self.find(text, column_header):
+            new_text, is_new = self.replacement_for(finding)
+            record = Replacement(finding.kind, finding.text, new_text, location, is_new)
+            planned.append((finding.start, finding.end, new_text, record))
+        return planned
+
     def scrub(self, text: str, location: str, column_header: str = "") -> Tuple[str, List[Replacement]]:
         """Return (scrubbed text, list of Replacements made).
 
         location is copied into each Replacement for the report. Text with
         nothing sensitive comes back unchanged with an empty list.
         """
-        if not text:
+        planned = self.plan(text, location, column_header)
+        if not planned:
             return text, []
-        findings = self.find(text, column_header)
-        if not findings:
-            return text, []
-
-        # Decide replacements in reading order, so new IDs are numbered in the
-        # order a person reading the document would meet them.
-        planned = [(f, *self.replacement_for(f)) for f in findings]
-
         # Splice from the end so earlier start/end positions stay correct.
         result = text
-        for finding, new_text, _ in reversed(planned):
-            result = result[:finding.start] + new_text + result[finding.end:]
-
-        records = [Replacement(f.kind, f.text, new_text, location, is_new)
-                   for f, new_text, is_new in planned]
-        return result, records
+        for start, end, new_text, _ in reversed(planned):
+            result = result[:start] + new_text + result[end:]
+        return result, [record for *_, record in planned]
 
 
 def _overlaps_any(finding: Finding, others: List[Finding]) -> bool:

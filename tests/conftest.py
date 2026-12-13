@@ -110,3 +110,15 @@ def make_settings(tmp_path: Path, dictionary_path: Path):
         return replace(settings, **changes)
 
     return build
+
+
+def zip_text(path: Path) -> str:
+    """All XML text inside a zip-based Office file (.docx/.xlsx), joined.
+
+    Used to prove an original value is gone from EVERY part of the file, not
+    just from the parts a library shows.
+    """
+    import zipfile
+
+    with zipfile.ZipFile(path) as archive:
+        return "\n".join(archive.read(n).decode("utf-8", "replace") for n in archive.namelist())
