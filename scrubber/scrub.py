@@ -26,7 +26,7 @@ KEY RULES
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
 from scrubber.detectors import (
@@ -36,6 +36,7 @@ from scrubber.detectors import (
     find_accounts,
     find_bare_ssns,
     find_formatted_ssns,
+    normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary
 from scrubber.settings import Settings
@@ -107,6 +108,10 @@ class TextScrubber:
                        account marks plain numbers in the cell as one.
         """
         s = self.settings
+        original = text
+        # Detect on a copy with look-alike dashes/spaces made plain. It has the
+        # same length, so every position also fits the original text.
+        text = normalize_separators(text)
         column_is_ssn = bool(column_header) and contains_keyword(column_header, s.ssn_keywords)
         column_is_account = (bool(column_header)
                              and contains_keyword(column_header, s.account_keywords)
@@ -129,7 +134,8 @@ class TextScrubber:
 
         findings = formatted + known + bare + new_accounts
         findings.sort(key=lambda f: f.start)
-        return findings
+        # Report the characters exactly as they appear in the original.
+        return [replace(f, text=original[f.start:f.end]) for f in findings]
 
     def replacement_for(self, finding: Finding) -> Tuple[str, bool]:
         """Return (replacement text, made a new ID?) for one finding."""

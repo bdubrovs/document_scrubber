@@ -117,3 +117,19 @@ def test_mask_account(raw, masked):
 def test_mask_ssn():
     assert mask_ssn("078-05-1120") == "***-**-1120"
     assert mask_ssn("123456789") == "***-**-6789"
+
+
+# Scenario: SSNs and accounts written with non-breaking hyphens/spaces, and
+# en dashes, as Word and PDFs often produce.
+# Protects: look-alike separators are detected; the original characters are
+# what gets reported and replaced.
+# A failure means typographic variants of SSNs survive.
+@pytest.mark.parametrize("text, original", [
+    ("SSN 123‑45‑6789", "123‑45‑6789"),
+    ("SSN 123 45 6789", "123 45 6789"),
+    ("SSN 123–45–6789", "123–45–6789"),
+])
+def test_lookalike_separators(scrubber, text, original):
+    out, records = scrubber.scrub(text, "x")
+    assert out == "SSN XXX-XX-XXXX"
+    assert records[0].original == original

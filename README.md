@@ -72,15 +72,19 @@ Download them first, then scrub the downloaded file:
 ## What gets scrubbed
 
 **SSNs**
-- Written as `123-45-6789` or `123 45 6789`: always.
+- Written as `123-45-6789` or `123 45 6789`: always. Look-alike characters
+  Word and PDFs use (non-breaking hyphens and spaces, en dashes) count too.
 - Written as 9 digits in a row (`123456789`): when a word like "SSN" or
   "Social Security" is just before it, or it's in a column headed "SSN".
 - Numbers that can't be real SSNs (starting 000, 666 or 9, or with an all-zero
   group) are left alone.
 
 **Account numbers**
-- Any number already in your dictionary: always, wherever it appears, in any
-  written form (`000012345`, `12345`, `0000-12345`).
+- Any number already in your dictionary, written with at least 6 digits
+  (`000012345`, `0000-12345`): always, wherever it appears.
+- A dictionary number written shorter (`12345`, because leading zeros were
+  dropped): only with account context, like a new number below. This stops
+  ZIP codes and quantities that happen to equal a short entry being replaced.
 - A new 6–17 digit number (dashes allowed, or groups of 4 separated by
   spaces): when a word like "account", "acct", "a/c" or "routing" is just
   before it, when it follows another account number in a list

@@ -73,6 +73,22 @@ class Finding:
     known: bool = False
 
 
+# Look-alike dashes and spaces, mapped to "-" and " " before detection.
+# Word and PDFs often use a non-breaking hyphen (U+2011) or a non-breaking
+# space (U+00A0) inside numbers. Each maps to ONE character, so positions in
+# the normalised text are the same as in the original.
+_LOOKALIKES = str.maketrans({
+    **{chr(c): "-" for c in range(0x2010, 0x2016)},  # hyphens and dashes
+    "\u2212": "-",                                   # minus sign
+    "\u00a0": " ", "\u2007": " ", "\u202f": " ",     # non-breaking spaces
+})
+
+
+def normalize_separators(text: str) -> str:
+    """Replace look-alike dashes and spaces with "-" and " " (same length)."""
+    return text.translate(_LOOKALIKES)
+
+
 def digits_only(text: str) -> str:
     """Return just the digits of text, converted to plain ASCII 0-9.
 
@@ -206,11 +222,12 @@ ACCOUNT_KEYWORD_WINDOW = 40
 #     only case where spaces may sit inside a number, so "account 12345678
 #     2024" is not read as one 12-digit number;
 #   * digits, optionally joined by single dashes (12345678, 0000-12345).
-# Before it: no letter/digit/_, '-', '/', '.', or currency sign, and not a
-# thousands group ("1,234,567"). After it: no letter/digit/_, '-', '/', and
-# no decimal or thousands part (".89", ",567").
+# Before it: no letter/digit/_, '-', '/' or currency sign; not a thousands
+# group ("1,234,567"); not the decimals of a number ("1.5"). A '.' after a
+# word is fine ("No.12345678"). After it: no letter/digit/_, '-', '/', and no
+# decimal or thousands part (".89", ",567").
 ACCOUNT_CANDIDATE = re.compile(
-    r"(?<![\w\-/.$€£¥])(?<!\d,)"
+    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
     r"(?:\d{4}(?: \d{4})+(?: \d{1,4})?|\d+(?:-\d+)*)"
     r"(?![\w\-/]|[.,]\d)"
 )
@@ -239,10 +256,16 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     skip                   spans already taken (SSNs); never matched again
 
     A candidate is accepted when (checked in this order):
-      1. the dictionary already knows it (any length, any context);
-      2. it is the right length AND one of: the column is an account column;
+      1. the dictionary knows it AND it is written with at least min_digits
+         digits: accepted anywhere, with no keyword needed;
+      2. otherwise it needs context, one of: the column is an account column;
          it follows an accepted account number with only a list connector in
-         between; an account keyword is just before it.
+         between; an account keyword is just before it (with no exclude word
+         in between). A known number written short ("12345") is accepted
+         this way, any length; an unknown one must be min..max digits long.
+    Why rule 1 has a length limit: the dictionary ignores leading zeros, so
+    the entry 000012345 matches "12345". Without the limit every ZIP code or
+    quantity equal to a short dictionary number would be replaced.
     """
     keywords, exclude, skip = tuple(keywords), tuple(exclude), tuple(skip)
     findings = []
@@ -254,20 +277,22 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             chain_end = None  # an SSN breaks a list of accounts
             continue
         digits = digits_only(raw)
+        known = is_known(digits)
 
-        if is_known(digits):
+        # Rule 1: a known number, written long enough, needs no context.
+        if known and len(digits) >= min_digits:
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
 
-        if not min_digits <= len(digits) <= max_digits:
+        # Rule 2: everything else needs context.
+        if not known and not min_digits <= len(digits) <= max_digits:
             chain_end = None
             continue
-
         in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
         if (column_is_account or in_list
                 or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude)):
-            findings.append(Finding(start, end, "account", raw))
+            findings.append(Finding(start, end, "account", raw, known=known))
             chain_end = end
         else:
             chain_end = None

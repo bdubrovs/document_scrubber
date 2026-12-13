@@ -97,13 +97,14 @@ def test_space_does_not_join_unrelated_number():
 
 
 # Scenario: a number already in the dictionary, with no keyword at all.
-# Protects: known numbers are caught anywhere, in any written form.
+# Protects: known numbers written with at least min_digits digits are caught
+# anywhere, in any written form; written short, they need context.
 # A failure means a known account survives because it wasn't labelled.
 @pytest.mark.parametrize("text, expected", [
     ("Ref 000012345 attached", ["000012345"]),
-    ("Ref 12345 attached", ["12345"]),
+    ("Ref 12345 attached", []),
     ("Ref 0000-12345 attached", ["0000-12345"]),
-    ("12345 and 000023456", ["12345", "000023456"]),
+    ("12345 and 000023456", ["000023456"]),
 ])
 def test_known_accounts_found_anywhere(text, expected):
     assert found(text) == expected
@@ -139,3 +140,24 @@ def test_contains_keyword():
     assert contains_keyword("Customer ACCOUNT Number", KEYWORDS)
     assert not contains_keyword("Accountant", KEYWORDS)
     assert contains_keyword("Bank A/C", KEYWORDS)
+
+
+# Scenario: short dictionary entries (000012345 matches "12345") in ordinary
+# text such as ZIP codes and quantities.
+# Protects: a known number written with fewer than min_digits digits is only
+# replaced with account context, and exclude words still apply.
+# A failure means ZIP codes and quantities are silently replaced with IDs.
+def test_short_known_numbers_need_context():
+    known = {"12345", "100"}
+    assert found("Ship to zip 12345, qty 100 units", known=known) == []
+    assert found("Account 12345", known=known) == ["12345"]
+    assert found("Account zip 12345", known=known) == []
+    assert found("Ref 000012345", known=known) == ["000012345"]
+
+
+# Scenario: "No." written right before the number, and decimals.
+# Protects: a period after a word is allowed; a period after a digit is not.
+# A failure means "Account No.98765432" survives, or decimals get scrubbed.
+def test_period_before_number():
+    assert found("Account No.98765432") == ["98765432"]
+    assert found("Account balance 1.98765432") == []
