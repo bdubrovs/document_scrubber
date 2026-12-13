@@ -1,0 +1,305 @@
+"""
+WHAT IS UNDER TEST
+    scrubber/cli.py end to end: settings + dictionary + every handler +
+    report, through main() exactly as `python -m scrubber` runs it.
+
+HOW IT WORKS
+    The `workspace` fixture builds, in tmp_path:
+        settings.ini      pointing at accounts.xlsx and out/
+        accounts.xlsx     the user's sample dictionary (3 rows)
+        in/               one file of every supported type, a sub-folder,
+                          an unsupported .txt, a hidden file and an Excel
+                          lock file
+    Every test records SHA-256 hashes of all input files first and checks
+    them after, proving originals are never modified. Output is captured
+    with pytest's capsys.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import subprocess
+import sys
+from pathlib import Path
+
+import docx
+import openpyxl
+import pymupdf
+import pytest
+
+from scrubber import cli
+from scrubber.dictionary import AccountDictionary
+from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary, zip_text
+
+ORIGINALS = ["078-05-1120", "000012345", "87654321", "123-45-6789", "000023456"]
+
+
+class Workspace:
+    def __init__(self, root: Path):
+        self.root = root
+        self.inputs = root / "in"
+        self.out = root / "out"
+        self.dictionary = write_dictionary(root / "accounts.xlsx", SAMPLE_ROWS)
+        self.settings = root / "settings.ini"
+        self.settings.write_text(
+            "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
+        self._build_inputs()
+        self.hashes = self._hash_inputs()
+
+    def _build_inputs(self):
+        sub = self.inputs / "sub"
+        sub.mkdir(parents=True)
+        (self.inputs / "clients.csv").write_text(
+            "Name,Account Number,SSN\nAnn,000012345,078-05-1120\nBob,87654321,123456789\n")
+        wb = openpyxl.Workbook()
+        wb.active.append(["Acct", "Notes"])
+        wb.active.append([87654321, "SSN 123-45-6789"])
+        wb.save(sub / "book.xlsx")
+        d = docx.Document()
+        d.add_paragraph("Account 000023456 belongs to SSN 078-05-1120.")
+        d.save(self.inputs / "letter.docx")
+        pdf = pymupdf.open()
+        pdf.new_page().insert_text((72, 72), "acct 87654321 / SSN 123-45-6789")
+        pdf.save(self.inputs / "report.pdf")
+        (self.inputs / "readme.txt").write_text("SSN 078-05-1120")
+        (self.inputs / ".hidden.csv").write_text("SSN 078-05-1120")
+        (self.inputs / "~$letter.docx").write_text("lock")
+
+    def _hash_inputs(self):
+        files = [p for p in sorted(self.inputs.rglob("*")) if p.is_file()] + [self.dictionary]
+        return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+
+    def assert_inputs_unchanged(self, allow_dictionary_change=True):
+        for path, digest in self.hashes.items():
+            if allow_dictionary_change and path == self.dictionary:
+                continue
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == digest, f"{path} changed"
+
+    def run(self, *extra, inputs=None):
+        args = [str(p) for p in (inputs or [self.inputs])] + ["--settings", str(self.settings), *extra]
+        return cli.main(args)
+
+
+@pytest.fixture
+def ws(tmp_path):
+    return Workspace(tmp_path)
+
+
+def output_text(path: Path) -> str:
+    """All readable text of an output file, whatever its type."""
+    if path.suffix == ".pdf":
+        doc = pymupdf.open(path)
+        text = "\n".join(p.get_text() for p in doc)
+        doc.close()
+        return text
+    if path.suffix in (".docx", ".xlsx"):
+        return zip_text(path)
+    return path.read_text()
+
+
+# Scenario: a full run over a mixed folder.
+# Protects: every supported file is scrubbed into the same relative path;
+# unsupported/hidden/lock files are not; the same new number gets one ID in
+# every file; the dictionary gains rows with a backup; originals untouched;
+# the report lists changes with masked originals only.
+# A failure means the tool as a whole doesn't do its job.
+def test_full_run(ws, capsys):
+    assert ws.run() == 0
+    out = capsys.readouterr().out
+    produced = sorted(p.relative_to(ws.out).as_posix() for p in ws.out.rglob("*") if p.is_file())
+    assert produced == ["clients.csv", "letter.docx", "report.pdf", "sub/book.xlsx"]
+
+    for path in ws.out.rglob("*.*"):
+        text = output_text(path)
+        for original in ORIGINALS:
+            assert original not in text, f"{original} left in {path.name}"
+
+    assert "Ann,ACC001,XXX-XX-XXXX\nBob,ACC004,XXX-XX-XXXX" in (ws.out / "clients.csv").read_text()
+    assert "ACC004" in output_text(ws.out / "report.pdf")
+    assert "ACC002" in output_text(ws.out / "letter.docx")
+    assert read_dictionary(ws.dictionary) == SAMPLE_ROWS + [("87654321", "ACC004")]
+    assert len(list(ws.root.glob("accounts.backup-*.xlsx"))) == 1
+    ws.assert_inputs_unchanged()
+
+    assert "readme.txt   SKIPPED: unsupported file type" in out
+    assert "row 2, column B (Account Number)  account  ******345   -> ACC001" in out
+    assert "(new, added to dictionary)" in out
+    assert "Summary: 4 scrubbed, 1 skipped | " in out
+    assert "Dictionary: 1 new row added to" in out
+    for original in ORIGINALS:
+        assert original not in out
+    assert not list(ws.out.glob(".scrubbing-*"))  # staging cleaned up
+
+
+# Scenario: running the tool again on its own output.
+# Protects: scrubbed files contain nothing left to scrub.
+# A failure means outputs still hold findable values.
+def test_rerun_on_output_finds_nothing(ws, capsys):
+    ws.run()
+    capsys.readouterr()
+    again = ws.root / "again"
+    assert ws.run("--out", str(again), inputs=[ws.out]) == 0
+    assert "| 0 SSNs, 0 account numbers" in capsys.readouterr().out
+
+
+# Scenario: one corrupt file among good ones.
+# Protects: a bad file is reported FAILED (exit 1) and the others are still
+# scrubbed and published.
+# A failure means one bad file blocks the whole batch, or fails silently.
+def test_one_bad_file(ws, capsys):
+    (ws.inputs / "broken.docx").write_text("not a zip")
+    assert ws.run() == 1
+    out = capsys.readouterr().out
+    assert "broken.docx   FAILED: BadZipFile" in out
+    assert (ws.out / "clients.csv").exists() and not (ws.out / "broken.docx").exists()
+
+
+# Scenario: --show-originals, --report and --quiet.
+# Protects: options change only what they should.
+# A failure means options are ignored or leak numbers.
+def test_options(ws, capsys):
+    report = ws.root / "report.csv"
+    assert ws.run("--show-originals", "--report", str(report)) == 0
+    out = capsys.readouterr().out
+    assert "WARNING: full original numbers" in out and "078-05-1120" in out
+    assert "078-05-1120" in report.read_text()
+    assert ws.run("--quiet", "--out", str(ws.root / "q")) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Summary:") and "ACC001" not in out
+
+
+# Scenario: last3 mode.
+# Protects: accounts keep their last 3 digits and the dictionary is untouched.
+# A failure means last3 mode edits the dictionary or leaks digits.
+def test_last3_mode(ws, capsys):
+    assert ws.run("--mode", "last3") == 0
+    assert "Ann,******345,XXX-XX-XXXX" in (ws.out / "clients.csv").read_text()
+    assert "(mode: last3)" in capsys.readouterr().out
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+# Scenario: problems that must stop the run before anything happens.
+# Protects: bad settings, missing inputs, bad dictionary, open dictionary,
+# and unsafe output locations exit 2 with nothing written.
+# A failure means a misconfigured run half-completes.
+@pytest.mark.parametrize("setup, args, message", [
+    (lambda ws: ws.settings.write_text("[accounts]\nmode = nope\n"), [], "[accounts] mode must be"),
+    (lambda ws: None, ["--dictionary", "missing.xlsx"], "dictionary not found"),
+    (lambda ws: (ws.root / "~$accounts.xlsx").write_text(""), [], "open in Excel"),
+    (lambda ws: None, ["--out", "{inputs}"], "output folder can't be the folder being scrubbed"),
+])
+def test_refuses_to_start(ws, capsys, setup, args, message):
+    setup(ws)
+    args = [a.replace("{inputs}", str(ws.inputs)) for a in args]
+    assert ws.run(*args) == 2
+    assert message in capsys.readouterr().err
+    assert not ws.out.exists() or not any(ws.out.iterdir())
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+def test_missing_input(ws, capsys):
+    assert ws.run(inputs=[ws.root / "nope"]) == 2
+    assert "not found" in capsys.readouterr().err
+
+
+def test_duplicate_output_names(ws, capsys):
+    other = ws.root / "other"
+    other.mkdir()
+    (other / "clients.csv").write_text("x\n")
+    assert ws.run(inputs=[ws.inputs / "clients.csv", other / "clients.csv"]) == 2
+    assert "same output file" in capsys.readouterr().err
+
+
+def test_output_would_overwrite_original(ws, capsys):
+    assert ws.run("--out", str(ws.inputs), inputs=[ws.inputs / "clients.csv"]) == 2
+    assert "overwrite the original" in capsys.readouterr().err
+
+
+# Scenario: the dictionary can't be saved at the end (Excel opened it).
+# Protects: no scrubbed file is published with IDs the dictionary lacks.
+# A failure means outputs reference IDs that exist nowhere.
+def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
+    def locked(self, backup=True):
+        raise cli.DictionaryError("dictionary is open in Excel")
+
+    monkeypatch.setattr(AccountDictionary, "save", locked)
+    assert ws.run() == 2
+    assert "no scrubbed files were written" in capsys.readouterr().err
+    assert not [p for p in ws.out.rglob("*") if p.is_file()]
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+# Scenario: the run is interrupted part-way (Ctrl+C).
+# Protects: staging is removed, nothing is published, dictionary untouched.
+# A failure means an interrupted run leaves half-scrubbed output or a
+# changed dictionary.
+def test_interrupt_leaves_no_trace(ws, monkeypatch):
+    calls = []
+    real = cli._scrub_one
+
+    def interrupt_second(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(*args)
+
+    monkeypatch.setattr(cli, "_scrub_one", interrupt_second)
+    with pytest.raises(KeyboardInterrupt):
+        ws.run()
+    assert not [p for p in ws.out.rglob("*")]
+    ws.assert_inputs_unchanged(allow_dictionary_change=False)
+
+
+# Scenario: the output folder sits inside the folder being scrubbed.
+# Protects: earlier outputs are never re-scrubbed as inputs.
+# A failure means each run doubles the files and re-processes outputs.
+def test_output_inside_input_is_skipped(ws, capsys):
+    nested = ws.inputs / "scrubbed"
+    assert ws.run("--out", str(nested)) == 0
+    capsys.readouterr()
+    assert ws.run("--out", str(nested)) == 0
+    assert "Scrubbing 5 files" in capsys.readouterr().out
+
+
+# Scenario: the dictionary and its backups live inside the input folder.
+# Protects: they are never scrubbed (or copied to output).
+# A failure means the dictionary itself gets scrubbed and published.
+def test_dictionary_inside_input_is_excluded(ws, capsys):
+    inner = write_dictionary(ws.inputs / "accounts.xlsx", SAMPLE_ROWS)
+    (ws.inputs / "accounts.backup-20240101-000000.xlsx").write_bytes(inner.read_bytes())
+    assert ws.run("--dictionary", str(inner)) == 0
+    assert not (ws.out / "accounts.xlsx").exists()
+    assert not list(ws.out.glob("accounts.backup-*"))
+
+
+# Scenario: no supported files at all (empty folder).
+# Protects: a friendly message and exit 0.
+# A failure means an empty folder looks like an error.
+def test_empty_folder(ws, capsys):
+    empty = ws.root / "empty"
+    empty.mkdir()
+    assert ws.run(inputs=[empty]) == 0
+    assert "No files to scrub." in capsys.readouterr().out
+
+
+# Scenario: first run without --settings and no settings.ini yet.
+# Protects: settings.ini is created from the example and used.
+# A failure means a fresh install can't run.
+def test_creates_default_settings(ws, capsys, monkeypatch):
+    target = ws.root / "fresh-settings.ini"
+    monkeypatch.setattr(cli, "DEFAULT_SETTINGS_FILE", target)
+    assert cli.main([str(ws.inputs / "clients.csv"), "--dictionary", str(ws.dictionary),
+                     "--out", str(ws.out)]) == 0
+    assert target.exists()
+    assert "Created fresh-settings.ini" in capsys.readouterr().out
+
+
+# Scenario: the real `python -m scrubber` command in a separate process.
+# Protects: the package entry point works.
+# A failure means users can't start the tool the documented way.
+def test_module_entry_point(ws):
+    result = subprocess.run(
+        [sys.executable, "-m", "scrubber", str(ws.inputs / "clients.csv"), "--settings", str(ws.settings)],
+        capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+    assert result.returncode == 0, result.stderr
+    assert "Summary: 1 scrubbed" in result.stdout
