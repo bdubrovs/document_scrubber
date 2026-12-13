@@ -128,7 +128,7 @@ def _summary(reports: List[FileReport]) -> str:
     records = [x for r in reports if r.result for x in r.result.replacements]
     ssns = sum(1 for x in records if x.kind == "ssn")
     accounts = sum(1 for x in records if x.kind == "account")
-    new_ids = sum(1 for x in records if x.new_id)
+    new_ids = len({x.replacement for x in records if x.new_id})  # distinct IDs
 
     files = f"{scrubbed} scrubbed, {skipped} skipped"
     if failed:

@@ -106,6 +106,7 @@ class AccountDictionary:
         self._id_width = id_width
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
+        self._new_keys = set()                      # normalised numbers added this run
 
     # ----------------------------------------------------------------- load
     @classmethod
@@ -202,16 +203,19 @@ class AccountDictionary:
         """Return (ID, is_new) for an account number as found in a document.
 
         A new number gets the next ID; the same new number seen again (in
-        any file this run) gets the same ID.
+        any file this run) gets the same ID. is_new is True for every
+        occurrence of a number first added during this run, so the report can
+        flag it wherever it appears.
         """
         key = normalize_account(raw)
         if key in self._ids_by_key:
-            return self._ids_by_key[key], False
+            return self._ids_by_key[key], key in self._new_keys
         existing_ids = set(self._ids_by_key.values())
         new_id = self._make_id()
         while new_id in existing_ids:  # never reuse an ID, even an odd one
             new_id = self._make_id()
         self._ids_by_key[key] = new_id
+        self._new_keys.add(key)
         # Store the digits as found, so leading zeros are kept in the file.
         self._new_rows.append((digits_only(raw), new_id))
         return new_id, True

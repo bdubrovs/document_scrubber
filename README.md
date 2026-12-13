@@ -119,7 +119,10 @@ other columns are ignored):
 - **New numbers** get the next ID in the same pattern (`ACC004`) and are added
   as new rows at the bottom, stored as text so their leading zeros stay.
   Existing rows are never changed.
-- The same new number found in several files gets **one** ID.
+- The same new number found in several files gets **one** ID. Every file
+  is read once before any is written, so once a number is labelled as an
+  account anywhere, every copy of it in every file is replaced, even
+  unlabelled copies in files read earlier.
 - Before adding rows, a dated **backup** is saved next to the file
   (`accounts.backup-20261213-153000.xlsx`).
 - The dictionary is written **once, at the end**. Scrubbed files are only
@@ -187,7 +190,7 @@ your terminal and any saved report keep what's printed.
 | Type | What is scrubbed | Notes |
 |---|---|---|
 | `.csv` | Every cell | Encoding, delimiter and line endings kept. Quoting may be tidied. |
-| `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments | Formatting kept. A changed formula gets a warning to check it. Charts may not survive (an openpyxl limit). |
+| `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments, hyperlinks, sheet names, page headers/footers, data-validation lists, defined names, workbook properties | Formatting kept. A changed formula or renamed sheet gets a warning to check it. The saved file is re-checked part by part and deleted if anything is still readable. Charts may not survive (an openpyxl limit). |
 | `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The saved file is re-checked part by part and deleted if anything is still readable. |
 | `.pdf` | Page text, form fields, sticky notes, bookmarks, document properties | **True redaction**: the original text is removed, not covered. The output is re-checked and deleted if anything is still readable. |
 

@@ -21,6 +21,7 @@ from openpyxl.styles import Font
 from scrubber.dictionary import AccountDictionary
 from scrubber.handlers.excel_handler import scrub_xlsx
 from scrubber.scrub import TextScrubber
+from tests.conftest import zip_text
 
 
 @pytest.fixture
@@ -64,13 +65,30 @@ def test_numeric_and_text_cells(tmp_path, scrubber):
 def test_all_sheets(tmp_path, scrubber):
     wb = openpyxl.Workbook()
     wb.active.append(["Plain"])
-    wb.active.append([87654321])
+    wb.active.append([76543210])
     other = wb.create_sheet("Second")
     other.append(["Acct"])
     other.append([87654321])
     out, _ = run(tmp_path, scrubber, wb)
-    assert out.worksheets[0]["A2"].value == 87654321  # no account header there
+    assert out.worksheets[0]["A2"].value == 76543210  # no account header there
     assert out["Second"]["A2"].value == "ACC004"
+
+
+# Scenario: an account number unlabelled on sheet 1 and labelled on sheet 2,
+# scrubbed by the handler alone (no discovery pass).
+# Protects: the post-save check refuses the output instead of leaking the
+# sheet-1 copy (the CLI's discovery pass makes this case succeed).
+# A failure means an unlabelled copy of a replaced number ships.
+def test_unlabelled_copy_fails_safe(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    wb.active.append(["Plain"])
+    wb.active.append([87654321])
+    other = wb.create_sheet("Second")
+    other.append(["Acct"])
+    other.append([87654321])
+    with pytest.raises(ValueError, match="still readable"):
+        run(tmp_path, scrubber, wb)
+    assert not (tmp_path / "out.xlsx").exists()
 
 
 # Scenario: bold font, column width and a fill on scrubbed cells.
@@ -133,3 +151,63 @@ def test_untouched_values(tmp_path, scrubber):
     out, result = run(tmp_path, scrubber, wb)
     assert out.active["A2"].value == 1234567.25 and out.active["B2"].value is True
     assert result.replacements == []
+
+
+# Scenario: sensitive values outside cells: sheet name, page header and
+# footer, workbook properties, a hyperlink, a data-validation list and a
+# defined name.
+# Protects: every place a workbook stores text is scrubbed, sheet names stay
+# valid Excel names, and report locations use the new sheet name.
+# A failure means SSNs hide in parts of the workbook users rarely look at.
+def test_parts_outside_cells(tmp_path, scrubber):
+    from openpyxl.workbook.defined_name import DefinedName
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Acct 98765432"
+    ws["A1"] = "go"
+    ws["A1"].hyperlink = "https://x/?ssn=123-45-6789"
+    ws.oddHeader.center.text = "SSN 234-56-7890"
+    ws.oddFooter.left.text = "acct 000012345"
+    wb.properties.title = "SSN 345-67-8901"
+    rule = DataValidation(type="list", formula1='"456-78-9012,other"')
+    rule.add("B2")
+    ws.add_data_validation(rule)
+    wb.defined_names["secret"] = DefinedName("secret", attr_text='"567-89-0123"')
+    out, result = run(tmp_path, scrubber, wb)
+    raw = zip_text(tmp_path / "out.xlsx")
+    for original in ("98765432", "123-45-6789", "234-56-7890", "000012345",
+                     "345-67-8901", "456-78-9012", "567-89-0123"):
+        assert original not in raw, original
+    assert out.worksheets[0].title == "Acct ACC004"
+    assert "Acct ACC004!A1 (link)" in {r.location for r in result.replacements}
+    assert "sheet renamed to 'Acct ACC004'; check formulas that refer to it" in result.warnings
+
+
+# Scenario: last3 mode masks a sheet name with "*", which Excel forbids, and
+# two sheets end up with the same name.
+# Protects: renamed sheets are always valid and unique.
+# A failure means the scrubbed workbook can't be saved or opened.
+def test_sheet_names_stay_valid(tmp_path, make_settings, dictionary_path):
+    s = TextScrubber(make_settings(mode="last3"), None)
+    wb = openpyxl.Workbook()
+    wb.active.title = "Acct 87654321"
+    wb.create_sheet("Acct 99654321")
+    out, _ = run(tmp_path, s, wb)
+    assert [w.title for w in out.worksheets] == ["Acct _____321", "Acct _____321 (2)"]
+
+
+# Scenario: a sheet holding a picture and a pivot table.
+# Protects: users are told what was not checked.
+# A failure means unread content goes unmentioned.
+def test_unreadable_content_warnings():
+    from types import SimpleNamespace
+
+    from scrubber.handlers.excel_handler import _warn_unreadable
+    from scrubber.handlers import FileResult
+
+    result = FileResult()
+    _warn_unreadable(SimpleNamespace(title="S", _images=[1], _pivots=[1]), result)
+    assert result.warnings[0] == "S: 1 picture(s) were not checked"
+    assert result.warnings[1].startswith("S: pivot tables are kept")

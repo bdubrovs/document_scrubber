@@ -10,11 +10,13 @@ DATA FLOW
     2. Load the account dictionary (dictionary mode only).
     3. List the files to scrub (folders are searched, sub-folders included)
        and check that no write can land on a protected file.
-    4. Scrub each file into a hidden staging folder inside the output folder.
+    4. Dictionary mode: a discovery pass reads every file once, so each new
+       account number has its ID before any file is written (see _discover).
+    5. Scrub each file into a hidden staging folder inside the output folder.
        A file that fails is reported; the others carry on.
-    5. Save new dictionary rows (once, with a backup).
-    6. Only then move the scrubbed files from staging into the output folder.
-    7. Print the report (and write --report CSV if asked).
+    6. Save new dictionary rows (once, with a backup).
+    7. Only then move the scrubbed files from staging into the output folder.
+    8. Print the report (and write --report CSV if asked).
 
 KEY RULES
     * Original files are never written to. The run refuses to start if an
@@ -22,7 +24,7 @@ KEY RULES
       dictionary (or its lock/backups) or the settings file.
     * SSNs and account numbers in file and folder names are scrubbed too, so
       the output folder and the report never show them.
-    * Steps 5-6 order matters: scrubbed files reference new dictionary IDs, so
+    * Steps 6-7 order matters: scrubbed files reference new dictionary IDs, so
       they are only published once the dictionary holding those IDs is saved.
       If anything crashes before that, the staging folder is deleted and the
       dictionary is left untouched: no half-finished state.
@@ -105,6 +107,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     settings.output_folder.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
     try:
+        if dictionary is not None:
+            _discover(jobs, scrubber)
         reports = [_scrub_one(job, staging, scrubber) for job in jobs]
 
         dictionary_note = ""
@@ -304,6 +308,27 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
         target.unlink(missing_ok=True)  # nothing unscrubbed reaches the output
     result.replacements[:0] = job.renamed
     return FileReport(name, result)
+
+
+def _discover(jobs: List[Job], scrubber: TextScrubber) -> None:
+    """Dictionary mode: read every file once so all account numbers are known.
+
+    Why: a number is replaced anywhere once it is in the dictionary, but a
+    NEW number only becomes known where it is first labelled. Without this
+    pass, an unlabelled copy that comes earlier (sheet 1, or an earlier
+    file) than the labelled one would be missed. This pass gives every new
+    number its ID; the real pass then replaces every copy. Outputs and errors
+    from this pass are thrown away (the real pass reports them).
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        for job in jobs:
+            handler = handler_for(job.source)
+            if handler is None:
+                continue
+            try:
+                handler(job.source, Path(folder) / f"discover{job.source.suffix}", scrubber)
+            except Exception:  # reported by the real pass
+                pass
 
 
 def _publish(staging: Path, output: Path) -> None:

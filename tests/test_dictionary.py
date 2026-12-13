@@ -50,7 +50,7 @@ def test_numeric_cells_match(tmp_path):
 def test_new_ids_continue_sequence(dictionary_path):
     d = AccountDictionary.load(dictionary_path)
     assert d.id_for("000099999") == ("ACC004", True)
-    assert d.id_for("0000-99999") == ("ACC004", False)
+    assert d.id_for("0000-99999") == ("ACC004", True)  # still flagged as new this run
     assert d.id_for("555666777") == ("ACC005", True)
     assert d.is_known("99999")
     assert d.new_rows == [("000099999", "ACC004"), ("555666777", "ACC005")]

@@ -366,3 +366,26 @@ def test_module_entry_point(ws):
         capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
     assert result.returncode == 0, result.stderr
     assert "Summary: 1 scrubbed" in result.stdout
+
+
+# Scenario: an account number appears unlabelled in an earlier file (and on
+# an earlier sheet) and labelled only in a later file.
+# Protects: the discovery pass gives it an ID first, so every copy in every
+# file is replaced and nothing fails the safety check.
+# A failure means unlabelled copies of account numbers leak depending on the
+# order files are processed in.
+def test_discovery_pass_catches_earlier_copies(ws, capsys):
+    early = ws.root / "early"
+    early.mkdir()
+    (early / "a_first.csv").write_text("Ref\n55554444333\n")
+    wb = openpyxl.Workbook()
+    wb.active.append(["Plain"])
+    wb.active.append([55554444333])
+    wb.create_sheet("Second").append(["x"])
+    wb.save(early / "b_book.xlsx")
+    (early / "c_last.csv").write_text("Account Number\n55554444333\n")
+    assert ws.run(inputs=[early]) == 0
+    for path in (ws.out / "a_first.csv", ws.out / "b_book.xlsx", ws.out / "c_last.csv"):
+        assert "55554444333" not in output_text(path)
+    out = capsys.readouterr().out
+    assert "(1 new ID added)" in out
