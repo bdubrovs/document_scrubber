@@ -48,19 +48,10 @@ def _registry() -> Dict[str, Handler]:
     """
     from scrubber.handlers.csv_handler import scrub_csv
     from scrubber.handlers.excel_handler import scrub_xlsx
+    from scrubber.handlers.pdf_handler import scrub_pdf
+    from scrubber.handlers.word_handler import scrub_docx
 
-    registry: Dict[str, Handler] = {".csv": scrub_csv, ".xlsx": scrub_xlsx}
-    try:
-        from scrubber.handlers.word_handler import scrub_docx
-        registry[".docx"] = scrub_docx
-    except ImportError:  # pragma: no cover - added in a later unit
-        pass
-    try:
-        from scrubber.handlers.pdf_handler import scrub_pdf
-        registry[".pdf"] = scrub_pdf
-    except ImportError:  # pragma: no cover - added in a later unit
-        pass
-    return registry
+    return {".csv": scrub_csv, ".xlsx": scrub_xlsx, ".docx": scrub_docx, ".pdf": scrub_pdf}
 
 
 def handler_for(path: Path) -> Optional[Handler]:
