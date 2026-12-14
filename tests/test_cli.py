@@ -299,7 +299,9 @@ def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
 # changed dictionary.
 def test_interrupt_leaves_no_trace(ws, monkeypatch):
     calls = []
-    real = cli._scrub_one
+    from scrubber import run as run_module
+
+    real = run_module._scrub_one
 
     def interrupt_second(*args):
         calls.append(1)
@@ -307,7 +309,7 @@ def test_interrupt_leaves_no_trace(ws, monkeypatch):
             raise KeyboardInterrupt
         return real(*args)
 
-    monkeypatch.setattr(cli, "_scrub_one", interrupt_second)
+    monkeypatch.setattr(run_module, "_scrub_one", interrupt_second)
     with pytest.raises(KeyboardInterrupt):
         ws.run()
     assert not [p for p in ws.out.rglob("*")]
@@ -499,3 +501,32 @@ def test_output_folder_case_ignored(ws, capsys):
 def test_path_key_ignores_case(tmp_path):
     assert cli._path_key(tmp_path / "Data" / "KEEP.csv") == cli._path_key(tmp_path / "data" / "keep.csv")
     assert cli._path_key(tmp_path / "a.csv") != cli._path_key(tmp_path / "b.csv")
+
+
+# Scenario: the --report file can't be written after the run (its folder
+# vanished, or the disk is full).
+# Protects: a clean error and exit 1; the scrubbed files stay published.
+# A failure means a traceback, or a success code for a missing report.
+def test_report_write_failure(ws, capsys, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_report_csv", fail)
+    assert ws.run("--report", str(ws.root / "r.csv")) == 1
+    assert "report not written: disk full" in capsys.readouterr().err
+    assert list(ws.out.rglob("*.csv"))
+
+
+# Scenario: the shared run function, called directly as the page does.
+# Protects: it reports where each output went (None for skipped files) and
+# the same exit code as the command line.
+# A failure means the page links to the wrong file, or to none.
+def test_run_scrub_outputs(ws):
+    from scrubber.run import run_scrub
+    from scrubber.settings import load_settings
+
+    result = run_scrub([ws.inputs], load_settings(ws.settings))
+    assert result.exit_code == 0 and result.error == ""
+    pairs = dict(zip((r.name for r in result.reports), result.outputs))
+    assert pairs["readme.txt"] is None
+    assert pairs["clients.csv"] == ws.out / "clients.csv" and pairs["clients.csv"].exists()
