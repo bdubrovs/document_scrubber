@@ -36,7 +36,10 @@ async function api(path, options = {}) {
 
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 
-function megabytes(bytes) { return `${Math.round(bytes / (1024 * 1024))} MB`; }
+function megabytes(bytes) {
+  const mb = Math.round(bytes / (1024 * 1024));
+  return mb >= 1024 && mb % 1024 === 0 ? `${mb / 1024} GB` : `${mb} MB`;
+}
 
 // The server's limits, checked before sending anything (the server checks
 // again). Returns a message, or "" when the files fit.
