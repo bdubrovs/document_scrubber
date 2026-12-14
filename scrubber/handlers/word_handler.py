@@ -16,8 +16,10 @@ DATA FLOW
          charts and SmartArt.
       3. Embedded Excel/Word files are scrubbed with their own handlers.
          Other embedded objects, pictures and unrecognised parts (such as an
-         embedded HTML chunk) can't be edited: warnings name them, and an
-         unrecognised part showing sensitive text fails the whole file. The page-1
+         embedded HTML chunk) can't be edited. Embedded HTML/RTF/text chunks
+         fail the whole file (they may be encoded, so they can't be searched
+         reliably). Other unrecognised parts get a warning, and fail the file
+         if they visibly hold sensitive text. The page-1
          thumbnail picture is dropped, since it shows the original text.
     Finally the saved file is re-read part by part (office_zip.verify_output);
     if anything sensitive is still readable, the output is deleted.
@@ -110,6 +112,7 @@ def scrub_docx(source: Path, target: Path, scrubber: TextScrubber, depth: int = 
     pictures = 0
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(target, "w") as zout:
         thumbnails = [n for n in zin.namelist() if _THUMBNAIL.match(n)]
+        _refuse_text_chunks(zin)
         for info in zin.infolist():
             data = zin.read(info)
             name = info.filename
@@ -143,6 +146,36 @@ def _scrub_xml(name: str, data: bytes, scrubber: TextScrubber, result: FileResul
         data = _scrub_paragraphs(data, label, scrubber, result)
     return scrub_xml_part(data, name, scrubber, result.replacements,
                           skip_tags=(*_TEXT_TAGS, _FIELD_TAG))
+
+
+# Embedded HTML/RTF/text "chunks" (w:altChunk) that Word shows as body text.
+_CHUNK_RELATIONSHIP = "/aFChunk"
+_CHUNK_SUFFIXES = (".mht", ".mhtml", ".htm", ".html", ".xhtml", ".txt", ".rtf")
+
+
+def _refuse_text_chunks(archive: zipfile.ZipFile) -> None:
+    """Fail the file if it holds an embedded HTML/RTF/text chunk.
+
+    Word shows these chunks (w:altChunk) as ordinary body text, but they can
+    be encoded (base64, quoted-printable, UTF-16) in ways we can neither
+    reliably search nor safely edit. Rather than risk copying an SSN through,
+    the whole file is refused (fail-closed). A chunk is recognised by the
+    relationship that points to it or by its file extension.
+    """
+    chunks = {n for n in archive.namelist() if n.lower().endswith(_CHUNK_SUFFIXES)}
+    for name in archive.namelist():
+        if not name.endswith(".rels"):
+            continue
+        root = etree.fromstring(archive.read(name), safe_parser())
+        # word/_rels/document.xml.rels -> targets are relative to word/
+        base = PurePosixPath(name).parent.parent
+        for rel in root:
+            if (rel.get("Type") or "").endswith(_CHUNK_RELATIONSHIP) and rel.get("TargetMode") != "External":
+                target = rel.get("Target") or ""
+                chunks.add(target.lstrip("/") if target.startswith("/") else str(base / target))
+    if chunks:
+        raise ValueError(f"embedded HTML/RTF chunk {sorted(chunks)[0]} can't be scrubbed safely; "
+                         f"output not written")
 
 
 def _check_unrecognised(name: str, data: bytes, scrubber: TextScrubber) -> None:

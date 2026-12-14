@@ -202,10 +202,13 @@ Not handled:
   skipped and not copied. In other PDFs, every page holding pictures is named
   in a warning, and so are files attached inside the PDF.
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
-- Pictures, embedded objects other than Excel/Word files, and unrecognised
-  parts (such as an embedded HTML chunk in a Word file): a warning names
-  them. If an unrecognised part visibly holds an SSN or account number, the
-  whole file fails instead. Word's page-1 thumbnail picture is removed from the output, since it
+- Pictures, embedded objects other than Excel/Word files, and other
+  unrecognised parts: a warning names them, and if such a part visibly holds
+  an SSN or account number the whole file fails instead.
+- Word files containing an embedded HTML/RTF chunk (shown by Word as body
+  text, but often encoded): the file fails, since the chunk can't be checked
+  reliably. Open it in Word and save it again to turn the chunk into normal
+  text, then scrub it. Word's page-1 thumbnail picture is removed from the output, since it
   shows the original text.
 
 PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.

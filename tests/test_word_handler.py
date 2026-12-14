@@ -391,8 +391,7 @@ def test_zip_limits(tmp_path, scrubber, monkeypatch):
         scrub_docx(source, tmp_path / "out.docx", scrubber)
 
 
-# Scenario: an embedded HTML chunk (altChunk) with harmless text, and a
-# font file.
+# Scenario: an unrecognised binary part (printer settings) and a font file.
 # Protects: unrecognised parts are named in a warning; fonts are not.
 # A failure means unedited content is copied without the user knowing.
 def test_unrecognised_parts_warn(tmp_path, scrubber):
@@ -400,24 +399,55 @@ def test_unrecognised_parts_warn(tmp_path, scrubber):
     d.add_paragraph("x")
     source = tmp_path / "in.docx"
     d.save(source)
-    _add_parts(source, {"word/afchunk.mht": b"<p>Hello</p>", "word/fonts/font1.odttf": b"\x00"})
+    _add_parts(source, {"word/printerSettings/settings1.bin": b"\x00printer",
+                        "word/fonts/font1.odttf": b"\x00"})
     result = scrub_docx(source, tmp_path / "out.docx", scrubber)
-    assert result.warnings == ["part word/afchunk.mht was copied without being checked"]
+    assert result.warnings == ["part word/printerSettings/settings1.bin was copied without being checked"]
 
 
-# Scenario: an embedded HTML chunk that holds an SSN.
-# Protects: a part we can't edit but that shows sensitive text fails the
-# whole file (fail-closed); the message names the part, not the value.
-# A failure means the SSN ships inside a part shown as body text.
+# Scenario: an unrecognised binary part that visibly holds an SSN.
+# Protects: such a part fails the whole file (fail-closed); the message
+# names the part, not the value.
+# A failure means the SSN ships inside a part we can't edit.
 def test_unrecognised_part_with_ssn_fails(tmp_path, scrubber):
     d = docx.Document()
     d.add_paragraph("x")
     source = tmp_path / "in.docx"
     d.save(source)
-    _add_parts(source, {"word/afchunk.mht": b"<p>SSN 456-78-9012</p>"})
-    with pytest.raises(ValueError, match="word/afchunk.mht holds sensitive text") as info:
+    _add_parts(source, {"word/printerSettings/settings1.bin": b"\x00SSN 456-78-9012"})
+    with pytest.raises(ValueError, match="settings1.bin holds sensitive text") as info:
         scrub_docx(source, tmp_path / "out.docx", scrubber)
     assert "456" not in str(info.value)
+
+
+# Scenario: embedded HTML/RTF chunks (altChunk) in plain, base64,
+# quoted-printable and UTF-16 form, found by extension or by relationship.
+# Protects: every text chunk fails the file, whatever its encoding, since
+# Word shows it as body text and we can't search or edit it reliably.
+# A failure means an encoded SSN is published inside the "scrubbed" file.
+@pytest.mark.parametrize("name, data, rels", [
+    ("word/afchunk.mht", b"SSN 456-78-9012", None),
+    ("word/afchunk.mht", b"Content-Transfer-Encoding: base64\n\nU1NOIDQ1Ni03OC05MDEy", None),
+    ("word/afchunk.mht", b"Content-Transfer-Encoding: quoted-printable\n\nSSN 456-78-=\n9012", None),
+    ("word/afchunk.htm", "SSN 456-78-9012".encode("utf-16"), None),
+    ("word/chunk.dat", b"{\\rtf1 SSN 456-78-9012}", "chunk.dat"),
+])
+def test_text_chunks_fail_closed(tmp_path, scrubber, name, data, rels):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    parts = {name: data}
+    if rels:
+        with zipfile.ZipFile(source) as archive:
+            doc_rels = archive.read("word/_rels/document.xml.rels").decode()
+        parts["word/_rels/document.xml.rels"] = doc_rels.replace(
+            "</Relationships>",
+            '<Relationship Id="rIdChunk" Type="http://schemas.openxmlformats.org/officeDocument/'
+            f'2006/relationships/aFChunk" Target="{rels}"/></Relationships>').encode()
+    _add_parts(source, parts)
+    with pytest.raises(ValueError, match="embedded HTML/RTF chunk .* can't be scrubbed safely"):
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
 
 
 # Scenario: a field code split over two runs, as Word does after editing.
