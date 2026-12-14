@@ -54,7 +54,7 @@ from typing import List, Optional
 from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
 from scrubber.handlers import FileResult, handler_for, supported_extensions
 from scrubber.report import FileReport, clean, format_report, safe_error, write_report_csv
-from scrubber.scrub import Replacement, TextScrubber
+from scrubber.scrub import Replacement, ReviewItem, TextScrubber
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
@@ -191,11 +191,13 @@ class Job:
     output   where its scrubbed copy goes, relative to the output folder
              (sensitive values are removed from it by scrub_names())
     renamed  Replacements made in the file/folder names (for the report)
+    name_review  long numbers left in the names, for the review list
     """
 
     source: Path
     output: Path
     renamed: List[Replacement] = field(default_factory=list)
+    name_review: List[ReviewItem] = field(default_factory=list)
 
 
 def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
@@ -234,7 +236,9 @@ def scrub_names(jobs: List[Job], scrubber: TextScrubber) -> None:
     """
     used = set()
     for job in jobs:
+        scrubber.start_review()
         job.output, job.renamed = _scrubbed_path(job.output, scrubber)
+        job.name_review, _ = scrubber.take_review()
         # Two names can become the same once scrubbed ("SSN 123-45-6789.csv"
         # and "SSN 234-56-7890.csv"); number the later ones " (2)", " (3)".
         base, count = job.output, 1
@@ -375,15 +379,18 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
             replacements=list(job.renamed),
             skipped=f"unsupported file type (supported: {', '.join(supported_extensions())})"))
     target.parent.mkdir(parents=True, exist_ok=True)
+    scrubber.start_review()
     try:
         result = handler(job.source, target, scrubber)
     except Exception as exc:  # one bad file must not stop the run
         target.unlink(missing_ok=True)
         return FileReport(name, error=f"{type(exc).__name__}: {exc}")
+    review, more = scrubber.take_review()
     if result.skipped:
         target.unlink(missing_ok=True)  # nothing unscrubbed reaches the output
+        return FileReport(name, result)
     result.replacements[:0] = job.renamed
-    return FileReport(name, result)
+    return FileReport(name, result, review=job.name_review + review, review_more=more)
 
 
 def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
@@ -407,6 +414,7 @@ def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
             handler(job.source, folder / f"{number}{job.source.suffix}", scrubber)
         except Exception:  # reported by the real pass
             pass
+    scrubber.start_review()  # this pass's review list is thrown away too
     shutil.rmtree(folder, ignore_errors=True)
 
 

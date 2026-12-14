@@ -9,6 +9,7 @@ DATA FLOW
     FileReport(name, FileResult or error)
       -> one line per Replacement: location, kind, original (masked), new value
       -> warnings, skipped files and failures
+      -> long numbers left unchanged, to review (when listed)
       -> a summary line with totals
 
 KEY RULES
@@ -27,12 +28,12 @@ from __future__ import annotations
 
 import csv
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
 from scrubber.handlers import FileResult
-from scrubber.scrub import Replacement, mask_account, mask_ssn
+from scrubber.scrub import Replacement, ReviewItem, mask_account, mask_ssn
 
 KIND_LABEL = {"ssn": "SSN", "account": "account"}
 
@@ -41,14 +42,18 @@ KIND_LABEL = {"ssn": "SSN", "account": "account"}
 class FileReport:
     """The outcome for one input file.
 
-    name    the file's path as shown to the user (relative where possible)
-    result  the handler's FileResult (None if the handler failed)
-    error   a short, safe error message when the file failed
+    name         the file's path as shown to the user (relative where possible)
+    result       the handler's FileResult (None if the handler failed)
+    error        a short, safe error message when the file failed
+    review       long numbers left unchanged, for a person to check
+    review_more  how many more there were beyond the listed ones
     """
 
     name: str
     result: Optional[FileResult] = None
     error: Optional[str] = None
+    review: List[ReviewItem] = field(default_factory=list)
+    review_more: int = 0
 
 
 def clean(text: str) -> str:
@@ -66,6 +71,14 @@ def shown_original(record: Replacement, show_originals: bool) -> str:
     if show_originals:
         return clean(record.original)
     return mask_ssn(record.original) if record.kind == "ssn" else mask_account(clean(record.original))
+
+
+def shown_review(item: ReviewItem, show_originals: bool) -> str:
+    """A number from the review list as the report shows it (masked by default)."""
+    return clean(item.original) if show_originals else mask_account(clean(item.original))
+
+
+REVIEW_HEADING = "Long numbers left unchanged (check whether any are account numbers):"
 
 
 def format_report(reports: List[FileReport], *, header: str, output_folder: str,
@@ -111,6 +124,13 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
                 lines.append(f"  {loc:<{w_loc}}  {kind:<{w_kind}}  {orig:<{w_orig}} -> {new}{note}")
         for warning in result.warnings:
             lines.append(f"  warning: {clean(warning)}")
+        if report.review or report.review_more:
+            lines.append(f"  {REVIEW_HEADING}")
+            width = max((len(clean(i.location)) for i in report.review), default=0)
+            for item in report.review:
+                lines.append(f"    {clean(item.location):<{width}}  {shown_review(item, show_originals)}")
+            if report.review_more:
+                lines.append(f"    ...and {report.review_more} more")
         lines.append("")
 
     lines.append(_summary(reports))
@@ -136,6 +156,9 @@ def _summary(reports: List[FileReport]) -> str:
     counts = f"{ssns} SSN{'s' if ssns != 1 else ''}, {accounts} account number{'s' if accounts != 1 else ''}"
     if new_ids:
         counts += f" ({new_ids} new ID{'s' if new_ids != 1 else ''} added)"
+    review = sum(len(r.review) + r.review_more for r in reports if r.error is None)
+    if review:
+        counts += f" | {review} long number{'s' if review != 1 else ''} to review"
     return f"Summary: {files} | {counts}"
 
 
@@ -164,3 +187,10 @@ def write_report_csv(path: Path, reports: List[FileReport], show_originals: bool
                     clean(r.replacement), "new ID" if r.new_id else "")])
             for warning in result.warnings:
                 writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("warning: " + clean(warning))])
+            for item in report.review:
+                writer.writerow([_csv_safe(v) for v in (
+                    name, clean(item.location), "review", shown_review(item, show_originals),
+                    "", "left unchanged: check whether it is an account number")])
+            if report.review_more:
+                writer.writerow([_csv_safe(name), "", "review", "", "",
+                                 f"...and {report.review_more} more long numbers"])

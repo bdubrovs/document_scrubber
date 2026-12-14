@@ -28,6 +28,9 @@ KEY RULES
       an account column header.
     * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
       (01/15/2024) are never account candidates.
+    * find_review_numbers() lists the long numbers left over, so a person can
+      check whether any is an account number nobody labelled. Phone numbers,
+      dates and numbers after an exclude word are left off that list.
 """
 
 from __future__ import annotations
@@ -298,3 +301,47 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             chain_end = None
 
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Numbers to review
+# ---------------------------------------------------------------------------
+
+# US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567,
+# +1 555 123 4567. Never listed for review.
+PHONE_SHAPE = re.compile(
+    r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
+
+# ISO dates such as 2024-01-15. Never listed for review.
+ISO_DATE = re.compile(r"(?<![\w\-])\d{4}-\d{2}-\d{2}(?![\w\-])")
+
+
+def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterable[str],
+                        min_digits: int) -> List[Finding]:
+    """Long numbers that were NOT replaced, for a person to check.
+
+    text        the (normalised) text that was scrubbed
+    taken       the findings that are being replaced (never listed)
+    exclude     exclude words from settings (phone, date, ...): a number
+                right after one is not listed
+    min_digits  shortest number listed (the same minimum as new accounts)
+
+    Uses the account-number shape, so money, decimals and slash dates are
+    never listed; phone numbers and ISO dates are skipped too. Returns
+    findings of kind "review".
+    """
+    taken = tuple(taken)
+    exclude = tuple(exclude)
+    not_numbers = [Finding(m.start(), m.end(), "other", m.group(0))
+                   for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text)]
+    found = []
+    for match in ACCOUNT_CANDIDATE.finditer(text):
+        start, end = match.start(), match.end()
+        if len(digits_only(match.group(0))) < min_digits:
+            continue
+        if _overlaps(start, end, taken) or _overlaps(start, end, not_numbers):
+            continue
+        if exclude and keyword_before(text, start, exclude, ACCOUNT_KEYWORD_WINDOW):
+            continue
+        found.append(Finding(start, end, "review", match.group(0)))
+    return found

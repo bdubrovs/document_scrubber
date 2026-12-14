@@ -70,6 +70,7 @@ class Settings:
     ssn_replacement: str         # text that replaces every SSN
     ssn_keywords: tuple          # words that mark a 9-digit number as an SSN
     show_originals: bool         # print full original numbers in the report
+    review_numbers: bool = True  # list long numbers left unchanged, for review
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +179,7 @@ _SCHEMA: Dict[str, Dict[str, tuple]] = {
     },
     "report": {
         "show_originals": ("show_originals", _parse_bool, "no"),
+        "review_numbers": ("review_numbers", _parse_bool, "yes"),
     },
 }
 
