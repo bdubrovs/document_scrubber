@@ -542,4 +542,22 @@ def test_publish_failure(ws, capsys):
     assert ws.run() == 2
     err = capsys.readouterr().err
     assert "couldn't put the scrubbed files in the output folder" in err
+    assert "can't write clients.csv" in err and ".scrubbing-" not in err
     assert "dictionary was already updated" in err
+
+
+# Scenario: a crashed run left a staging folder (with unscrubbed copies)
+# whose .alive marker went stale.
+# Protects: the next command-line run deletes it before starting.
+# A failure means unscrubbed copies stay in the output folder for good.
+def test_cli_removes_crash_leftovers(ws):
+    import os
+
+    leftover = ws.out / ".scrubbing-crashed"
+    leftover.mkdir(parents=True)
+    (leftover / "copy.csv").write_text("SSN 123-45-6789")
+    stale = run_module.time.time() - run_module.STALE_SECONDS - 60
+    os.utime(leftover, (stale, stale))
+    assert ws.run() == 0
+    assert not leftover.exists()
+    assert not [p for p in ws.out.iterdir() if p.name.startswith(".scrubbing-")]

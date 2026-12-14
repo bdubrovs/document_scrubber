@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from scrubber import run as run_module
 from scrubber import ui
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
@@ -321,7 +322,7 @@ def test_upload_names(page):
     assert page.upload('a<b>:"c|d?*.csv', b"a")[1]["name"] == "a_b___c_d__.csv"
     for bad in (".hidden.csv", "..", "", "x" * (ui.MAX_NAME_UNITS + 1)):
         assert page.upload(bad, b"a")[0] == 400, bad
-    stored = sorted(p.name for p in page.app.uploads.iterdir())
+    stored = sorted(p.name for p in page.app.uploads.iterdir() if p.name != ".alive")
     assert stored == sorted(page.app.uploaded)
     assert not (page.root / "escape.csv").exists()
 
@@ -336,7 +337,8 @@ def test_upload_names(page):
 def test_name_helpers():
     assert ui.clean_upload_name("a\x1b[2Jb.csv") == "a[2Jb.csv"
     assert ui.clean_upload_name("report.csv...") == "report.csv"
-    for device in ("CON.csv", "nul", "com1.tar.gz", "LPT9.xlsx", "aux"):
+    for device in ("CON.csv", "nul", "com1.tar.gz", "LPT9.xlsx", "aux", "CON .csv",
+                   "COM\u00b9.csv", "lpt\u00b3", "CONIN$.csv", "conout$"):
         assert ui.clean_upload_name(device) == "_" + device
     assert ui.clean_upload_name("console.csv") == "console.csv"
     assert ui.clean_upload_name("~$book.xlsx") == ""
@@ -362,7 +364,7 @@ def test_upload_limits(page, monkeypatch):
     monkeypatch.setattr(ui, "MAX_FILES", 1)
     assert page.upload("c.csv", b"x")[0] == 413
     assert page.app.uploaded == ["a.csv"]
-    assert sorted(p.name for p in page.app.uploads.iterdir()) == ["a.csv"]
+    assert sorted(p.name for p in page.app.uploads.iterdir() if p.name != ".alive") == ["a.csv"]
 
 
 # Scenario: an upload whose body is shorter than its Content-Length (the
@@ -383,7 +385,7 @@ def test_upload_cut_short(page):
     assert response.status == 400
     connection.close()
     assert page.app.uploaded == []
-    assert page.app.uploads is None or list(page.app.uploads.iterdir()) == []
+    assert page.app.uploads is None or [p.name for p in page.app.uploads.iterdir()] == [".alive"]
 
 
 # Scenario: an upload or run with a missing, non-numeric, negative or
@@ -613,25 +615,69 @@ def test_download_unicode_digit(page):
 # Start-up and clean-up
 # ---------------------------------------------------------------------------
 
-# Scenario: upload and staging folders left behind by a crash, next to a
-# recent one that another running copy is using.
-# Protects: old leftovers are removed at the next start; recent folders
-# (another copy's) and other files are not.
-# A failure means copies of originals pile up, or starting a second copy
-# deletes the first copy's uploads.
+# Scenario: work folders in the output folder: a crash leftover with a
+# stale .alive marker (only an hour old), one with no marker and an old
+# folder time, and one another running copy keeps fresh.
+# Protects: crash leftovers (which hold unscrubbed copies) are removed
+# whatever their age; a folder in use is kept and reported.
+# A failure means copies of originals stay in the shared output folder, or
+# starting a second copy deletes the first copy's uploads.
 def test_leftovers_removed(tmp_path):
     import os
-    old = ui.time.time() - ui.LEFTOVER_AGE_SECONDS - 60
-    for name in (".ui-uploads-old", ".scrubbing-old", ".ui-uploads-recent"):
+
+    now = run_module.time.time()
+    stale = now - run_module.STALE_SECONDS - 60
+    for name in (".ui-uploads-crash", ".scrubbing-crash", ".ui-uploads-nomarker", ".ui-uploads-live"):
         (tmp_path / name).mkdir()
-        (tmp_path / name / "a.csv").write_text("SSN 123-45-6789")
-    for name in (".ui-uploads-old", ".scrubbing-old"):
-        os.utime(tmp_path / name, (old, old))
+        (tmp_path / name / "orig.csv").write_text("SSN 123-45-6789")
+    for name in (".ui-uploads-crash", ".scrubbing-crash", ".ui-uploads-live"):
+        (tmp_path / name / ".alive").touch()
+    for name in (".ui-uploads-crash", ".scrubbing-crash"):
+        os.utime(tmp_path / name / ".alive", (stale, stale))
+    os.utime(tmp_path / ".ui-uploads-nomarker", (stale, stale))
     (tmp_path / "keep.csv").write_text("x")
     (tmp_path / ".ui-uploads-file").write_text("not a folder")
-    ui.remove_leftovers(tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".ui-uploads-file", ".ui-uploads-recent", "keep.csv"]
-    ui.remove_leftovers(tmp_path / "missing")  # no error
+    kept = ui.remove_leftovers(tmp_path)
+    assert [p.name for p in kept] == [".ui-uploads-live"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".ui-uploads-file", ".ui-uploads-live", "keep.csv"]
+    assert ui.remove_leftovers(tmp_path / "missing") == []
+
+
+# Scenario: a folder in use, while time passes.
+# Protects: Heartbeat keeps refreshing .alive until stopped, so a long run
+# or batch is never mistaken for a leftover.
+# A failure means a second copy deletes a long run's files.
+def test_heartbeat_refreshes(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setattr(run_module, "HEARTBEAT_SECONDS", 0.05)
+    beat = run_module.Heartbeat(tmp_path)
+    marker = tmp_path / ".alive"
+    os.utime(marker, (1, 1))
+    for _ in range(100):
+        if marker.stat().st_mtime > 1:
+            break
+        threading.Event().wait(0.02)
+    assert marker.stat().st_mtime > 1
+    beat.stop()
+    os.utime(marker, (1, 1))
+    threading.Event().wait(0.2)
+    assert marker.stat().st_mtime == 1
+    import shutil
+    shutil.rmtree(tmp_path)
+    beat._touch()  # folder gone: no error
+
+
+# Scenario: the page's upload folder while a batch is open.
+# Protects: it carries a fresh .alive marker, removed with the folder.
+# A failure means another copy could treat a live batch as a leftover.
+def test_upload_folder_marked_alive(page):
+    page.upload("a.csv", b"x")
+    folder = page.app.uploads
+    assert (folder / ".alive").exists()
+    assert ui.remove_leftovers(page.out) == [folder]
+    page.new_batch()
+    assert not folder.exists()
 
 
 # Scenario: start the page from the command line, then stop it (Ctrl+C).
@@ -643,7 +689,8 @@ def test_main(tmp_path, monkeypatch, capsys):
     settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
                         "[accounts]\nmode = last3\n")
     (tmp_path / "out" / ".ui-uploads-old").mkdir(parents=True)
-    old = ui.time.time() - ui.LEFTOVER_AGE_SECONDS - 60
+    (tmp_path / "out" / ".ui-uploads-recent").mkdir()
+    old = run_module.time.time() - run_module.STALE_SECONDS - 60
     import os
     os.utime(tmp_path / "out" / ".ui-uploads-old", (old, old))
     opened = []
@@ -658,6 +705,7 @@ def test_main(tmp_path, monkeypatch, capsys):
     assert "Scrubber page: http://127.0.0.1:" in out and "stopped" in out
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
     assert not (tmp_path / "out" / ".ui-uploads-old").exists()
+    assert "Note: .ui-uploads-recent" in out
     assert ui.main(["--settings", str(settings), "--no-browser"]) == 0
     assert len(opened) == 1
     settings.write_text("[nope]\n")
@@ -676,3 +724,39 @@ def test_main_creates_settings(tmp_path, monkeypatch, capsys):
                         lambda self, *a, **k: (_ for _ in ()).throw(KeyboardInterrupt))
     assert ui.main([]) == 0
     assert target.exists() and "Created settings.ini" in capsys.readouterr().out
+
+
+# Scenario: an upload that stalls part-way until the connection times out.
+# Protects: the partial file is deleted, the lock released, and the page
+# gets a cleaned error.
+# A failure means half a file stays in the batch folder, or the server
+# stays busy forever.
+def test_stalled_upload_deleted(page, monkeypatch):
+    import socket
+
+    monkeypatch.setattr(ui.Handler, "timeout", 0.3)
+    page.new_batch()
+    head = (f"POST /api/upload?name=a.csv&batch={page.batch} HTTP/1.0\r\n"
+            f"Host: 127.0.0.1:{page.port}\r\n{ui.TOKEN_HEADER}: {page.app.token}\r\n"
+            f"Origin: http://127.0.0.1:{page.port}\r\nContent-Length: 1000\r\n\r\n")
+    with socket.create_connection(("127.0.0.1", page.port), timeout=30) as sock:
+        sock.sendall(head.encode() + b"x" * 10)  # then go quiet
+        reply = sock.recv(200)
+    assert reply.startswith(b"HTTP/1.0 500")
+    assert not page.app.busy.locked() and page.app.uploaded == []
+    assert list(page.app.uploads.iterdir()) == [page.app.uploads / ".alive"]
+
+
+# Scenario: the name chosen for an upload already exists on disk although
+# the batch doesn't list it (on Windows a short "8.3" name can alias
+# another file).
+# Protects: the existing file is left alone; only a file this request
+# created is ever deleted.
+# A failure means one upload deletes another.
+def test_existing_file_not_deleted(page):
+    page.upload("first.csv", b"keep me")
+    (page.app.uploads / "second.csv").write_bytes(b"someone else's")
+    status, data = page.upload("second.csv", b"new")
+    assert status == 500 and "FileExistsError" in data["error"]
+    assert (page.app.uploads / "second.csv").read_bytes() == b"someone else's"
+    assert (page.app.uploads / "first.csv").read_bytes() == b"keep me"

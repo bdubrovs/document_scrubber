@@ -26,8 +26,14 @@ KEY RULES
       the output folder and the report never show them.
     * Steps 5-6 order matters: scrubbed files reference new dictionary IDs, so
       they are only published once the dictionary holding those IDs is saved.
-      If anything crashes before that, the staging folder is deleted and the
-      dictionary is left untouched: no half-finished state.
+      If anything fails before that, the staging folder is deleted and the
+      dictionary is left untouched: no half-finished state. (If moving the
+      files into place fails part-way, the dictionary is already saved; the
+      error says so and which file failed, and running again is safe.)
+    * Work folders (.scrubbing-* here, .ui-uploads-* from the page) hold an
+      .alive file refreshed every HEARTBEAT_SECONDS while in use. Each run
+      first deletes work folders whose .alive went stale (a crashed run's
+      leftovers, which may hold unscrubbed copies), whatever their age.
     * Hidden files, Excel lock files (~$...), the dictionary and its backups,
       and the output folder itself are never scrubbed as inputs.
 
@@ -35,7 +41,9 @@ EXIT CODES (RunResult.exit_code)
     0  every file scrubbed (or skipped with a reason)
     1  at least one file failed; the rest were scrubbed
     2  nothing was done: bad dictionary, bad paths, or the dictionary could
-       not be saved (RunResult.error says why)
+       not be saved (RunResult.error says why). Also returned when moving
+       the scrubbed files into the output folder failed part-way; then the
+       dictionary WAS saved and the error names the file that failed.
 """
 
 from __future__ import annotations
@@ -44,6 +52,8 @@ import os
 import re
 import shutil
 import tempfile
+import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,9 +67,80 @@ from scrubber.settings import Settings
 
 EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE = 0, 1, 2
 
+# Work folders inside the output folder, and how their liveness is kept.
+STAGING_PREFIX = ".scrubbing-"
+UPLOAD_PREFIX = ".ui-uploads-"   # the page's uploaded copies (ui.py)
+ALIVE_FILE = ".alive"
+HEARTBEAT_SECONDS = 30
+# A work folder whose .alive is older than this belongs to no running
+# program (it would have been refreshed), so it is a crash leftover.
+STALE_SECONDS = 5 * 60
+
 
 class UsageError(Exception):
     """A problem with the paths given; nothing has been done yet."""
+
+
+class Heartbeat:
+    """Keeps a work folder's .alive file fresh while the folder is in use.
+
+    Writes the file at once, then refreshes it every HEARTBEAT_SECONDS from
+    a background thread until stop() is called. remove_leftovers() uses it
+    to tell a folder in use (by this or another running copy) from a
+    crash leftover.
+    """
+
+    def __init__(self, folder: Path):
+        self.marker = folder / ALIVE_FILE
+        self._stopped = threading.Event()
+        self._touch()
+        self._thread = threading.Thread(target=self._beat, daemon=True)
+        self._thread.start()
+
+    def _touch(self) -> None:
+        """Refresh the marker's time (ignored if the folder is gone)."""
+        try:
+            self.marker.touch()
+        except OSError:
+            pass
+
+    def _beat(self) -> None:
+        """Refresh the marker until stopped."""
+        while not self._stopped.wait(HEARTBEAT_SECONDS):
+            self._touch()
+
+    def stop(self) -> None:
+        """Stop refreshing (the folder is about to be deleted)."""
+        self._stopped.set()
+
+
+def remove_leftovers(output_folder: Path, now: Optional[float] = None) -> List[Path]:
+    """Delete crash leftovers: work folders whose .alive went stale.
+
+    Work folders are .scrubbing-* (runs) and .ui-uploads-* (the page). A
+    folder in use has a fresh .alive (see Heartbeat); one without the file
+    counts from the folder's own time. Returns the work folders kept
+    because they are still in use or too recent to judge.
+    """
+    if not output_folder.is_dir():
+        return []
+    now = time.time() if now is None else now
+    kept = []
+    for path in output_folder.iterdir():
+        if not path.name.startswith((STAGING_PREFIX, UPLOAD_PREFIX)):
+            continue
+        if not path.is_dir() or path.is_symlink():
+            continue
+        marker = path / ALIVE_FILE
+        try:
+            stamp = (marker if marker.exists() else path).stat().st_mtime
+        except OSError:
+            continue
+        if now - stamp > STALE_SECONDS:
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            kept.append(path)
+    return kept
 
 
 @dataclass
@@ -103,11 +184,13 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
 
     try:
         settings.output_folder.mkdir(parents=True, exist_ok=True)
-        # Private (0700) folder for everything written during the run,
-        # removed in `finally` whatever happens.
-        staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
+        remove_leftovers(settings.output_folder)  # an earlier crash's copies
+        # Folder for everything written during the run (owner-only on macOS
+        # and Linux), removed in `finally` whatever happens.
+        staging = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=settings.output_folder))
     except OSError as exc:
         return RunResult(EXIT_NOTHING_DONE, error=f"can't create the output folder: {safe_error(exc)}")
+    heartbeat = Heartbeat(staging)
     try:
         if dictionary is not None:
             _discover(jobs, scrubber, staging)
@@ -144,9 +227,10 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
             return RunResult(EXIT_NOTHING_DONE, dictionary_used=dictionary is not None,
                              dictionary_note=dictionary_note,
                              error=f"couldn't put the scrubbed files in the output folder "
-                                   f"({safe_error(exc)}); some may be missing. The dictionary "
+                                   f"({clean(exc)}); some may be missing. The dictionary "
                                    f"was already updated, so running again is safe")
     finally:
+        heartbeat.stop()
         shutil.rmtree(staging, ignore_errors=True)
 
     outputs = [settings.output_folder / job.output
@@ -408,6 +492,11 @@ def _publish(staging: Path, output: Path) -> None:
     for root, _dirs, files in os.walk(staging):
         for name in files:
             staged = Path(root) / name
-            final = output / staged.relative_to(staging)
-            final.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(staged, final)
+            relative = staged.relative_to(staging)
+            final = output / relative
+            try:
+                final.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(staged, final)
+            except OSError as exc:
+                # Name the output (already scrubbed), not the staging path.
+                raise OSError(f"can't write {relative}: {exc.strerror or type(exc).__name__}") from None

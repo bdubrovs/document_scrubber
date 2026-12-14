@@ -64,7 +64,6 @@ import shutil
 import sys
 import tempfile
 import threading
-import time
 import unicodedata
 import urllib.parse
 import webbrowser
@@ -75,7 +74,14 @@ from typing import Callable, Dict, List, Optional
 
 from scrubber.handlers import supported_extensions
 from scrubber.report import clean, safe_error, shown_original, shown_review
-from scrubber.run import EXIT_NOTHING_DONE, RunResult, run_scrub
+from scrubber.run import (
+    EXIT_NOTHING_DONE,
+    UPLOAD_PREFIX,
+    Heartbeat,
+    RunResult,
+    remove_leftovers,
+    run_scrub,
+)
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
@@ -92,11 +98,6 @@ MAX_JSON_BYTES = 10 * 1024
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 CHUNK = 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 60
-UPLOAD_PREFIX = ".ui-uploads-"
-STAGING_PREFIX = ".scrubbing-"   # run.py's staging folders
-# A leftover folder this old belongs to no running copy (a run or a batch
-# takes minutes), so it is safe to delete at start-up.
-LEFTOVER_AGE_SECONDS = 6 * 60 * 60
 TOKEN_HEADER = "X-Scrubber-Token"
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -124,8 +125,11 @@ SECURITY_HEADERS = {
 # Characters Windows doesn't allow in file names, replaced with "_".
 _BAD_NAME_CHARS = set('<>:"|?*')
 # Names Windows reserves for devices, with or without an extension.
-_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
-                   *(f"lpt{i}" for i in range(1, 10))}
+# Includes the superscript-digit forms and the console names Windows also
+# treats as devices.
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", "conin$", "conout$",
+                   *(f"com{i}" for i in "123456789\u00b9\u00b2\u00b3"),
+                   *(f"lpt{i}" for i in "123456789\u00b9\u00b2\u00b3")}
 
 
 class Busy(Exception):
@@ -149,6 +153,7 @@ class App:
         self.stopping = False                 # set by Quit; refuses new work
         self.batch: Optional[str] = None      # ID of the current set of uploads
         self.uploads: Optional[Path] = None   # folder holding the uploaded copies
+        self._heartbeat: Optional[Heartbeat] = None  # keeps that folder marked "in use"
         self.uploaded: List[str] = []         # names stored there, in order
         self.uploaded_bytes = 0
         self.outputs: List[Optional[Path]] = []  # latest run's outputs
@@ -173,6 +178,9 @@ class App:
 
     def clear_uploads(self) -> None:
         """Delete every uploaded copy and the folder holding them; end the batch."""
+        if self._heartbeat is not None:
+            self._heartbeat.stop()
+            self._heartbeat = None
         if self.uploads is not None:
             shutil.rmtree(self.uploads, ignore_errors=True)
         self.uploads, self.uploaded, self.uploaded_bytes, self.batch = None, [], 0, None
@@ -188,11 +196,13 @@ class App:
 
         mkdtemp makes it readable by its owner only on macOS and Linux. On
         Windows it gets the output folder's permissions, like everything
-        else written there.
+        else written there. Its .alive marker (run.Heartbeat) tells other
+        copies it is in use.
         """
         if self.uploads is None:
             settings.output_folder.mkdir(parents=True, exist_ok=True)
             self.uploads = Path(tempfile.mkdtemp(prefix=UPLOAD_PREFIX, dir=settings.output_folder))
+            self._heartbeat = Heartbeat(self.uploads)
         return self.uploads
 
 
@@ -213,7 +223,8 @@ def clean_upload_name(raw: str) -> str:
     name = "".join("_" if ch in _BAD_NAME_CHARS else ch for ch in name).strip().rstrip(". ")
     if not name or name.startswith(".") or name.startswith("~$"):
         return ""
-    if name.split(".", 1)[0].casefold() in _RESERVED_NAMES:
+    # Windows ignores spaces before the extension: "CON .csv" is CON too.
+    if name.split(".", 1)[0].rstrip(" ").casefold() in _RESERVED_NAMES:
         name = "_" + name
     if len(name.encode("utf-8")) > MAX_NAME_UNITS or len(name.encode("utf-16-le")) // 2 > MAX_NAME_UNITS:
         return ""
@@ -236,23 +247,6 @@ def unique_name(name: str, taken: List[str]) -> str:
         count += 1
         candidate = f"{stem} ({count})" + (f".{suffix}" if suffix else "")
     return candidate
-
-
-def remove_leftovers(output_folder: Path, now: Optional[float] = None) -> None:
-    """Delete upload and staging folders left behind by a crash.
-
-    Only folders older than LEFTOVER_AGE_SECONDS are removed, so a copy of
-    the page (or a command-line run) still working in the same output folder
-    keeps its files.
-    """
-    if not output_folder.is_dir():
-        return
-    now = time.time() if now is None else now
-    for path in output_folder.iterdir():
-        if not path.name.startswith((UPLOAD_PREFIX, STAGING_PREFIX)):
-            continue
-        if path.is_dir() and not path.is_symlink() and now - path.stat().st_mtime > LEFTOVER_AGE_SECONDS:
-            shutil.rmtree(path, ignore_errors=True)
 
 
 def parse_length(value: Optional[str]) -> Optional[int]:
@@ -477,9 +471,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, f"can't store the file: {safe_error(exc)}")
             stored = unique_name(name, app.uploaded)
             target = folder / stored
+            created = False  # only delete a file this request created
             try:
                 remaining = length
                 with open(target, "xb") as handle:  # "x": never replace a file
+                    created = True
                     while remaining:
                         chunk = self.rfile.read(min(CHUNK, remaining))
                         if not chunk:
@@ -487,7 +483,8 @@ class Handler(BaseHTTPRequestHandler):
                         handle.write(chunk)
                         remaining -= len(chunk)
             except BaseException:
-                target.unlink(missing_ok=True)
+                if created:
+                    target.unlink(missing_ok=True)
                 raise
             if remaining:
                 target.unlink(missing_ok=True)
@@ -626,7 +623,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except SettingsError as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
-    remove_leftovers(settings.output_folder)
+    for kept in remove_leftovers(settings.output_folder):
+        print(f"Note: {kept.name} in the output folder is in use or was left by a crash "
+              f"in the last few minutes; it is removed automatically once inactive.")
 
     server = make_server(path)
     app = server.app
