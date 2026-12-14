@@ -107,6 +107,8 @@ class AccountDictionary:
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
         self._new_keys = set()                      # normalised numbers added this run
+        # Size and modified time when read, to notice edits made during the run.
+        self._stamp = _file_stamp(path)
 
     # ----------------------------------------------------------------- load
     @classmethod
@@ -124,7 +126,10 @@ class AccountDictionary:
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({path.name}); close it and run again")
         try:
-            workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
+            # Normal (not read-only) mode reads every cell. Read-only mode
+            # trusts the sheet's stored size, which some tools write too
+            # small, hiding the last rows.
+            workbook = openpyxl.load_workbook(path, data_only=True)
         except Exception as exc:  # openpyxl raises many types for bad files
             raise DictionaryError(f"cannot open dictionary {path.name} ({type(exc).__name__})") from None
 
@@ -242,14 +247,24 @@ class AccountDictionary:
         if lock_file_for(self.path).exists():
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({self.path.name}); close it and run again")
+        if _file_stamp(self.path) != self._stamp:
+            raise DictionaryError(
+                f"{self.path.name} was changed while the run was going; nothing was "
+                f"added to it. Run again")
 
         backup_path = self._backup() if backup else None
 
         workbook = openpyxl.load_workbook(self.path)
         sheet = workbook.worksheets[0]
-        row = self._last_row
+        # Append after the last row that really holds something in either
+        # column, and never write over a cell that has a value.
+        row = max(self._last_row, _last_used_row(sheet, self._number_col, self._id_col))
         for number, new_id in self._new_rows:
             row += 1
+            for column in (self._number_col, self._id_col):
+                if sheet.cell(row=row, column=column).value not in (None, ""):
+                    raise DictionaryError(
+                        f"{self.path.name}: row {row} is not empty; nothing was added")
             cell = sheet.cell(row=row, column=self._number_col, value=number)
             cell.number_format = "@"  # text format keeps leading zeros
             sheet.cell(row=row, column=self._id_col, value=new_id)
@@ -264,6 +279,7 @@ class AccountDictionary:
                 temp.unlink()
         self._last_row = row
         self._new_rows.clear()
+        self._stamp = _file_stamp(self.path)
         return backup_path
 
     def _backup(self) -> Path:
@@ -276,3 +292,19 @@ class AccountDictionary:
             target = self.path.with_name(f"{self.path.stem}.backup-{stamp}-{counter}{self.path.suffix}")
         shutil.copy2(self.path, target)
         return target
+
+
+def _file_stamp(path: Path) -> Tuple[int, int]:
+    """(size, modified time in ns) of a file, to tell whether it changed."""
+    info = Path(path).stat()
+    return info.st_size, info.st_mtime_ns
+
+
+def _last_used_row(sheet, *columns: int) -> int:
+    """The last row with a value in any of the given columns (1 if none)."""
+    last = 1
+    for row in range(sheet.max_row, 1, -1):
+        if any(sheet.cell(row=row, column=c).value not in (None, "") for c in columns):
+            last = row
+            break
+    return last

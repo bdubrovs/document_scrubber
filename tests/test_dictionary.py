@@ -244,3 +244,39 @@ def test_failed_save_leaves_file_untouched(dictionary_path, monkeypatch):
 ])
 def test_normalize_account(raw, key):
     assert normalize_account(raw) == key
+
+
+# Scenario: the sheet's stored size (<dimension ref>) claims fewer rows than
+# it has, as some tools write it.
+# Protects: every row is read, and new rows go after the real last row.
+# A failure means existing mappings are silently overwritten or renumbered.
+def test_wrong_stored_size_keeps_all_rows(tmp_path):
+    import re, zipfile
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+    fixed = tmp_path / "fixed.xlsx"
+    with zipfile.ZipFile(path) as zin, zipfile.ZipFile(fixed, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename.startswith("xl/worksheets/sheet"):
+                data = re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1:B2"', data)
+            zout.writestr(info, data)
+    d = AccountDictionary.load(fixed)
+    assert d.is_known("000034567")
+    assert d.id_for("99999999") == ("ACC004", True)
+    d.save(backup=False)
+    assert read_dictionary(fixed) == SAMPLE_ROWS + [("99999999", "ACC004")]
+
+
+# Scenario: someone edits and saves the dictionary while a run is going.
+# Protects: the run refuses to save rather than overwrite their edit.
+# A failure means a person's change to the dictionary is lost.
+def test_refuses_save_after_outside_edit(tmp_path):
+    import os
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+    d = AccountDictionary.load(path)
+    d.id_for("99999999")
+    write_dictionary(path, SAMPLE_ROWS + [("000045678", "ACC009")])
+    os.utime(path, ns=(1, 1))
+    with pytest.raises(DictionaryError, match="changed while the run"):
+        d.save(backup=False)
+    assert ("000045678", "ACC009") in read_dictionary(path)
