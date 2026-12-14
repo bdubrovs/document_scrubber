@@ -44,6 +44,7 @@ import os
 import re
 import shutil
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -135,7 +136,16 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
                 if backup:
                     dictionary_note += f" (backup: {backup.name})"
 
-        _publish(output_root, settings.output_folder)
+        try:
+            _publish(output_root, settings.output_folder)
+        except OSError as exc:
+            # For example an earlier output open in Excel on Windows. The
+            # dictionary is already saved, so say so.
+            return RunResult(EXIT_NOTHING_DONE, dictionary_used=dictionary is not None,
+                             dictionary_note=dictionary_note,
+                             error=f"couldn't put the scrubbed files in the output folder "
+                                   f"({safe_error(exc)}); some may be missing. The dictionary "
+                                   f"was already updated, so running again is safe")
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -260,10 +270,13 @@ def _path_key(path: Path) -> str:
     """A path for comparing: absolute, symlinks resolved, case ignored.
 
     The usual macOS and Windows file systems ignore case, so "KEEP.csv" and
-    "keep.csv" are the same file there. Ignoring case everywhere errs on
-    the safe side (at worst it refuses a run that would have been fine).
+    "keep.csv" are the same file there, and macOS treats "é" written as one
+    or as two characters as the same name (hence the NFC form). Ignoring
+    both everywhere errs on the safe side (at worst it refuses a run that
+    would have been fine).
     """
-    return str(Path(path).expanduser().resolve()).casefold()
+    resolved = str(Path(path).expanduser().resolve())
+    return unicodedata.normalize("NFC", resolved).casefold()
 
 
 def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> None:
@@ -281,6 +294,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
                   _path_key(settings.settings_file)}
 
     def is_protected(path: Path) -> bool:
+        """True if writing to path could change a file we must not change."""
         return _path_key(path) in protected or _is_dictionary_backup(path, settings)
 
     targets = set()

@@ -28,7 +28,8 @@ import pymupdf
 import pytest
 
 from scrubber import cli
-from scrubber.dictionary import AccountDictionary
+from scrubber import run as run_module
+from scrubber.dictionary import AccountDictionary, DictionaryError
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary, zip_text
 
 ORIGINALS = ["078-05-1120", "000012345", "87654321", "123-45-6789", "000023456"]
@@ -284,7 +285,7 @@ def test_sensitive_file_and_folder_names(ws, capsys):
 # A failure means outputs reference IDs that exist nowhere.
 def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
     def locked(self, backup=True):
-        raise cli.DictionaryError("dictionary is open in Excel")
+        raise DictionaryError("dictionary is open in Excel")
 
     monkeypatch.setattr(AccountDictionary, "save", locked)
     assert ws.run() == 2
@@ -299,8 +300,6 @@ def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
 # changed dictionary.
 def test_interrupt_leaves_no_trace(ws, monkeypatch):
     calls = []
-    from scrubber import run as run_module
-
     real = run_module._scrub_one
 
     def interrupt_second(*args):
@@ -499,8 +498,8 @@ def test_output_folder_case_ignored(ws, capsys):
 # A failure means outputs could overwrite originals on macOS/Windows
 # without any test noticing on Linux.
 def test_path_key_ignores_case(tmp_path):
-    assert cli._path_key(tmp_path / "Data" / "KEEP.csv") == cli._path_key(tmp_path / "data" / "keep.csv")
-    assert cli._path_key(tmp_path / "a.csv") != cli._path_key(tmp_path / "b.csv")
+    assert run_module._path_key(tmp_path / "Data" / "KEEP.csv") == run_module._path_key(tmp_path / "data" / "keep.csv")
+    assert run_module._path_key(tmp_path / "a.csv") != run_module._path_key(tmp_path / "b.csv")
 
 
 # Scenario: the --report file can't be written after the run (its folder
@@ -530,3 +529,17 @@ def test_run_scrub_outputs(ws):
     pairs = dict(zip((r.name for r in result.reports), result.outputs))
     assert pairs["readme.txt"] is None
     assert pairs["clients.csv"] == ws.out / "clients.csv" and pairs["clients.csv"].exists()
+
+
+# Scenario: the scrubbed files can't be moved into the output folder (an
+# earlier output is open in Excel on Windows, or a folder has its name).
+# Protects: a clean "nothing done" result saying the dictionary was already
+# updated, instead of a traceback.
+# A failure means a crash after the dictionary was saved, with no
+# explanation.
+def test_publish_failure(ws, capsys):
+    (ws.out / "clients.csv").mkdir(parents=True)  # a folder where an output goes
+    assert ws.run() == 2
+    err = capsys.readouterr().err
+    assert "couldn't put the scrubbed files in the output folder" in err
+    assert "dictionary was already updated" in err

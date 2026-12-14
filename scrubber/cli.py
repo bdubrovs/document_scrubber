@@ -33,18 +33,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from scrubber.report import clean, format_report, safe_error, write_report_csv
-from scrubber.run import (  # noqa: F401  (re-exported for callers and tests)
-    EXIT_NOTHING_DONE,
-    EXIT_OK,
-    EXIT_SOME_FAILED,
-    Job,
-    UsageError,
-    _path_key,
-    _scrub_one,
-    collect_jobs,
-    run_scrub,
-)
-from scrubber.dictionary import DictionaryError  # noqa: F401  (re-exported)
+from scrubber.run import EXIT_NOTHING_DONE, EXIT_OK, EXIT_SOME_FAILED, run_scrub
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,

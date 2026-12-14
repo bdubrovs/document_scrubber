@@ -22,6 +22,7 @@ import pymupdf
 import pytest
 
 from scrubber import cli
+from scrubber import run as run_module
 from scrubber.detectors import find_formatted_ssns, find_review_numbers
 from scrubber.dictionary import AccountDictionary
 from scrubber.handlers import FileResult
@@ -44,6 +45,7 @@ def review(text, min_digits=6):
 
 @pytest.fixture
 def scrubber(make_settings, dictionary_path):
+    """A dictionary-mode TextScrubber with the sample dictionary."""
     return TextScrubber(make_settings(), AccountDictionary.load(dictionary_path))
 
 
@@ -297,10 +299,10 @@ def test_cli_csv_report(tmp_path):
 # file's list.
 # A failure means numbers are listed under the wrong file.
 def test_failed_file_does_not_leak_review(tmp_path, scrubber):
-    job_bad = cli.Job(tmp_path / "bad.docx", Path("bad.docx"))
+    job_bad = run_module.Job(tmp_path / "bad.docx", Path("bad.docx"))
     (tmp_path / "bad.docx").write_text("ref 99887766 not a zip")
-    report = cli._scrub_one(job_bad, tmp_path / "stage", scrubber)
+    report = run_module._scrub_one(job_bad, tmp_path / "stage", scrubber)
     assert report.error and report.review == []
     (tmp_path / "ok.csv").write_text("note\nhello\n")
-    report = cli._scrub_one(cli.Job(tmp_path / "ok.csv", Path("ok.csv")), tmp_path / "stage", scrubber)
+    report = run_module._scrub_one(run_module.Job(tmp_path / "ok.csv", Path("ok.csv")), tmp_path / "stage", scrubber)
     assert report.review == []
