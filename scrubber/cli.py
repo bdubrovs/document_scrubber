@@ -61,6 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quiet", action="store_true", help="print only failures and the summary")
     return parser
 
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Run the scrubber; return the exit code."""
     args = build_parser().parse_args(argv)

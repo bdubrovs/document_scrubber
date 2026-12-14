@@ -308,7 +308,10 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
 # ---------------------------------------------------------------------------
 
 # US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567,
-# +1 555 123 4567. Never listed for review.
+# +1 555 123 4567. Never listed for review. Trade-off: an account number
+# written in the same 3-3-4 layout is not listed either; giving it a label
+# ("Account 555-123-4567") gets it scrubbed, since labelled numbers are
+# always found whatever their layout.
 PHONE_SHAPE = re.compile(
     r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
 
