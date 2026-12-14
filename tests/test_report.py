@@ -120,7 +120,7 @@ def test_csv_report_show_originals(tmp_path):
 
 # Scenario: singular wording.
 # Protects: "1 account number", "2 SSNs" read naturally.
-# A failure is cosmetic but visible in every run.
+# A failure means every report reads awkwardly (cosmetic only).
 def test_summary_plurals():
     one = [FileReport("a.csv", FileResult([Replacement("account", "1234567", "ACC9", "x")]))]
     text = format_report(one, header="h", output_folder="o", show_originals=False)

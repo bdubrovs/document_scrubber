@@ -107,22 +107,27 @@ def test_blank_rows_ignored(tmp_path):
     assert read_dictionary(path)[-1] == ("3333333", "ACC003")
 
 
-# Scenario: an empty dictionary (headers only) and odd IDs.
-# Protects: new IDs use the settings prefix/width when there is no pattern,
-# and never reuse an ID already present.
-# A failure means crashes on empty dictionaries or duplicate IDs.
+# Scenario: an empty dictionary (headers only).
+# Protects: new IDs use the settings prefix and width.
+# A failure means a crash on an empty dictionary.
 def test_empty_dictionary_uses_settings_prefix(tmp_path):
     path = write_dictionary(tmp_path / "d.xlsx", [])
     d = AccountDictionary.load(path, new_id_prefix="CUST", new_id_digits=5)
     assert d.id_for("12345678") == ("CUST00001", True)
 
 
+# Scenario: the only ID in the file has no digits ("SPECIAL").
+# Protects: new IDs fall back to the settings prefix and width.
+# A failure means a crash or odd IDs when the dictionary has no pattern.
 def test_ids_without_digits_fall_back_to_settings(tmp_path):
     path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "SPECIAL")])
     d = AccountDictionary.load(path, new_id_prefix="ACC", new_id_digits=3)
     assert d.id_for("2222222") == ("ACC001", True)
 
 
+# Scenario: IDs out of order (ACC003 above ACC002).
+# Protects: new IDs continue after the HIGHEST number with that prefix.
+# A failure means a new ID duplicates an existing one.
 def test_new_id_skips_ids_with_other_prefix(tmp_path):
     # Last patterned ID is ACC002; X003 exists with another prefix.
     path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACC003"), ("2222222", "ACC002")])
@@ -170,14 +175,17 @@ def test_columns_found_by_name(tmp_path):
     assert read_dictionary(path)[-1] == (None, "ACC010", "5555555")
 
 
-# Scenario: missing file, not an Excel file, and Excel has it open.
-# Protects: clear errors before anything is scrubbed or written.
-# A failure means confusing crashes or writing over a file Excel holds.
+# Scenario: the dictionary file doesn't exist.
+# Protects: a clear error before anything is scrubbed or written.
+# A failure means a confusing crash.
 def test_missing_file(tmp_path):
     with pytest.raises(DictionaryError, match="dictionary not found"):
         AccountDictionary.load(tmp_path / "nope.xlsx")
 
 
+# Scenario: the dictionary path points at a file that isn't a workbook.
+# Protects: a clear error before anything is scrubbed.
+# A failure means a confusing crash from inside openpyxl.
 def test_not_an_excel_file(tmp_path):
     path = tmp_path / "d.xlsx"
     path.write_text("not excel")
@@ -185,12 +193,18 @@ def test_not_an_excel_file(tmp_path):
         AccountDictionary.load(path)
 
 
+# Scenario: Excel's lock file exists when the run starts.
+# Protects: the run stops instead of racing Excel for the file.
+# A failure means rows added now could be lost when Excel saves.
 def test_open_in_excel_on_load(dictionary_path):
     lock_file_for(dictionary_path).write_text("")
     with pytest.raises(DictionaryLockedError, match="open in Excel"):
         AccountDictionary.load(dictionary_path)
 
 
+# Scenario: Excel opens the dictionary while the run is going.
+# Protects: save refuses and leaves the file exactly as it was.
+# A failure means the dictionary is written while Excel holds it.
 def test_open_in_excel_on_save(dictionary_path):
     d = AccountDictionary.load(dictionary_path)
     d.id_for("99999999")

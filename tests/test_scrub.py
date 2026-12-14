@@ -114,6 +114,9 @@ def test_mask_account(raw, masked):
     assert mask_account(raw) == masked
 
 
+# Scenario: SSNs masked for the report, formatted and plain.
+# Protects: only the last 4 digits are ever shown.
+# A failure means the report shows more of an SSN than intended.
 def test_mask_ssn():
     assert mask_ssn("078-05-1120") == "***-**-1120"
     assert mask_ssn("123456789") == "***-**-6789"
