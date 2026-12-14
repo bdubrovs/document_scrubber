@@ -15,7 +15,9 @@ DATA FLOW
          properties (core, app, custom), content-control data (customXml),
          charts and SmartArt.
       3. Embedded Excel/Word files are scrubbed with their own handlers.
-         Other embedded objects and pictures can't be read: warnings say so.
+         Other embedded objects, pictures and unrecognised parts (such as an
+         embedded HTML chunk) can't be read: warnings name them. The page-1
+         thumbnail picture is dropped, since it shows the original text.
     Finally the saved file is re-read part by part (office_zip.verify_output);
     if anything sensitive is still readable, the output is deleted.
 
@@ -62,6 +64,8 @@ _PARAGRAPH_PARTS = re.compile(
 
 # Elements holding paragraph text, and markers that stand for a character.
 _TEXT_TAGS = (W + "t", W + "delText")
+# Field codes (HYPERLINK "...", MERGEFIELD ...), often split over several runs.
+_FIELD_TAG = W + "instrText"
 _MARKERS = {W + "tab": " ", W + "br": "\n", W + "cr": "\n",
             W + "noBreakHyphen": "-", W + "softHyphen": ""}
 
@@ -83,21 +87,44 @@ class _Piece:
         self.text = _MARKERS[element.tag] if self.is_marker else (element.text or "")
 
 
-def scrub_docx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
-    """Scrub one .docx from source into target."""
+# Embedded documents inside embedded documents: how deep we follow them.
+MAX_EMBED_DEPTH = 3
+
+# Binary parts that never hold document text (fonts), copied silently.
+_KNOWN_BINARY = ("word/fonts/",)
+
+# The page-1 preview picture Word saves; it shows the original text, so it
+# is left out of the output (with its relationship).
+_THUMBNAIL = re.compile(r"^docProps/thumbnail\.\w+$", re.IGNORECASE)
+
+
+def scrub_docx(source: Path, target: Path, scrubber: TextScrubber, depth: int = 0) -> FileResult:
+    """Scrub one .docx from source into target.
+
+    depth counts how many documents this one is embedded in (0 for a file
+    the user gave us); see MAX_EMBED_DEPTH.
+    """
     check_zip_limits(source)
     result = FileResult()
     pictures = 0
     with zipfile.ZipFile(source) as zin, zipfile.ZipFile(target, "w") as zout:
+        thumbnails = [n for n in zin.namelist() if _THUMBNAIL.match(n)]
         for info in zin.infolist():
             data = zin.read(info)
             name = info.filename
+            if name in thumbnails:
+                continue  # dropped: a picture of the unscrubbed first page
+            if name == "_rels/.rels" and thumbnails:
+                data = _drop_relationships(data, thumbnails)
             if is_xml_part(name):
                 data = _scrub_xml(name, data, scrubber, result)
             elif name.startswith("word/embeddings/"):
-                data = _scrub_embedded(name, data, scrubber, result)
+                data = _scrub_embedded(name, data, scrubber, result, target.parent, depth)
             elif name.startswith("word/media/"):
                 pictures += 1
+            elif not name.startswith(_KNOWN_BINARY) and not name.endswith("/"):
+                # e.g. word/afchunk.mht: HTML/RTF shown as body text.
+                result.warnings.append(f"part {name} was copied without being checked")
             # Same name, date and compression as the original entry.
             zout.writestr(info, data)
     if pictures:
@@ -113,7 +140,18 @@ def _scrub_xml(name: str, data: bytes, scrubber: TextScrubber, result: FileResul
         label = ("glossary " if match.group(1) else "") + (
             "body" if match.group(2) == "document" else match.group(2))
         data = _scrub_paragraphs(data, label, scrubber, result)
-    return scrub_xml_part(data, name, scrubber, result.replacements, skip_tags=_TEXT_TAGS)
+    return scrub_xml_part(data, name, scrubber, result.replacements,
+                          skip_tags=(*_TEXT_TAGS, _FIELD_TAG))
+
+
+def _drop_relationships(data: bytes, targets: List[str]) -> bytes:
+    """Remove package relationships pointing at the given (dropped) parts."""
+    root = etree.fromstring(data, safe_parser())
+    for rel in list(root):
+        target = (rel.get("Target") or "").lstrip("/")
+        if target in targets:
+            root.remove(rel)
+    return etree.tostring(root, xml_declaration=True, encoding="UTF-8", standalone=True)
 
 
 # ---------------------------------------------------------------------------
@@ -142,7 +180,9 @@ def _scrub_paragraphs(data: bytes, label: str, scrubber: TextScrubber, result: F
 
         # View 1: the text with tracked changes accepted. View 2: the text as
         # it was before (only differs when the paragraph has tracked changes).
-        for view in ("accepted", "original"):
+        # View 3: the paragraph's field codes joined, since Word splits one
+        # code over several runs ('?ssn=123-45-' + '6789"').
+        for view in ("accepted", "original", "fields"):
             pieces = _pieces(paragraph, view)
             text = "".join(piece.text for piece in pieces)
             planned = scrubber.plan(text, location, column_header=header)
@@ -161,12 +201,17 @@ def _pieces(paragraph, view: str) -> List[_Piece]:
 
     view "accepted": leaves out deleted text (w:delText, w:moveFrom).
     view "original": leaves out inserted text (w:ins, w:moveTo).
+    view "fields":   only field-code text (w:instrText).
     Text-box paragraphs nested inside this one are left out; they are
     handled on their own turn.
     """
     pieces = []
-    for element in paragraph.iter(*_TEXT_TAGS, *_MARKERS):
+    tags = (_FIELD_TAG,) if view == "fields" else (*_TEXT_TAGS, *_MARKERS)
+    for element in paragraph.iter(*tags):
         if next(element.iterancestors(W + "p"), None) is not paragraph:
+            continue
+        if view == "fields":
+            pieces.append(_Piece(element))
             continue
         ancestors = {a.tag for a in element.iterancestors()}
         if view == "accepted" and (element.tag == W + "delText" or ancestors & set(_DELETED)):
@@ -241,11 +286,15 @@ def _column_header(table, col_index: int, cache: Dict) -> str:
 # Embedded files
 # ---------------------------------------------------------------------------
 
-def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: FileResult) -> bytes:
+def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: FileResult,
+                    work_folder: Path, depth: int) -> bytes:
     """Scrub an embedded .xlsx/.docx with its own handler; warn for anything else.
 
     Embedded workbooks hold the data behind charts and pasted tables, so they
-    can carry the same numbers as the document.
+    can carry the same numbers as the document. The unscrubbed copy is
+    written next to the output (inside the run's private staging folder,
+    which is always removed), never to the system temp folder. Documents
+    nested deeper than MAX_EMBED_DEPTH are refused rather than copied.
     """
     from scrubber.handlers.excel_handler import scrub_xlsx  # avoid an import cycle
 
@@ -254,10 +303,15 @@ def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: File
     if suffix not in handlers:
         result.warnings.append(f"embedded object {PurePosixPath(name).name} was NOT scrubbed")
         return data
-    with tempfile.TemporaryDirectory() as folder:
+    if depth >= MAX_EMBED_DEPTH:
+        raise ValueError("embedded documents are nested too deeply to process safely")
+    with tempfile.TemporaryDirectory(prefix=".embedded-", dir=work_folder) as folder:
         source, target = Path(folder) / f"in{suffix}", Path(folder) / f"out{suffix}"
         source.write_bytes(data)
-        inner = handlers[suffix](source, target, scrubber)
+        if suffix == ".docx":
+            inner = scrub_docx(source, target, scrubber, depth + 1)
+        else:
+            inner = handlers[suffix](source, target, scrubber)
         prefix = f"embedded {PurePosixPath(name).name}: "
         result.replacements.extend(
             Replacement(r.kind, r.original, r.replacement, prefix + r.location, r.new_id)

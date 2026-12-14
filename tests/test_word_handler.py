@@ -153,17 +153,23 @@ def test_nested_paragraph(tmp_path, scrubber):
     assert len(result.replacements) == 2
 
 
-# Scenario: a document with nothing sensitive.
-# Protects: untouched parts are copied byte-for-byte.
-# A failure means needless rewrites that could alter the document.
+# Scenario: a document with nothing sensitive (python-docx's template, which
+# includes a page-1 thumbnail picture).
+# Protects: untouched parts are copied byte-for-byte; only the thumbnail and
+# its relationship are removed.
+# A failure means needless rewrites, or a picture of the original first
+# page shipping in the output.
 def test_clean_document_parts_identical(tmp_path, scrubber):
     d = docx.Document()
     d.add_paragraph("Nothing to see. Call 555-123-4567.")
     _, result, path = run(tmp_path, scrubber, d)
-    assert result.replacements == []
+    assert result.replacements == [] and result.warnings == []
     with zipfile.ZipFile(tmp_path / "in.docx") as a, zipfile.ZipFile(path) as b:
-        assert a.namelist() == b.namelist()
-        assert all(a.read(n) == b.read(n) for n in a.namelist())
+        assert "docProps/thumbnail.jpeg" in a.namelist()
+        assert b.namelist() == [n for n in a.namelist() if n != "docProps/thumbnail.jpeg"]
+        assert b"thumbnail" not in b.read("_rels/.rels")
+        assert all(a.read(n) == b.read(n) for n in b.namelist() if n != "_rels/.rels")
+    docx.Document(path)  # still opens
 
 
 # Scenario: an XML part with an entity-expansion ("billion laughs") payload.
@@ -383,3 +389,77 @@ def test_zip_limits(tmp_path, scrubber, monkeypatch):
     monkeypatch.setattr(office_zip, "MAX_TOTAL_BYTES", 100)
     with pytest.raises(ValueError, match="too large"):
         scrub_docx(source, tmp_path / "out.docx", scrubber)
+
+
+# Scenario: an embedded HTML chunk (altChunk) Word shows as body text, and a
+# font file.
+# Protects: unrecognised parts are named in a warning; fonts are not.
+# A failure means unreadable content is copied silently.
+def test_unrecognised_parts_warn(tmp_path, scrubber):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {"word/afchunk.mht": b"SSN 456-78-9012", "word/fonts/font1.odttf": b"\x00"})
+    result = scrub_docx(source, tmp_path / "out.docx", scrubber)
+    assert result.warnings == ["part word/afchunk.mht was copied without being checked"]
+
+
+# Scenario: a field code split over two runs, as Word does after editing.
+# Protects: field-code pieces are joined before scrubbing.
+# A failure means SSNs in hyperlink/merge fields survive when split.
+def test_split_field_code(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, '<w:r><w:instrText>HYPERLINK "https://x/?ssn=123-45-</w:instrText></w:r>'
+                      '<w:r><w:instrText>6789"</w:instrText></w:r>')
+    _, result, path = run(tmp_path, scrubber, d)
+    raw = zip_text(path)
+    assert "123-45-" not in raw and len(result.replacements) == 1
+
+
+# Scenario: document variables, legacy drop-down entries, VML alt text,
+# WordArt text, a bookmark anchor, and mixed content in customXml.
+# Protects: every text-bearing attribute and tail text is scrubbed.
+# A failure means SSNs hide in attributes or after child elements.
+def test_more_text_attributes_and_tails(tmp_path, scrubber):
+    d = docx.Document()
+    _paragraph_xml(d, '<w:hyperlink w:anchor="ssn 234-56-7891"><w:r><w:t>x</w:t></w:r></w:hyperlink>'
+                      '<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+                      '<w:listEntry w:val="SSN 345-67-8912"/></w:ddList></w:ffData></w:fldChar></w:r>')
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {
+        "word/settings.xml": (b'<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxml'
+                              b'formats.org/wordprocessingml/2006/main"><w:docVars><w:docVar '
+                              b'w:name="client" w:val="SSN 234-56-7890"/></w:docVars></w:settings>'),
+        "word/vml1.vml": b'<xml><shape alt="SSN 456-78-9013"><textpath string="SSN 567-89-0124"/></shape></xml>',
+        "customXml/item9.xml": b'<?xml version="1.0"?><n>SSN <b>x</b> 567-89-0123</n>',
+    })
+    target = tmp_path / "out.docx"
+    scrub_docx(source, target, scrubber)
+    raw = zip_text(target)
+    for original in ("234-56-7891", "345-67-8912", "234-56-7890", "456-78-9013",
+                     "567-89-0124", "567-89-0123"):
+        assert original not in raw, original
+
+
+# Scenario: a .docx embedded in a .docx embedded in ... deeper than allowed.
+# Protects: nesting is limited, and refused rather than copied unscrubbed.
+# A failure means a crafted file can multiply work without bound.
+def test_embedding_depth_limit(tmp_path, scrubber, monkeypatch):
+    from scrubber.handlers import word_handler
+
+    d = docx.Document()
+    d.add_paragraph("inner")
+    inner = tmp_path / "inner.docx"
+    d.save(inner)
+    outer = tmp_path / "in.docx"
+    docx.Document().save(outer)
+    _add_parts(outer, {"word/embeddings/doc1.docx": inner.read_bytes()})
+    monkeypatch.setattr(word_handler, "MAX_EMBED_DEPTH", 0)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        scrub_docx(outer, tmp_path / "out.docx", scrubber)
+    monkeypatch.setattr(word_handler, "MAX_EMBED_DEPTH", 3)
+    result = scrub_docx(outer, tmp_path / "out.docx", scrubber)
+    assert not list(tmp_path.glob(".embedded-*"))  # work files cleaned up
+    assert result is not None

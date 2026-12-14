@@ -202,8 +202,10 @@ Not handled:
   skipped and not copied. In other PDFs, every page holding pictures is named
   in a warning, and so are files attached inside the PDF.
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
-- Pictures, and embedded objects other than Excel/Word files: a warning
-  names them.
+- Pictures, embedded objects other than Excel/Word files, and unrecognised
+  parts (such as an embedded HTML chunk in a Word file): a warning names
+  them. Word's page-1 thumbnail picture is removed from the output, since it
+  shows the original text.
 
 PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.
 

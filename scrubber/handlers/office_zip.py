@@ -12,6 +12,9 @@ KEY RULES
     * XML is parsed with entity expansion, DTD loading and network access
       turned off, so a malicious file can't expand into gigabytes or make the
       parser fetch anything.
+    * Only attributes known to hold text are EDITED (text_attributes()), so
+      codes like revision IDs are never changed. The check READS every
+      attribute, every text node and tail, and joined paragraph text.
     * The post-save check re-reads EVERY XML part of the saved file. If any
       replaced value (long enough to be unambiguous) or any SSN-shaped number
       can still be found, the output is deleted and an error is raised: an
@@ -41,10 +44,12 @@ _XML_SUFFIXES = (".xml", ".rels", ".vml")
 # codes, sizes, colours or revision IDs (w:rsidR="00123456") that must never
 # be changed, or the file breaks.
 _TEXT_ATTRIBUTES = {"instr", "descr", "title", "Target", "tooltip", "displayText",
-                    "value", "name", "display", "location"}
-# "val" holds text only on these elements (form-field default, content-control
-# title/tag, help text); elsewhere it is a colour, size or code.
-_TEXT_VAL_ELEMENTS = {"default", "alias", "tag", "helpText", "statusText", "format"}
+                    "value", "name", "display", "location", "alt", "string", "anchor"}
+# "val" holds text only on these elements (form-field default and drop-down
+# entries, content-control title/tag, help text, document variables);
+# elsewhere it is a colour, size or code.
+_TEXT_VAL_ELEMENTS = {"default", "alias", "tag", "helpText", "statusText", "format",
+                      "docVar", "listEntry"}
 
 
 def text_attributes(element) -> List[str]:
@@ -103,6 +108,14 @@ def scrub_xml_part(data: bytes, label: str, scrubber: TextScrubber,
                 element.text = new_text
                 replacements.extend(records)
                 changed = True
+        # Text AFTER a child element ("SSN <b>x</b> 567-89-0123": the number
+        # is the tail of <b>). It belongs to the parent, so scrub it too.
+        if element.tail:
+            new_tail, records = scrubber.scrub(element.tail, label)
+            if records:
+                element.tail = new_tail
+                replacements.extend(records)
+                changed = True
         for name in text_attributes(element):
             value = element.get(name)
             new_value, records = scrubber.scrub(value, f"{label} ({etree.QName(name).localname})")
@@ -116,15 +129,22 @@ def scrub_xml_part(data: bytes, label: str, scrubber: TextScrubber,
 
 
 def xml_strings(data: bytes) -> List[str]:
-    """Every text node and text attribute of one XML part (for checking)."""
+    """Every piece of text in one XML part, for the post-save check.
+
+    Wider than what scrub_xml_part() edits, because reading can't break
+    anything: every text node, every tail, EVERY attribute value, and the
+    joined text of each paragraph ("p" element) and of the whole part
+    so a value split across several nodes is still seen.
+    """
     root = etree.fromstring(data, safe_parser())
-    strings = []
+    strings = ["".join(root.itertext())]
     for element in root.iter():
         if not isinstance(element.tag, str):
             continue
-        if element.text:
-            strings.append(element.text)
-        strings.extend(element.get(name) for name in text_attributes(element))
+        strings += [element.text or "", element.tail or ""]
+        strings.extend(element.attrib.values())
+        if etree.QName(element).localname == "p":
+            strings.append("".join(element.itertext()))
     return strings
 
 

@@ -28,6 +28,8 @@ KEY RULES
     * A renamed sheet keeps a valid Excel name (31 characters, no * ? / \\ [ ] :).
     * openpyxl does not keep charts and some drawings; the README lists this.
     * Pictures and links to other workbooks can't be checked: warnings say so.
+    * openpyxl writes a fresh package, so a page-1 thumbnail picture is never
+      carried into the output.
 """
 
 from __future__ import annotations
