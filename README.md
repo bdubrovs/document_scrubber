@@ -228,7 +228,9 @@ scrubber/
   dictionary.py   the Excel account dictionary (read, look up, add, save)
   scrub.py        decides each replacement and applies it to text
   report.py       the on-screen report and the CSV report
-  handlers/       one file per document type (csv, excel, word, pdf)
+  safety.py       the post-save check every handler runs on its output
+  handlers/       one file per document type (csv, excel, word, pdf),
+                  plus office_zip.py shared by Word and Excel
 tests/            one test file per module, plus end-to-end tests
 ```
 
