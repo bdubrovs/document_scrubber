@@ -194,7 +194,7 @@ your terminal and any saved report keep what's printed.
 |---|---|---|
 | `.csv` | Every cell | Encoding, delimiter and line endings kept. Quoting may be tidied. |
 | `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments, hyperlinks, sheet names, page headers/footers, data-validation lists, defined names, workbook properties | Formatting kept. A changed formula or renamed sheet gets a warning to check it. The saved file is re-checked part by part and deleted if anything is still readable. Charts may not survive (an openpyxl limit). |
-| `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The saved file is re-checked part by part and deleted if anything is still readable. |
+| `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The page-1 thumbnail picture Word saves is removed, since it shows the original text. The saved file is re-checked part by part and deleted if anything is still readable. |
 | `.pdf` | Page text, form fields, comments (text, author, subject), link addresses, bookmarks, document properties, XMP metadata | **True redaction**: the original text is removed, not covered. The saved file is re-read: if any replaced value or any SSN-shaped number is still readable, it is deleted and the file is reported as failed. Pictures and attached files can't be checked; warnings name them. |
 
 Not handled:
@@ -208,8 +208,7 @@ Not handled:
 - Word files containing an embedded HTML/RTF chunk (shown by Word as body
   text, but often encoded): the file fails, since the chunk can't be checked
   reliably. Open it in Word and save it again to turn the chunk into normal
-  text, then scrub it. Word's page-1 thumbnail picture is removed from the output, since it
-  shows the original text.
+  text, then scrub it.
 
 PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.
 
