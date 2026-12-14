@@ -760,3 +760,19 @@ def test_existing_file_not_deleted(page):
     assert status == 500 and "FileExistsError" in data["error"]
     assert (page.app.uploads / "second.csv").read_bytes() == b"someone else's"
     assert (page.app.uploads / "first.csv").read_bytes() == b"keep me"
+
+
+# Scenario: a corrupt PDF whose name holds a made-up SSN, sent through the
+# page.
+# Protects: the file is reported as failed with a cleaned message: the
+# handler's error (which quotes the upload's path and so the original
+# name) has its numbers blanked out.
+# A failure means an SSN from a file name shows on the page.
+def test_failed_file_message_cleaned(page):
+    page.upload("bad 123-45-6789.pdf", b"not a pdf")
+    status, data = page.run()
+    assert status == 200 and data["exit_code"] == 1
+    failed = data["files"][0]
+    assert failed["status"] == "failed" and failed["download"] is None
+    text = json.dumps(data)
+    assert "123-45-6789" not in text and "6789" not in text
