@@ -16,7 +16,8 @@ DATA FLOW
          charts and SmartArt.
       3. Embedded Excel/Word files are scrubbed with their own handlers.
          Other embedded objects, pictures and unrecognised parts (such as an
-         embedded HTML chunk) can't be read: warnings name them. The page-1
+         embedded HTML chunk) can't be edited: warnings name them, and an
+         unrecognised part showing sensitive text fails the whole file. The page-1
          thumbnail picture is dropped, since it shows the original text.
     Finally the saved file is re-read part by part (office_zip.verify_output);
     if anything sensitive is still readable, the output is deleted.
@@ -123,7 +124,7 @@ def scrub_docx(source: Path, target: Path, scrubber: TextScrubber, depth: int = 
             elif name.startswith("word/media/"):
                 pictures += 1
             elif not name.startswith(_KNOWN_BINARY) and not name.endswith("/"):
-                # e.g. word/afchunk.mht: HTML/RTF shown as body text.
+                _check_unrecognised(name, data, scrubber)
                 result.warnings.append(f"part {name} was copied without being checked")
             # Same name, date and compression as the original entry.
             zout.writestr(info, data)
@@ -142,6 +143,20 @@ def _scrub_xml(name: str, data: bytes, scrubber: TextScrubber, result: FileResul
         data = _scrub_paragraphs(data, label, scrubber, result)
     return scrub_xml_part(data, name, scrubber, result.replacements,
                           skip_tags=(*_TEXT_TAGS, _FIELD_TAG))
+
+
+def _check_unrecognised(name: str, data: bytes, scrubber: TextScrubber) -> None:
+    """Refuse the file if a part we can't edit visibly holds sensitive text.
+
+    Parts like word/afchunk.mht (HTML, MHT or RTF that Word shows as body
+    text) can't be edited safely, so they are copied as they are. Their bytes
+    are read as text (Latin-1 reads any bytes) and searched: if anything
+    sensitive shows, the whole file fails instead of leaking it (fail-closed).
+    """
+    text = data.decode("latin-1")
+    if scrubber.find(text):
+        raise ValueError(f"part {name} holds sensitive text that can't be scrubbed; "
+                         f"output not written")
 
 
 def _drop_relationships(data: bytes, targets: List[str]) -> bytes:

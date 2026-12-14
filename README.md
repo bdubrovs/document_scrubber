@@ -204,7 +204,8 @@ Not handled:
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
 - Pictures, embedded objects other than Excel/Word files, and unrecognised
   parts (such as an embedded HTML chunk in a Word file): a warning names
-  them. Word's page-1 thumbnail picture is removed from the output, since it
+  them. If an unrecognised part visibly holds an SSN or account number, the
+  whole file fails instead. Word's page-1 thumbnail picture is removed from the output, since it
   shows the original text.
 
 PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.

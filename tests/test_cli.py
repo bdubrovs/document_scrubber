@@ -403,3 +403,16 @@ def test_name_scrubbed_after_discovery(ws, capsys):
     assert "98765432" not in out
     assert not [p for p in ws.out.rglob("*") if "98765432" in p.name]
     assert (ws.out / "Statement ACC004.csv").exists() or (ws.out / "Statement ACC005.csv").exists()
+
+
+# Scenario: --out points at an existing file, or at a folder that can't be
+# created.
+# Protects: a clean error and exit 2 instead of a traceback.
+# A failure means a typo in --out crashes the tool.
+def test_output_folder_problems(ws, capsys):
+    not_a_folder = ws.root / "notadir"
+    not_a_folder.write_text("x")
+    assert ws.run("--out", str(not_a_folder)) == 2
+    assert "output folder is an existing file" in capsys.readouterr().err
+    assert ws.run("--out", str(not_a_folder / "sub")) == 2
+    assert "can't create the output folder" in capsys.readouterr().err

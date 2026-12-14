@@ -104,10 +104,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("No files to scrub.")
         return EXIT_OK
 
-    settings.output_folder.mkdir(parents=True, exist_ok=True)
-    # Private (0700) folder for everything written during the run, removed
-    # in `finally` whatever happens.
-    staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
+    try:
+        settings.output_folder.mkdir(parents=True, exist_ok=True)
+        # Private (0700) folder for everything written during the run,
+        # removed in `finally` whatever happens.
+        staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
+    except OSError as exc:
+        print(f"error: can't create the output folder: {safe_error(exc)}", file=sys.stderr)
+        return EXIT_NOTHING_DONE
     try:
         if dictionary is not None:
             _discover(jobs, scrubber, staging)
@@ -197,6 +201,8 @@ def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
     input folder.
     """
     output = settings.output_folder.resolve()
+    if output.exists() and not output.is_dir():
+        raise UsageError(f"the output folder is an existing file: {settings.output_folder}")
     jobs: List[Job] = []
     for given in inputs:
         path = given.expanduser()

@@ -391,18 +391,33 @@ def test_zip_limits(tmp_path, scrubber, monkeypatch):
         scrub_docx(source, tmp_path / "out.docx", scrubber)
 
 
-# Scenario: an embedded HTML chunk (altChunk) Word shows as body text, and a
+# Scenario: an embedded HTML chunk (altChunk) with harmless text, and a
 # font file.
 # Protects: unrecognised parts are named in a warning; fonts are not.
-# A failure means unreadable content is copied silently.
+# A failure means unedited content is copied without the user knowing.
 def test_unrecognised_parts_warn(tmp_path, scrubber):
     d = docx.Document()
     d.add_paragraph("x")
     source = tmp_path / "in.docx"
     d.save(source)
-    _add_parts(source, {"word/afchunk.mht": b"SSN 456-78-9012", "word/fonts/font1.odttf": b"\x00"})
+    _add_parts(source, {"word/afchunk.mht": b"<p>Hello</p>", "word/fonts/font1.odttf": b"\x00"})
     result = scrub_docx(source, tmp_path / "out.docx", scrubber)
     assert result.warnings == ["part word/afchunk.mht was copied without being checked"]
+
+
+# Scenario: an embedded HTML chunk that holds an SSN.
+# Protects: a part we can't edit but that shows sensitive text fails the
+# whole file (fail-closed); the message names the part, not the value.
+# A failure means the SSN ships inside a part shown as body text.
+def test_unrecognised_part_with_ssn_fails(tmp_path, scrubber):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {"word/afchunk.mht": b"<p>SSN 456-78-9012</p>"})
+    with pytest.raises(ValueError, match="word/afchunk.mht holds sensitive text") as info:
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
+    assert "456" not in str(info.value)
 
 
 # Scenario: a field code split over two runs, as Word does after editing.
