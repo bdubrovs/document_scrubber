@@ -1,8 +1,9 @@
 /*
   The scrubber page's behaviour (served by scrubber/ui.py).
 
-  Flow: load settings -> user picks files -> Scrub: clear earlier uploads,
-  upload each file, ask for a run -> show the results.
+  Flow: load settings -> user picks files -> Scrub: check sizes against the
+  server's limits, start a batch (the server returns its ID), upload each
+  file with that ID, ask for a run with the ID -> show the results.
 
   Every request carries the secret from <meta name="token"> in the
   X-Scrubber-Token header. Everything from the server is shown as plain
@@ -14,6 +15,7 @@ const token = document.querySelector('meta[name="token"]').content;
 const $ = (id) => document.getElementById(id);
 let chosen = [];      // File objects the user picked
 let running = false;
+let limits = null;    // the server's upload limits, from /api/settings
 
 // ---------------------------------------------------------------- helpers
 function el(tag, text, className) {
@@ -34,6 +36,20 @@ async function api(path, options = {}) {
 
 function plural(n, word) { return `${n} ${word}${n === 1 ? "" : "s"}`; }
 
+function megabytes(bytes) { return `${Math.round(bytes / (1024 * 1024))} MB`; }
+
+// The server's limits, checked before sending anything (the server checks
+// again). Returns a message, or "" when the files fit.
+function limitProblem(files) {
+  if (!limits) return "";
+  if (files.length > limits.files) return `Too many files: choose at most ${limits.files}.`;
+  const big = files.find((f) => f.size > limits.file_bytes);
+  if (big) return `${big.name} is larger than ${megabytes(limits.file_bytes)}.`;
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+  if (total > limits.run_bytes) return `These files are larger than ${megabytes(limits.run_bytes)} in all.`;
+  return "";
+}
+
 // --------------------------------------------------------------- settings
 async function loadSettings() {
   try {
@@ -43,7 +59,9 @@ async function loadSettings() {
     $("s-file").textContent = s.settings_file;
     document.querySelector(`input[name="mode"][value="${s.mode}"]`).checked = true;
     $("show").checked = s.show_originals;
-    $("supported").textContent = `Supported: ${s.supported.join(", ")}. Up to ${s.limits.files} files, 200 MB each.`;
+    limits = s.limits;
+    $("supported").textContent = `Supported: ${s.supported.join(", ")}. Up to ${limits.files} files, ` +
+      `${megabytes(limits.file_bytes)} each, ${megabytes(limits.run_bytes)} in all.`;
   } catch (error) {
     $("settings-error").textContent = error.message;
     $("settings-error").hidden = false;
@@ -74,6 +92,7 @@ function renderChosen() {
     list.append(item);
   });
   $("scrub").disabled = running || chosen.length === 0;
+  $("quit").disabled = running;  // the server refuses Quit during a run
 }
 
 function setUpDrop() {
@@ -91,15 +110,22 @@ function setUpDrop() {
 // -------------------------------------------------------------------- run
 async function scrub() {
   if (running || chosen.length === 0) return;
+  $("run-error").hidden = true;
+  const problem = limitProblem(chosen);
+  if (problem) {
+    $("results-section").hidden = false;
+    $("run-error").textContent = problem;
+    $("run-error").hidden = false;
+    return;
+  }
   running = true;
   renderChosen();
-  $("run-error").hidden = true;
   const progress = $("progress");
   try {
-    await api("/api/clear", { method: "POST" });
+    const { batch } = await api("/api/clear", { method: "POST" });
     for (let i = 0; i < chosen.length; i++) {
       progress.textContent = `Sending file ${i + 1} of ${chosen.length}…`;
-      await api(`/api/upload?name=${encodeURIComponent(chosen[i].name)}`, {
+      await api(`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream" },
         body: chosen[i],
@@ -107,6 +133,7 @@ async function scrub() {
     }
     progress.textContent = "Scrubbing…";
     const options = {
+      batch,
       mode: document.querySelector('input[name="mode"]:checked').value,
       show_originals: $("show").checked,
     };
@@ -116,8 +143,8 @@ async function scrub() {
       body: JSON.stringify(options),
     });
     showResults(result);
-    chosen = [];
-    progress.textContent = "Done.";
+    if (!result.error) chosen = [];  // keep the files if nothing was done
+    progress.textContent = result.error ? "" : "Done.";
   } catch (error) {
     $("results-section").hidden = false;
     $("run-error").textContent = error.message;

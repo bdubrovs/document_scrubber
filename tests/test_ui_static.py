@@ -7,7 +7,8 @@ HOW IT WORKS
     safe: nothing loaded from the internet, no inline script (the server's
     Content-Security-Policy would block it anyway), and server text shown
     only as plain text. How the page behaves in a browser is checked by hand
-    (see the release checks), since the tests have no browser.
+    (see docs/release-checks/ for the PR that added the page), since the
+    tests have no browser.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ FILES = ["index.html", "app.css", "app.js"]
 
 
 def text(name: str) -> str:
+    """The contents of one page file."""
     return (STATIC / name).read_text(encoding="utf-8")
 
 
@@ -69,4 +71,4 @@ def test_script_requests_use_secret():
     assert js.count("fetch(") == 1  # every request goes through api()
     assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
                                                       "/api/quit"]
-    assert "`/api/upload?name=${encodeURIComponent(" in js
+    assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
