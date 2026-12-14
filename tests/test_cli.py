@@ -389,3 +389,17 @@ def test_discovery_pass_catches_earlier_copies(ws, capsys):
         assert "55554444333" not in output_text(path)
     out = capsys.readouterr().out
     assert "(1 new ID added)" in out
+
+
+# Scenario: a file named after an account number that is only labelled
+# inside the file ("Statement 98765432.csv" containing "Account 98765432").
+# Protects: names are scrubbed after discovery, so the number is removed
+# from the output name and the report too.
+# A failure means account numbers survive in file names.
+def test_name_scrubbed_after_discovery(ws, capsys):
+    (ws.inputs / "Statement 98765432.csv").write_text("Account 98765432\n")
+    assert ws.run() == 0
+    out = capsys.readouterr().out
+    assert "98765432" not in out
+    assert not [p for p in ws.out.rglob("*") if "98765432" in p.name]
+    assert (ws.out / "Statement ACC004.csv").exists() or (ws.out / "Statement ACC005.csv").exists()

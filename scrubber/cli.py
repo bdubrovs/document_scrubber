@@ -8,11 +8,12 @@ WHERE IT SITS
 DATA FLOW
     1. Read the command line and settings.ini (flags override the file).
     2. Load the account dictionary (dictionary mode only).
-    3. List the files to scrub (folders are searched, sub-folders included)
-       and check that no write can land on a protected file.
+    3. List the files to scrub (folders are searched, sub-folders included).
     4. Dictionary mode: a discovery pass reads every file once, so each new
        account number has its ID before any file is written (see _discover).
-    5. Scrub each file into a hidden staging folder inside the output folder.
+    5. Scrub file and folder names, then check that no write can land on a
+       protected file. Scrub each file into a hidden staging folder inside
+       the output folder.
        A file that fails is reported; the others carry on.
     6. Save new dictionary rows (once, with a backup).
     7. Only then move the scrubbed files from staging into the output folder.
@@ -94,8 +95,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         settings = _load_settings(args)
         dictionary = _load_dictionary(settings)
         scrubber = TextScrubber(settings, dictionary)
-        jobs = collect_jobs(args.inputs, settings, scrubber)
-        check_paths(jobs, settings, args.report)
+        jobs = collect_jobs(args.inputs, settings)
     except (SettingsError, DictionaryError, UsageError) as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
@@ -105,11 +105,22 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_OK
 
     settings.output_folder.mkdir(parents=True, exist_ok=True)
+    # Private (0700) folder for everything written during the run, removed
+    # in `finally` whatever happens.
     staging = Path(tempfile.mkdtemp(prefix=".scrubbing-", dir=settings.output_folder))
     try:
         if dictionary is not None:
-            _discover(jobs, scrubber)
-        reports = [_scrub_one(job, staging, scrubber) for job in jobs]
+            _discover(jobs, scrubber, staging)
+        # Names are scrubbed after discovery, so a number that only became
+        # known inside a file is also removed from that file's name.
+        scrub_names(jobs, scrubber)
+        try:
+            check_paths(jobs, settings, args.report)
+        except UsageError as exc:
+            print(f"error: {clean(exc)}", file=sys.stderr)
+            return EXIT_NOTHING_DONE
+        output_root = staging / "out"
+        reports = [_scrub_one(job, output_root, scrubber) for job in jobs]
 
         dictionary_note = ""
         if dictionary is not None:
@@ -126,7 +137,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if backup:
                     dictionary_note += f" (backup: {backup.name})"
 
-        _publish(staging, settings.output_folder)
+        _publish(output_root, settings.output_folder)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
@@ -166,8 +177,8 @@ class Job:
     """One file to scrub.
 
     source   the original file
-    output   where its scrubbed copy goes, relative to the output folder,
-             with sensitive values already scrubbed out of every name in it
+    output   where its scrubbed copy goes, relative to the output folder
+             (sensitive values are removed from it by scrub_names())
     renamed  Replacements made in the file/folder names (for the report)
     """
 
@@ -176,13 +187,12 @@ class Job:
     renamed: List[Replacement] = field(default_factory=list)
 
 
-def collect_jobs(inputs: List[Path], settings: Settings, scrubber: TextScrubber) -> List[Job]:
-    """List the files to scrub and where each scrubbed copy goes.
+def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
+    """List the files to scrub, with their output path before name scrubbing.
 
     Files given directly keep just their name; files found in a folder keep
-    their path inside that folder. A name holding an SSN or account number
-    ("Bob 234-56-7890.csv") is scrubbed too ("Bob XXX-XX-XXXX.csv"), so the
-    output folder and the report never show it.
+    their path inside that folder. scrub_names() later removes sensitive
+    values from these paths.
     Raises UsageError for a missing input or an output folder equal to an
     input folder.
     """
@@ -196,14 +206,25 @@ def collect_jobs(inputs: List[Path], settings: Settings, scrubber: TextScrubber)
             if path.resolve() == output:
                 raise UsageError("the output folder can't be the folder being scrubbed")
             for source in _walk(path, settings):
-                jobs.append(_job(source, source.relative_to(path), scrubber))
+                jobs.append(Job(source, source.relative_to(path)))
         elif not _is_excluded(path, settings):
-            jobs.append(_job(path, Path(path.name), scrubber))
+            jobs.append(Job(path, Path(path.name)))
     return jobs
 
 
-def _job(source: Path, relative: Path, scrubber: TextScrubber) -> Job:
-    """Build a Job, scrubbing each folder name and the file name (not its extension)."""
+def scrub_names(jobs: List[Job], scrubber: TextScrubber) -> None:
+    """Scrub sensitive values out of every job's output path, in place.
+
+    A name holding an SSN or account number ("Bob 234-56-7890.csv") becomes
+    "Bob XXX-XX-XXXX.csv", so the output folder and the report never show it.
+    Each folder name and the file name (not its extension) is scrubbed.
+    """
+    for job in jobs:
+        job.output, job.renamed = _scrubbed_path(job.output, scrubber)
+
+
+def _scrubbed_path(relative: Path, scrubber: TextScrubber):
+    """Return (scrubbed relative path, Replacements made in its names)."""
     parts, renamed = [], []
     *folders, filename = relative.parts
     for folder in folders:
@@ -214,7 +235,7 @@ def _job(source: Path, relative: Path, scrubber: TextScrubber) -> Job:
     new_stem, records = scrubber.scrub(stem, "file name")
     parts.append(new_stem + suffix)
     renamed.extend(records)
-    return Job(source, Path(*parts), renamed)
+    return Path(*parts), renamed
 
 
 def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> None:
@@ -310,7 +331,7 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     return FileReport(name, result)
 
 
-def _discover(jobs: List[Job], scrubber: TextScrubber) -> None:
+def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
     """Dictionary mode: read every file once so all account numbers are known.
 
     Why: a number is replaced anywhere once it is in the dictionary, but a
@@ -318,17 +339,20 @@ def _discover(jobs: List[Job], scrubber: TextScrubber) -> None:
     pass, an unlabelled copy that comes earlier (sheet 1, or an earlier
     file) than the labelled one would be missed. This pass gives every new
     number its ID; the real pass then replaces every copy. Outputs and errors
-    from this pass are thrown away (the real pass reports them).
+    from this pass are thrown away (the real pass reports them). They are
+    written inside the private staging folder, which is always removed.
     """
-    with tempfile.TemporaryDirectory() as folder:
-        for job in jobs:
-            handler = handler_for(job.source)
-            if handler is None:
-                continue
-            try:
-                handler(job.source, Path(folder) / f"discover{job.source.suffix}", scrubber)
-            except Exception:  # reported by the real pass
-                pass
+    folder = staging / "discover"
+    folder.mkdir()
+    for number, job in enumerate(jobs):
+        handler = handler_for(job.source)
+        if handler is None:
+            continue
+        try:
+            handler(job.source, folder / f"{number}{job.source.suffix}", scrubber)
+        except Exception:  # reported by the real pass
+            pass
+    shutil.rmtree(folder, ignore_errors=True)
 
 
 def _publish(staging: Path, output: Path) -> None:
