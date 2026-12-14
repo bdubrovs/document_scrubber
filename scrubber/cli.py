@@ -152,7 +152,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                         show_originals=settings.show_originals, quiet=args.quiet,
                         dictionary_note=dictionary_note))
     if args.report:
-        write_report_csv(args.report, reports, settings.show_originals)
+        try:
+            write_report_csv(args.report, reports, settings.show_originals)
+        except OSError as exc:
+            # Checked up front, but the folder could vanish during the run.
+            # The scrubbed files are already published, so this is exit 1.
+            print(f"error: report not written: {safe_error(exc)}", file=sys.stderr)
+            return EXIT_SOME_FAILED
 
     return EXIT_SOME_FAILED if any(r.error for r in reports) else EXIT_OK
 
@@ -225,8 +231,16 @@ def scrub_names(jobs: List[Job], scrubber: TextScrubber) -> None:
     "Bob XXX-XX-XXXX.csv", so the output folder and the report never show it.
     Each folder name and the file name (not its extension) is scrubbed.
     """
+    used = set()
     for job in jobs:
         job.output, job.renamed = _scrubbed_path(job.output, scrubber)
+        # Two names can become the same once scrubbed ("SSN 123-45-6789.csv"
+        # and "SSN 234-56-7890.csv"); number the later ones " (2)", " (3)".
+        base, count = job.output, 1
+        while _path_key(job.output) in used:
+            count += 1
+            job.output = base.with_name(f"{base.stem} ({count}){base.suffix}")
+        used.add(_path_key(job.output))
 
 
 def _scrubbed_path(relative: Path, scrubber: TextScrubber):
@@ -234,14 +248,40 @@ def _scrubbed_path(relative: Path, scrubber: TextScrubber):
     parts, renamed = [], []
     *folders, filename = relative.parts
     for folder in folders:
-        new_folder, records = scrubber.scrub(folder, "folder name")
+        new_folder, records = _scrub_name(folder, "folder name", scrubber)
         parts.append(new_folder)
         renamed.extend(records)
     stem, suffix = Path(filename).stem, Path(filename).suffix
-    new_stem, records = scrubber.scrub(stem, "file name")
+    new_stem, records = _scrub_name(stem, "file name", scrubber)
     parts.append(new_stem + suffix)
     renamed.extend(records)
     return Path(*parts), renamed
+
+
+def _scrub_name(name: str, location: str, scrubber: TextScrubber):
+    """Scrub one file or folder name. Returns (new name, Replacements).
+
+    Names often join words with "_" or "-" ("John_123-45-6789"), which
+    would hide a number from the detectors (they need it to stand alone).
+    So the search runs on a copy with "_" and "-" read as spaces (same
+    length, so positions match), and the replacements go into the real name.
+    """
+    spaced = name.replace("_", " ").replace("-", " ")
+    planned = scrubber.plan(spaced, location)
+    result = name
+    for start, end, new_text, _ in reversed(planned):
+        result = result[:start] + new_text + result[end:]
+    return result, [record for *_, record in planned]
+
+
+def _path_key(path: Path) -> str:
+    """A path for comparing: absolute, symlinks resolved, case ignored.
+
+    The usual macOS and Windows file systems ignore case, so "KEEP.csv" and
+    "keep.csv" are the same file there. Ignoring case everywhere errs on
+    the safe side (at worst it refuses a run that would have been fine).
+    """
+    return str(Path(path).expanduser().resolve()).casefold()
 
 
 def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> None:
@@ -254,17 +294,17 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
     Messages name the scrubbed output path, never an original file name.
     """
     output = settings.output_folder.resolve()
-    protected = {job.source.resolve() for job in jobs}
-    protected |= {settings.dictionary.resolve(), lock_file_for(settings.dictionary).resolve(),
-                  settings.settings_file.resolve()}
+    protected = {_path_key(job.source) for job in jobs}
+    protected |= {_path_key(settings.dictionary), _path_key(lock_file_for(settings.dictionary)),
+                  _path_key(settings.settings_file)}
 
     def is_protected(path: Path) -> bool:
-        return path in protected or _is_dictionary_backup(path, settings)
+        return _path_key(path) in protected or _is_dictionary_backup(path, settings)
 
     targets = set()
     for job in jobs:
-        target = (output / job.output).resolve()
-        if is_protected(target):
+        target = _path_key(output / job.output)
+        if is_protected(output / job.output):
             raise UsageError(f"output {job.output} would overwrite an input file, "
                              f"the dictionary or the settings file")
         if target in targets:
@@ -273,9 +313,11 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
 
     if report is not None:
         report = report.expanduser().resolve()
-        if is_protected(report) or report in targets:
+        if is_protected(report) or _path_key(report) in targets:
             raise UsageError("--report would overwrite an input file, an output file, "
                              "the dictionary or the settings file")
+        if not report.parent.is_dir() or report.is_dir():
+            raise UsageError("--report must be a file in a folder that exists")
 
 
 def _walk(folder: Path, settings: Settings) -> List[Path]:
@@ -308,8 +350,8 @@ def _is_excluded(path: Path, settings: Settings) -> bool:
 def _is_dictionary_backup(path: Path, settings: Settings) -> bool:
     """True for <dictionary folder>/<dictionary name>.backup-*, made by dictionary.save()."""
     dictionary = settings.dictionary
-    return (path.resolve().parent == dictionary.resolve().parent
-            and path.name.startswith(dictionary.stem + ".backup-"))
+    return (_path_key(path.resolve().parent) == _path_key(dictionary.resolve().parent)
+            and path.name.casefold().startswith((dictionary.stem + ".backup-").casefold()))
 
 
 def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:

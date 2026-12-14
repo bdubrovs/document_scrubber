@@ -67,7 +67,12 @@ backups) or the settings file.
 | `--quiet` | Print only failures and the summary |
 
 Exit codes: `0` everything scrubbed, `1` some files failed (the rest were
-scrubbed), `2` nothing was done (bad settings, dictionary or paths).
+scrubbed) or the `--report` file couldn't be written, `2` nothing was done
+(bad settings, dictionary or paths).
+
+File and folder names are scrubbed too, including numbers joined to words
+with `_` or `-` (`John_123-45-6789.csv` becomes `John_XXX-XX-XXXX.csv`). When
+two names become the same after scrubbing, the later ones get ` (2)`, ` (3)`.
 
 ## Google Sheets and Google Docs
 

@@ -216,14 +216,15 @@ def test_missing_input(ws, capsys):
 
 
 # Scenario: two input files with the same name given directly.
-# Protects: the second output can't silently replace the first.
+# Protects: the second output gets " (2)" instead of replacing the first.
 # A failure means one scrubbed file is lost without warning.
 def test_duplicate_output_names(ws, capsys):
     other = ws.root / "other"
     other.mkdir()
     (other / "clients.csv").write_text("x\n")
-    assert ws.run(inputs=[ws.inputs / "clients.csv", other / "clients.csv"]) == 2
-    assert "same output file" in capsys.readouterr().err
+    assert ws.run(inputs=[ws.inputs / "clients.csv", other / "clients.csv"]) == 0
+    assert (ws.out / "clients.csv").exists()
+    assert (ws.out / "clients (2).csv").read_text() == "x\n"
 
 
 # Scenario: the output folder is the folder an input file is in.
@@ -416,3 +417,41 @@ def test_output_folder_problems(ws, capsys):
     assert "output folder is an existing file" in capsys.readouterr().err
     assert ws.run("--out", str(not_a_folder / "sub")) == 2
     assert "can't create the output folder" in capsys.readouterr().err
+
+
+# Scenario: an output or --report path that differs from an input only by
+# letter case (the same file on macOS and Windows).
+# Protects: path checks ignore case, so the original is never replaced.
+# A failure means an original file is overwritten.
+def test_report_path_differing_only_in_case_is_refused(ws, capsys):
+    (ws.inputs / "keep.csv").write_text("Account 98765432\n")
+    assert ws.run("--report", str(ws.inputs / "KEEP.csv")) == 2
+    assert "--report would overwrite" in capsys.readouterr().err
+    assert (ws.inputs / "keep.csv").read_text() == "Account 98765432\n"
+
+
+# Scenario: --report in a folder that doesn't exist.
+# Protects: refused up front with a clean message, before anything is written.
+# A failure means a traceback after the outputs are already published.
+def test_report_in_missing_folder_is_refused(ws, capsys):
+    (ws.inputs / "a.csv").write_text("SSN 123-45-6789\n")
+    assert ws.run("--report", str(ws.root / "nope" / "r.csv")) == 2
+    assert "--report must be a file in a folder that exists" in capsys.readouterr().err
+    assert not list(ws.out.rglob("*.csv"))
+
+
+# Scenario: an SSN joined to a word with "_" in a file name, and two names
+# that become the same once scrubbed.
+# Protects: joined numbers are scrubbed from names; clashing names are
+# numbered instead of refusing the run.
+# A failure means SSNs survive in names, or such folders can't be scrubbed.
+def test_joined_ssn_and_clashing_names(ws, capsys):
+    (ws.inputs / "John_123-45-6789.csv").write_text("x\n")
+    (ws.inputs / "SSN 234-56-7890.csv").write_text("x\n")
+    (ws.inputs / "SSN 345-67-8901.csv").write_text("x\n")
+    assert ws.run() == 0
+    out = capsys.readouterr().out
+    names = sorted(p.name for p in ws.out.rglob("*XXX*.csv"))
+    assert names == ["John_XXX-XX-XXXX.csv", "SSN XXX-XX-XXXX (2).csv", "SSN XXX-XX-XXXX.csv"]
+    for original in ("123-45-6789", "234-56-7890", "345-67-8901"):
+        assert original not in out
