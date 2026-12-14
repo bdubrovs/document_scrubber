@@ -508,3 +508,41 @@ def test_embedding_depth_limit(tmp_path, scrubber, monkeypatch):
     result = scrub_docx(outer, tmp_path / "out.docx", scrubber)
     assert not list(tmp_path.glob(".embedded-*"))  # work files cleaned up
     assert result is not None
+
+
+# Scenario: embedded objects Word can hold that we can't edit: a CSV, and a
+# binary object storing text as UTF-16.
+# Protects: they fail the file when they visibly hold an SSN.
+# A failure means an embedded SSN ships unchanged behind only a warning.
+@pytest.mark.parametrize("name, data", [
+    ("word/embeddings/data.csv", b"name,ssn\nA,123-45-6789\n"),
+    ("word/embeddings/oleObject1.bin", b"\xd0\xcf" + "SSN 123-45-6789".encode("utf-16-le")),
+    ("word/embeddings/oleObject2.bin", b"\xd0\xcf\x00" + "SSN 123-45-6789".encode("utf-16-le")),
+])
+def test_embedded_objects_with_ssn_fail(tmp_path, scrubber, name, data):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    _add_parts(source, {name: data})
+    with pytest.raises(ValueError, match="holds sensitive text"):
+        scrub_docx(source, tmp_path / "out.docx", scrubber)
+
+
+# Scenario: the body saved under an unusual part name (word/document2.xml),
+# with an account number split across two runs.
+# Protects: paragraph text in any Word part is scrubbed, joined across runs.
+# A failure means text in oddly named parts is skipped by both passes.
+def test_unusual_part_name_is_scrubbed(tmp_path, scrubber):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source = tmp_path / "in.docx"
+    d.save(source)
+    with zipfile.ZipFile(source) as archive:
+        body = archive.read("word/document.xml").decode()
+    body = body.replace("<w:t>x</w:t>", "<w:t>Account 9876</w:t></w:r><w:r><w:t>5432</w:t>")
+    _add_parts(source, {"word/document2.xml": body.encode()})
+    target = tmp_path / "out.docx"
+    result = scrub_docx(source, target, scrubber)
+    assert "98765432" not in zip_text(target).replace("</w:t></w:r><w:r><w:t>", "")
+    assert any(r.location.startswith("word/document2.xml") for r in result.replacements)

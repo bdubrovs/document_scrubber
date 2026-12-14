@@ -144,6 +144,11 @@ def _scrub_xml(name: str, data: bytes, scrubber: TextScrubber, result: FileResul
         label = ("glossary " if match.group(1) else "") + (
             "body" if match.group(2) == "document" else match.group(2))
         data = _scrub_paragraphs(data, label, scrubber, result)
+    elif W[1:-1].encode() in data:
+        # A Word part with an unusual name (some tools save the body as
+        # word/document2.xml): still run the paragraph pass, labelled by name,
+        # so paragraph text is never skipped by both passes.
+        data = _scrub_paragraphs(data, name, scrubber, result)
     return scrub_xml_part(data, name, scrubber, result.replacements,
                           skip_tags=(*_TEXT_TAGS, _FIELD_TAG))
 
@@ -181,13 +186,17 @@ def _refuse_text_chunks(archive: zipfile.ZipFile) -> None:
 def _check_unrecognised(name: str, data: bytes, scrubber: TextScrubber) -> None:
     """Refuse the file if a part we can't edit visibly holds sensitive text.
 
-    Parts like word/afchunk.mht (HTML, MHT or RTF that Word shows as body
-    text) can't be edited safely, so they are copied as they are. Their bytes
-    are read as text (Latin-1 reads any bytes) and searched: if anything
-    sensitive shows, the whole file fails instead of leaking it (fail-closed).
+    Unrecognised parts and embedded objects other than Excel/Word files
+    can't be edited safely, so they are copied as they are. Their bytes are
+    read as text and searched: if anything sensitive shows, the whole file
+    fails instead of leaking it (fail-closed).
     """
-    text = data.decode("latin-1")
-    if scrubber.find(text):
+    # Read the bytes three ways: one byte per character, and as UTF-16 at
+    # both byte offsets (Office binary objects store text as UTF-16).
+    readings = [data.decode("latin-1"),
+                data.decode("utf-16-le", errors="replace"),
+                data[1:].decode("utf-16-le", errors="replace")]
+    if any(scrubber.find(text) for text in readings):
         raise ValueError(f"part {name} holds sensitive text that can't be scrubbed; "
                          f"output not written")
 
@@ -349,6 +358,8 @@ def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: File
     suffix = PurePosixPath(name).suffix.lower()
     handlers = {".xlsx": scrub_xlsx, ".docx": scrub_docx}
     if suffix not in handlers:
+        # Can't be edited; fail the file if it visibly holds sensitive text.
+        _check_unrecognised(name, data, scrubber)
         result.warnings.append(f"embedded object {PurePosixPath(name).name} was NOT scrubbed")
         return data
     if depth >= MAX_EMBED_DEPTH:
