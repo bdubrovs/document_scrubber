@@ -14,13 +14,14 @@ DATA FLOW
        which answers with a batch ID), sends each chosen file with that ID
        (POST /api/upload), then asks for a run (POST /api/run) with the ID and
        this run's mode and "show originals" choice.
-    3. The uploaded COPIES sit in a hidden folder inside the output folder.
-       run_scrub() scrubs exactly the files of that batch into the output
-       folder, then the copies are deleted. Your original files are never
-       touched at all.
+    3. The uploaded COPIES sit in a private folder in the system's temp
+       folder (never in the output folder, which people often sync or
+       share). run_scrub() scrubs exactly the files of that batch into the
+       output folder, then the copies are deleted. Your original files are
+       never touched at all.
     4. The page shows each file's replacements (masked unless "show
        originals"), warnings, failures and numbers to review, and offers each
-       output for download (GET /api/download/<n>).
+       output for download (GET /api/download/<run ID>/<n>).
     5. Quit (POST /api/quit) or Ctrl+C stops the server, after any run in
        progress has finished, and removes uploads.
 
@@ -48,7 +49,11 @@ KEY RULES (security)
     * Only one run (or upload) at a time; a second gets 409 "busy". A batch
       started in another tab makes the first tab's batch stale (409), so
       two tabs can never mix their files.
-    * Downloads are limited to the outputs of the latest run.
+    * Downloads are limited to the outputs of the latest run, named by that
+      run's ID, so a link from an older run (another tab) gets 404 instead
+      of another run's file. Files are sent in chunks.
+    * A failed upload discards its whole batch at once, so no copies wait
+      around for a run that won't come.
     * Request lines are not logged (they carry the secret), and unexpected
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
@@ -58,6 +63,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import os
 import json
 import secrets
 import shutil
@@ -157,6 +163,7 @@ class App:
         self.uploaded: List[str] = []         # names stored there, in order
         self.uploaded_bytes = 0
         self.outputs: List[Optional[Path]] = []  # latest run's outputs
+        self.run_id: Optional[str] = None     # ID of that run, used in download links
         self.output_folder: Optional[Path] = None
 
     def settings(self) -> Settings:
@@ -191,17 +198,17 @@ class App:
         self.batch = secrets.token_hex(8)
         return self.batch
 
-    def upload_folder(self, settings: Settings) -> Path:
+    def upload_folder(self) -> Path:
         """The folder for this batch's uploads, created on first use.
 
-        mkdtemp makes it readable by its owner only on macOS and Linux. On
-        Windows it gets the output folder's permissions, like everything
-        else written there. Its .alive marker (run.Heartbeat) tells other
-        copies it is in use.
+        It is in the system's temp folder, not the output folder (which may
+        be synced or shared). mkdtemp makes it readable by its owner only on
+        macOS and Linux; on Windows the temp folder is inside the user's
+        own profile. Its .alive marker (run.Heartbeat) tells other copies
+        it is in use.
         """
         if self.uploads is None:
-            settings.output_folder.mkdir(parents=True, exist_ok=True)
-            self.uploads = Path(tempfile.mkdtemp(prefix=UPLOAD_PREFIX, dir=settings.output_folder))
+            self.uploads = Path(tempfile.mkdtemp(prefix=UPLOAD_PREFIX))
             self._heartbeat = Heartbeat(self.uploads)
         return self.uploads
 
@@ -256,7 +263,8 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
-def result_json(result: RunResult, show_originals: bool, output_folder: Path) -> Dict:
+def result_json(result: RunResult, show_originals: bool, output_folder: Path,
+                run_id: Optional[str] = None) -> Dict:
     """A run's results in the shape the page shows them (all text cleaned)."""
     files = []
     for index, report in enumerate(result.reports):
@@ -282,7 +290,8 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path) ->
         files.append(entry)
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
             "dictionary_note": clean(result.dictionary_note),
-            "output_folder": clean(str(output_folder)), "show_originals": show_originals}
+            "output_folder": clean(str(output_folder)), "show_originals": show_originals,
+            "run": run_id}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -445,8 +454,9 @@ class Handler(BaseHTTPRequestHandler):
         """Store one uploaded file (raw body) in the current batch.
 
         Query: name=<file name>&batch=<ID from /api/clear>. Checks the
-        length and limits before reading, writes in chunks, and deletes the
-        file again if anything goes wrong while writing.
+        length and limits before reading and writes in chunks. If anything
+        goes wrong while writing, the whole batch is discarded (its copies
+        deleted), since it can no longer be run as chosen.
         """
         app = self.app
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -466,16 +476,15 @@ class Handler(BaseHTTPRequestHandler):
             if app.uploaded_bytes + length > MAX_RUN_BYTES:
                 return self._error(413, "files too large in total (limit 1 GB)")
             try:
-                folder = app.upload_folder(app.settings())
+                app.settings()  # refuse uploads while the settings are broken
+                folder = app.upload_folder()
             except (SettingsError, OSError) as exc:
                 return self._error(500, f"can't store the file: {safe_error(exc)}")
             stored = unique_name(name, app.uploaded)
             target = folder / stored
-            created = False  # only delete a file this request created
             try:
                 remaining = length
                 with open(target, "xb") as handle:  # "x": never replace a file
-                    created = True
                     while remaining:
                         chunk = self.rfile.read(min(CHUNK, remaining))
                         if not chunk:
@@ -483,12 +492,11 @@ class Handler(BaseHTTPRequestHandler):
                         handle.write(chunk)
                         remaining -= len(chunk)
             except BaseException:
-                if created:
-                    target.unlink(missing_ok=True)
+                app.clear_uploads()  # the batch can't be run now: drop all its copies
                 raise
             if remaining:
-                target.unlink(missing_ok=True)
-                return self._error(400, "upload ended early")
+                app.clear_uploads()
+                return self._error(400, "upload ended early; click Scrub again")
             app.uploaded.append(stored)
             app.uploaded_bytes += length
         finally:
@@ -531,13 +539,21 @@ class Handler(BaseHTTPRequestHandler):
                 app.clear_uploads()  # the copies are never kept
             app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
             app.output_folder = settings.output_folder
-            self._json(200, result_json(result, settings.show_originals, settings.output_folder))
+            app.run_id = secrets.token_hex(8)
+            self._json(200, result_json(result, settings.show_originals, settings.output_folder,
+                                        app.run_id))
         finally:
             app.busy.release()
 
-    def _download(self, which: str):
-        """Send output number `which` of the latest run, as an attachment."""
+    def _download(self, rest: str):
+        """Send an output of the latest run, as an attachment.
+
+        rest is "<run ID>/<n>"; a link from an older run gets 404.
+        """
         app = self.app
+        run_id, _, which = rest.partition("/")
+        if app.run_id is None or not hmac.compare_digest(run_id.encode(), app.run_id.encode()):
+            return self._error(404, "not found (these results were replaced by a newer run)")
         if not (which.isascii() and which.isdigit()) or int(which) >= len(app.outputs) \
                 or app.outputs[int(which)] is None:
             return self._error(404, "not found")
@@ -548,8 +564,17 @@ class Handler(BaseHTTPRequestHandler):
         if root not in resolved.parents or not resolved.is_file():
             return self._error(404, "not found")
         quoted = urllib.parse.quote(path.name)
-        self._send(200, resolved.read_bytes(), "application/octet-stream",
-                   {"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
+        with open(resolved, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            self._responded = True
+            self.send_response(200)
+            headers = {**SECURITY_HEADERS, "Content-Type": "application/octet-stream",
+                       "Content-Length": str(size),
+                       "Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"}
+            for name, value in headers.items():
+                self.send_header(name, value)
+            self.end_headers()
+            shutil.copyfileobj(handle, self.wfile, CHUNK)
 
     def _quit(self):
         """Stop the server (refused with 409 while a run is in progress)."""
@@ -623,9 +648,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     except SettingsError as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
-    for kept in remove_leftovers(settings.output_folder):
-        print(f"Note: {kept.name} in the output folder is in use or was left by a crash "
-              f"in the last few minutes; it is removed automatically once inactive.")
+    leftovers = (remove_leftovers(settings.output_folder) +
+                 remove_leftovers(Path(tempfile.gettempdir()), UPLOAD_PREFIX))
+    for kept in leftovers:
+        print(f"Note: {kept} is in use or was left by a crash in the last few minutes; "
+              f"it is removed automatically once inactive.")
 
     server = make_server(path)
     app = server.app

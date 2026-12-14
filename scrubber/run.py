@@ -30,7 +30,7 @@ KEY RULES
       dictionary is left untouched: no half-finished state. (If moving the
       files into place fails part-way, the dictionary is already saved; the
       error says so and which file failed, and running again is safe.)
-    * Work folders (.scrubbing-* here, .ui-uploads-* from the page) hold an
+    * Work folders (.scrubbing-* here, scrubber-uploads-* from the page) hold an
       .alive file refreshed every HEARTBEAT_SECONDS while in use. Each run
       first deletes work folders whose .alive went stale (a crashed run's
       leftovers, which may hold unscrubbed copies), whatever their age.
@@ -69,7 +69,8 @@ EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE = 0, 1, 2
 
 # Work folders inside the output folder, and how their liveness is kept.
 STAGING_PREFIX = ".scrubbing-"
-UPLOAD_PREFIX = ".ui-uploads-"   # the page's uploaded copies (ui.py)
+# The page's uploaded copies (ui.py), kept in the system's temp folder.
+UPLOAD_PREFIX = "document-scrubber-uploads-"
 ALIVE_FILE = ".alive"
 HEARTBEAT_SECONDS = 30
 # A work folder whose .alive is older than this belongs to no running
@@ -114,20 +115,23 @@ class Heartbeat:
         self._stopped.set()
 
 
-def remove_leftovers(output_folder: Path, now: Optional[float] = None) -> List[Path]:
+def remove_leftovers(folder: Path, prefix: str = STAGING_PREFIX,
+                     now: Optional[float] = None) -> List[Path]:
     """Delete crash leftovers: work folders whose .alive went stale.
 
-    Work folders are .scrubbing-* (runs) and .ui-uploads-* (the page). A
-    folder in use has a fresh .alive (see Heartbeat); one without the file
-    counts from the folder's own time. Returns the work folders kept
-    because they are still in use or too recent to judge.
+    Work folders are .scrubbing-* in the output folder (runs) and
+    document-scrubber-uploads-* in the temp folder (the page); `prefix`
+    says which to look for in `folder`. A folder in use has a fresh .alive
+    (see Heartbeat); one without the file counts from the folder's own
+    time. Returns the work folders kept because they are still in use or
+    too recent to judge.
     """
-    if not output_folder.is_dir():
+    if not folder.is_dir():
         return []
     now = time.time() if now is None else now
     kept = []
-    for path in output_folder.iterdir():
-        if not path.name.startswith((STAGING_PREFIX, UPLOAD_PREFIX)):
+    for path in folder.iterdir():
+        if not path.name.startswith(prefix):
             continue
         if not path.is_dir() or path.is_symlink():
             continue

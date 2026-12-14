@@ -72,3 +72,7 @@ def test_script_requests_use_secret():
     assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
                                                       "/api/quit"]
     assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
+    # Download links name their run, so an older tab's link gets 404.
+    assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
+    # Quit refused (409) leaves the page up with the reason, not "stopped".
+    assert "if (error.status === 409) {" in js and "error.status = response.status;" in js

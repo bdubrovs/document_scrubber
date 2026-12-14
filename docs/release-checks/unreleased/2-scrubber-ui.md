@@ -24,7 +24,8 @@ resolves: []
   **Expected:**
   - The browser opens by itself.
   - All four files scrub and download.
-  - After Quit, the output folder has no `.ui-uploads-*` or `.scrubbing-*` folder.
+  - After Quit, the output folder has no `.scrubbing-*` folder, and `%TEMP%` has no `document-scrubber-uploads-*` folder.
+  - Nothing but the scrubbed files appears in the output folder during a run (uploads go to `%TEMP%`).
 - [ ] **RC-2-02** · verify: manual · areas: ui, linux
   **What:** the page works on Linux.
   **How:** repeat RC-2-01 on a Linux desktop.
@@ -48,4 +49,4 @@ resolves: []
 - [ ] **RC-2-07** · verify: manual · areas: ui, crash cleanup
   **What:** a crash leaves no copies behind for long.
   **How:** start the page and upload files, but close the terminal window before clicking Scrub. Wait more than 5 minutes, then start the page again.
-  **Expected:** the old `.ui-uploads-*` folder is gone from the output folder.
+  **Expected:** the old `document-scrubber-uploads-*` folder is gone from the system temp folder (`%TEMP%` on Windows, `$TMPDIR` on macOS, `/tmp` on Linux).

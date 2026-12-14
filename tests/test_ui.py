@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import tempfile
 import threading
 import urllib.parse
 from pathlib import Path
@@ -95,6 +96,23 @@ class Page:
         options.setdefault("batch", self.batch)
         return self.json("POST", "/api/run", json.dumps(options).encode(),
                          headers={"Content-Type": "application/json"})
+
+
+@pytest.fixture(autouse=True)
+def temp_folder(tmp_path, monkeypatch):
+    """The system temp folder, pointed at a folder of this test's own.
+
+    The page keeps uploads there; this keeps tests out of the real one.
+    """
+    folder = tmp_path / "systemp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def uploads_in(folder):
+    """The page's upload folders in `folder`."""
+    return [p for p in folder.iterdir() if p.name.startswith(ui.UPLOAD_PREFIX)]
 
 
 @pytest.fixture
@@ -244,7 +262,9 @@ def test_upload_and_run(page):
     assert page.upload("clients.csv", CSV) == (200, {"name": "clients.csv", "size": len(CSV)})
     assert page.upload("notes.txt", b"hello")[0] == 200
     upload_folder = page.app.uploads
-    assert upload_folder.parent == page.out and upload_folder.name.startswith(".ui-uploads-")
+    # In the private temp folder, never in the (maybe shared) output folder.
+    assert upload_folder.parent == Path(tempfile.gettempdir())
+    assert upload_folder.name.startswith(ui.UPLOAD_PREFIX) and not page.out.exists()
     status, data = page.run()
     assert status == 200 and data["exit_code"] == 0
     files = {f["name"]: f for f in data["files"]}
@@ -275,23 +295,42 @@ def test_run_options(page):
     assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # last3 never adds rows
 
 
-# Scenario: download a run's output, and try other indexes.
-# Protects: only the latest run's outputs can be downloaded, with a safe
-# file name; anything else is 404.
+# Scenario: download a run's output, and try other indexes and run IDs.
+# Protects: only the latest run's outputs can be downloaded, named by that
+# run's ID, with a safe file name; anything else is 404.
 # A failure means the page could serve other files from the computer.
 def test_download(page):
-    assert page.request("GET", "/api/download/0")[0] == 404  # no run yet
+    assert page.request("GET", "/api/download/x/0")[0] == 404  # no run yet
     page.upload("Statement 123-45-6789.csv", CSV)
     page.upload("notes.txt", b"hello")
     _, data = page.run()
-    index = data["files"][0]["download"]
-    status, headers, body = page.request("GET", f"/api/download/{index}")
+    run, index = data["run"], data["files"][0]["download"]
+    status, headers, body = page.request("GET", f"/api/download/{run}/{index}")
     assert status == 200 and b"XXX-XX-XXXX" in body and b"123-45-6789" not in body
     assert headers["Content-Disposition"] == "attachment; filename*=UTF-8''Statement%20XXX-XX-XXXX.csv"
+    assert headers["Content-Length"] == str(len(body)) and headers["X-Content-Type-Options"] == "nosniff"
     for bad in ("1", "2", "-1", "x", "..%2F..%2Fs.ini", "0/../../s.ini"):
-        assert page.request("GET", f"/api/download/{bad}")[0] == 404, bad
+        assert page.request("GET", f"/api/download/{run}/{bad}")[0] == 404, bad
+    for bad_run in ("", "0" * 16, run + "0"):
+        assert page.request("GET", f"/api/download/{bad_run}/{index}")[0] == 404, bad_run
+    assert page.request("GET", f"/api/download/{index}")[0] == 404  # no run ID
     (page.out / "Statement XXX-XX-XXXX.csv").unlink()
-    assert page.request("GET", f"/api/download/{index}")[0] == 404  # gone from disk
+    assert page.request("GET", f"/api/download/{run}/{index}")[0] == 404  # gone from disk
+
+
+# Scenario: tab A runs, then tab B runs; tab A's download link is clicked.
+# Protects: the old link gets 404 instead of tab B's scrubbed file.
+# A failure means one tab downloads another tab's (other client's) file.
+def test_old_download_link_refused(page):
+    page.upload("tabA.csv", CSV)
+    _, first = page.run()
+    page.new_batch()
+    page.upload("tabB.csv", CSV)
+    _, second = page.run()
+    assert first["run"] != second["run"]
+    assert page.request("GET", f"/api/download/{first['run']}/0")[0] == 404
+    status, headers, _ = page.request("GET", f"/api/download/{second['run']}/0")
+    assert status == 200 and "tabB.csv" in headers["Content-Disposition"]
 
 
 # Scenario: an output path that resolves outside the output folder (a link
@@ -492,11 +531,11 @@ def test_main_quit_removes_uploads(tmp_path, monkeypatch, capsys):
     helper = Page.__new__(Page)
     helper.port, helper.app, helper.batch = server.app.port, server.app, None
     assert helper.upload("clients.csv", CSV)[0] == 200
-    assert any(p.name.startswith(".ui-uploads-") for p in out.iterdir())
+    assert uploads_in(Path(tempfile.gettempdir()))
     assert helper.json("POST", "/api/quit", b"")[0] == 200
     thread.join(timeout=10)
     assert not thread.is_alive()
-    assert not [p for p in out.iterdir() if p.name.startswith(".ui-uploads-")]
+    assert not uploads_in(Path(tempfile.gettempdir()))
     assert "Scrubber page stopped." in capsys.readouterr().out
 
 
@@ -627,19 +666,23 @@ def test_leftovers_removed(tmp_path):
 
     now = run_module.time.time()
     stale = now - run_module.STALE_SECONDS - 60
-    for name in (".ui-uploads-crash", ".scrubbing-crash", ".ui-uploads-nomarker", ".ui-uploads-live"):
+    up = ui.UPLOAD_PREFIX
+    for name in (up + "crash", ".scrubbing-crash", up + "nomarker", up + "live"):
         (tmp_path / name).mkdir()
         (tmp_path / name / "orig.csv").write_text("SSN 123-45-6789")
-    for name in (".ui-uploads-crash", ".scrubbing-crash", ".ui-uploads-live"):
+    for name in (up + "crash", ".scrubbing-crash", up + "live"):
         (tmp_path / name / ".alive").touch()
-    for name in (".ui-uploads-crash", ".scrubbing-crash"):
+    for name in (up + "crash", ".scrubbing-crash"):
         os.utime(tmp_path / name / ".alive", (stale, stale))
-    os.utime(tmp_path / ".ui-uploads-nomarker", (stale, stale))
+    os.utime(tmp_path / (up + "nomarker"), (stale, stale))
     (tmp_path / "keep.csv").write_text("x")
-    (tmp_path / ".ui-uploads-file").write_text("not a folder")
-    kept = ui.remove_leftovers(tmp_path)
-    assert [p.name for p in kept] == [".ui-uploads-live"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".ui-uploads-file", ".ui-uploads-live", "keep.csv"]
+    (tmp_path / (up + "file")).write_text("not a folder")
+    assert ui.remove_leftovers(tmp_path) == []  # staging folders only
+    assert not (tmp_path / ".scrubbing-crash").exists() and (tmp_path / (up + "crash")).exists()
+    kept = ui.remove_leftovers(tmp_path, up)
+    assert [p.name for p in kept] == [up + "live"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(
+        ["keep.csv", up + "file", up + "live", "systemp"])
     assert ui.remove_leftovers(tmp_path / "missing") == []
 
 
@@ -675,7 +718,7 @@ def test_upload_folder_marked_alive(page):
     page.upload("a.csv", b"x")
     folder = page.app.uploads
     assert (folder / ".alive").exists()
-    assert ui.remove_leftovers(page.out) == [folder]
+    assert ui.remove_leftovers(Path(tempfile.gettempdir()), ui.UPLOAD_PREFIX) == [folder]
     page.new_batch()
     assert not folder.exists()
 
@@ -684,15 +727,19 @@ def test_upload_folder_marked_alive(page):
 # Protects: it prints the address, opens the browser unless --no-browser,
 # cleans up leftovers and exits 0; a bad settings file exits 2.
 # A failure means the page can't be started or stopped normally.
-def test_main(tmp_path, monkeypatch, capsys):
+def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
     settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
                         "[accounts]\nmode = last3\n")
-    (tmp_path / "out" / ".ui-uploads-old").mkdir(parents=True)
-    (tmp_path / "out" / ".ui-uploads-recent").mkdir()
+    old_upload = temp_folder / (ui.UPLOAD_PREFIX + "old")
+    old_staging = tmp_path / "out" / ".scrubbing-old"
+    old_staging.mkdir(parents=True)
+    old_upload.mkdir()
+    (temp_folder / (ui.UPLOAD_PREFIX + "recent")).mkdir()
     old = run_module.time.time() - run_module.STALE_SECONDS - 60
     import os
-    os.utime(tmp_path / "out" / ".ui-uploads-old", (old, old))
+    for folder in (old_upload, old_staging):
+        os.utime(folder, (old, old))
     opened = []
     monkeypatch.setattr(ui.webbrowser, "open", opened.append)
 
@@ -704,8 +751,8 @@ def test_main(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Scrubber page: http://127.0.0.1:" in out and "stopped" in out
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
-    assert not (tmp_path / "out" / ".ui-uploads-old").exists()
-    assert "Note: .ui-uploads-recent" in out
+    assert not old_upload.exists() and not old_staging.exists()
+    assert f"Note: {temp_folder / (ui.UPLOAD_PREFIX + 'recent')}" in out
     assert ui.main(["--settings", str(settings), "--no-browser"]) == 0
     assert len(opened) == 1
     settings.write_text("[nope]\n")
@@ -726,16 +773,17 @@ def test_main_creates_settings(tmp_path, monkeypatch, capsys):
     assert target.exists() and "Created settings.ini" in capsys.readouterr().out
 
 
-# Scenario: an upload that stalls part-way until the connection times out.
-# Protects: the partial file is deleted, the lock released, and the page
-# gets a cleaned error.
-# A failure means half a file stays in the batch folder, or the server
-# stays busy forever.
+# Scenario: the second upload of a batch stalls part-way until the
+# connection times out.
+# Protects: the whole batch is discarded (the first file's copy too), the
+# lock released, and the page gets a cleaned error.
+# A failure means unscrubbed copies wait on disk for a run that never
+# comes, or the server stays busy forever.
 def test_stalled_upload_deleted(page, monkeypatch):
     import socket
 
     monkeypatch.setattr(ui.Handler, "timeout", 0.3)
-    page.new_batch()
+    page.upload("first.csv", CSV)
     head = (f"POST /api/upload?name=a.csv&batch={page.batch} HTTP/1.0\r\n"
             f"Host: 127.0.0.1:{page.port}\r\n{ui.TOKEN_HEADER}: {page.app.token}\r\n"
             f"Origin: http://127.0.0.1:{page.port}\r\nContent-Length: 1000\r\n\r\n")
@@ -744,22 +792,23 @@ def test_stalled_upload_deleted(page, monkeypatch):
         reply = sock.recv(200)
     assert reply.startswith(b"HTTP/1.0 500")
     assert not page.app.busy.locked() and page.app.uploaded == []
-    assert list(page.app.uploads.iterdir()) == [page.app.uploads / ".alive"]
+    assert page.app.uploads is None and not uploads_in(Path(tempfile.gettempdir()))
 
 
 # Scenario: the name chosen for an upload already exists on disk although
 # the batch doesn't list it (on Windows a short "8.3" name can alias
 # another file).
-# Protects: the existing file is left alone; only a file this request
-# created is ever deleted.
-# A failure means one upload deletes another.
-def test_existing_file_not_deleted(page):
+# Protects: the file is never overwritten ("xb"); the upload fails with a
+# cleaned error and the batch is discarded, so the page starts afresh.
+# A failure means one upload silently replaces another.
+def test_existing_name_fails_batch(page):
     page.upload("first.csv", b"keep me")
-    (page.app.uploads / "second.csv").write_bytes(b"someone else's")
+    folder = page.app.uploads
+    (folder / "second.csv").write_bytes(b"other")
     status, data = page.upload("second.csv", b"new")
     assert status == 500 and "FileExistsError" in data["error"]
-    assert (page.app.uploads / "second.csv").read_bytes() == b"someone else's"
-    assert (page.app.uploads / "first.csv").read_bytes() == b"keep me"
+    assert page.app.uploads is None and not folder.exists()
+    assert page.upload("third.csv", b"x")[0] == 409  # that batch is over
 
 
 # Scenario: a corrupt PDF whose name holds a made-up SSN, sent through the

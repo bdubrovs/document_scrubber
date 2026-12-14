@@ -111,14 +111,17 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
 - The page loads nothing from the internet, and your browser is told to
   block anything that tries.
 - It works on uploaded copies: your original files are never touched. The
-  copies sit in a folder inside the output folder (hidden and readable only
-  by you on macOS and Linux; on Windows it has the output folder's
-  permissions) and are deleted after each run and when the page stops.
-  While in use, such work folders are marked as alive every 30 seconds; a
-  folder left by a crash (closing the window, a power cut) stops being
-  refreshed and is deleted by the next run or page start once it is 5
-  minutes stale. If the page starts sooner, it names the folder and leaves
-  it for the next time.
+  copies sit in a private folder in your system's temp folder (never in the
+  output folder, which you may sync or share) and are deleted after each
+  run, when an upload fails, and when the page stops. While in use, work
+  folders (these and a run's own `.scrubbing-*` folder in the output
+  folder) are marked as alive every 30 seconds; a folder left by a crash
+  (closing the window, a power cut) stops being refreshed and is deleted by
+  the next run or page start once it is 5 minutes stale. If the page starts
+  sooner, it names the folder and leaves it for the next time.
+- Download links belong to the latest run: after a newer run (say in
+  another tab), older links stop working instead of giving another run's
+  file.
 - Limits: 200 MB a file, 1 GB and 500 files a run. One run at a time.
 - To pick files, browsers only allow choosing files, not folders. To scrub
   a whole folder tree, use the command line.

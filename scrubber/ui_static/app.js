@@ -30,7 +30,11 @@ async function api(path, options = {}) {
   const response = await fetch(path, Object.assign({}, options, { headers }));
   let data = {};
   try { data = await response.json(); } catch (e) { /* not JSON */ }
-  if (!response.ok) throw new Error(data.error || `request failed (${response.status})`);
+  if (!response.ok) {
+    const error = new Error(data.error || `request failed (${response.status})`);
+    error.status = response.status;  // quit() tells "refused" from "gone"
+    throw error;
+  }
   return data;
 }
 
@@ -176,7 +180,7 @@ function showResults(result) {
     review += file.review.length + file.review_more;
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
-    box.append(renderFile(file));
+    box.append(renderFile(file, result.run));
   }
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
   if (review) parts.push(`${plural(review, "long number")} to review`);
@@ -189,7 +193,9 @@ function showResults(result) {
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
 }
 
-function renderFile(file) {
+// run: the run's ID; download links name it, so they stop working (404)
+// after a newer run instead of fetching another run's file.
+function renderFile(file, run) {
   const section = el("section", null, "file");
   const head = el("div", null, "file-head");
   head.append(el("h3", file.name), el("span", file.status, `status ${file.status}`));
@@ -197,7 +203,7 @@ function renderFile(file) {
   if (file.message) section.append(el("p", file.message));
   if (file.download !== null) {
     const link = el("a", "Download scrubbed copy");
-    link.href = `/api/download/${file.download}?t=${encodeURIComponent(token)}`;
+    link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
     link.download = file.name;
     const line = el("p");
     line.append(link);
@@ -246,7 +252,18 @@ function renderFile(file) {
 
 // ------------------------------------------------------------------- quit
 async function quit() {
-  try { await api("/api/quit", { method: "POST" }); } catch (e) { /* already stopped */ }
+  try {
+    await api("/api/quit", { method: "POST" });
+  } catch (error) {
+    // Refused (409: a run in another tab) means the server is still
+    // running: say so. Anything else means it is already gone.
+    if (error.status === 409) {
+      $("run-error").textContent = `Not stopped: ${error.message}`;
+      $("run-error").hidden = false;
+      $("results-section").hidden = false;
+      return;
+    }
+  }
   document.querySelector("main").replaceChildren(
     el("h1", "Document scrubber stopped"),
     el("p", "You can close this tab. Run python -m scrubber.ui to start it again."));
