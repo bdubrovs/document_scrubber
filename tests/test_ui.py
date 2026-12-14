@@ -359,10 +359,11 @@ def test_upload_names(page):
     assert page.upload("escape.csv", b"a")[1]["name"] == "escape (2).csv"
     assert page.upload("ESCAPE.csv", b"a")[1]["name"] == "ESCAPE (3).csv"
     assert page.upload('a<b>:"c|d?*.csv', b"a")[1]["name"] == "a_b___c_d__.csv"
-    for bad in (".hidden.csv", "..", "", "x" * (ui.MAX_NAME_UNITS + 1)):
-        assert page.upload(bad, b"a")[0] == 400, bad
     stored = sorted(p.name for p in page.app.uploads.iterdir() if p.name != ".alive")
     assert stored == sorted(page.app.uploaded)
+    for bad in (".hidden.csv", "..", "", "x" * (ui.MAX_NAME_UNITS + 1)):
+        page.new_batch()  # a refusal ends its batch
+        assert page.upload(bad, b"a")[0] == 400, bad
     assert not (page.root / "escape.csv").exists()
 
 
@@ -390,20 +391,24 @@ def test_name_helpers():
     assert ui.unique_name("Jos\u00e9.csv", [nfd]) == "Jos\u00e9 (2).csv"
 
 
-# Scenario: uploads over the size and count limits.
-# Protects: oversized files and batches are refused and nothing is kept.
-# A failure means one upload could fill the disk.
+# Scenario: uploads over the size, total and count limits.
+# Protects: oversized files and batches are refused and nothing is kept
+# (the refusal discards the batch's earlier copies too).
+# A failure means one upload could fill the disk, or copies linger.
 def test_upload_limits(page, monkeypatch):
     monkeypatch.setattr(ui, "MAX_FILE_BYTES", 10)
     status, data = page.upload("big.csv", b"x" * 11)
-    assert status == 413 and "too large" in data["error"]
+    assert status == 413 and "too large" in data["error"] and "Scrub again" in data["error"]
     monkeypatch.setattr(ui, "MAX_RUN_BYTES", 15)
+    page.new_batch()
     assert page.upload("a.csv", b"x" * 10)[0] == 200
     assert page.upload("b.csv", b"x" * 10)[0] == 413
+    assert page.app.uploaded == [] and page.app.uploads is None
     monkeypatch.setattr(ui, "MAX_FILES", 1)
-    assert page.upload("c.csv", b"x")[0] == 413
-    assert page.app.uploaded == ["a.csv"]
-    assert sorted(p.name for p in page.app.uploads.iterdir() if p.name != ".alive") == ["a.csv"]
+    page.new_batch()
+    assert page.upload("c.csv", b"x")[0] == 200
+    assert page.upload("d.csv", b"x")[0] == 413
+    assert page.app.uploaded == [] and page.app.uploads is None
 
 
 # Scenario: an upload whose body is shorter than its Content-Length (the
@@ -825,3 +830,37 @@ def test_failed_file_message_cleaned(page):
     assert failed["status"] == "failed" and failed["download"] is None
     text = json.dumps(data)
     assert "123-45-6789" not in text and "6789" not in text
+
+
+# Scenario: a batch has one file uploaded, then the next upload is refused
+# before writing starts (a hidden name, too large, a lock file).
+# Protects: the batch is discarded at once, so the first file's copy
+# doesn't wait in the temp folder; a stale batch ID from another tab does
+# NOT discard the current batch.
+# A failure means unscrubbed copies stay on disk after a refused upload,
+# or one tab can wipe another tab's batch.
+@pytest.mark.parametrize("name, size", [(".hidden.csv", 1), ("~$book.xlsx", 1),
+                                        ("big.csv", ui.MAX_FILE_BYTES + 1)])
+def test_refused_upload_drops_batch(page, name, size, monkeypatch):
+    page.upload("first.csv", CSV)
+    folder = page.app.uploads
+    batch = page.batch
+    status, _, _ = page.request("POST", f"/api/upload?name={urllib.parse.quote(name)}&batch={batch}",
+                                b"x" * min(size, 10), headers={"Content-Length": str(size)})
+    assert status in (400, 413)
+    assert page.app.uploads is None and not folder.exists()
+    assert page.upload("second.csv", CSV, batch=batch)[0] == 409  # that batch is over
+
+
+
+# Scenario: an upload arrives with an older tab's batch ID while the
+# current batch has a file.
+# Protects: it gets 409 and the current batch keeps its file.
+# A failure means one tab can wipe another tab's chosen files.
+def test_stale_batch_keeps_current(page):
+    page.new_batch()
+    old = page.batch
+    page.new_batch()
+    page.upload("current.csv", CSV)
+    status, _ = page.upload("stale.csv", CSV, batch=old)
+    assert status == 409 and page.app.uploaded == ["current.csv"]

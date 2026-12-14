@@ -63,8 +63,8 @@ from __future__ import annotations
 
 import argparse
 import hmac
-import os
 import json
+import os
 import secrets
 import shutil
 import sys
@@ -454,9 +454,11 @@ class Handler(BaseHTTPRequestHandler):
         """Store one uploaded file (raw body) in the current batch.
 
         Query: name=<file name>&batch=<ID from /api/clear>. Checks the
-        length and limits before reading and writes in chunks. If anything
-        goes wrong while writing, the whole batch is discarded (its copies
-        deleted), since it can no longer be run as chosen.
+        length and limits before reading and writes in chunks. If the file
+        is refused (name, size, count) or anything goes wrong while writing,
+        the whole batch is discarded (its copies deleted), since it can no
+        longer be run as chosen. A stale batch ID (409) leaves the current
+        batch alone: it belongs to another tab.
         """
         app = self.app
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -464,17 +466,22 @@ class Handler(BaseHTTPRequestHandler):
         length = parse_length(self.headers.get("Content-Length"))
         if length is None:
             return self._error(411, "send a valid Content-Length")
-        if not name:
-            return self._error(400, "file name not allowed (empty, hidden, a lock file or too long)")
-        if length > MAX_FILE_BYTES:
-            return self._error(413, "file too large (limit 200 MB)")
         self._lock()
         try:
             self._check_batch(query.get("batch", [""])[0])
-            if len(app.uploaded) >= MAX_FILES:
-                return self._error(413, f"too many files (limit {MAX_FILES})")
-            if app.uploaded_bytes + length > MAX_RUN_BYTES:
-                return self._error(413, "files too large in total (limit 1 GB)")
+            refusal = None
+            if not name:
+                refusal = (400, "file name not allowed (empty, hidden, a lock file or too long)")
+            elif length > MAX_FILE_BYTES:
+                refusal = (413, "file too large (limit 200 MB)")
+            elif len(app.uploaded) >= MAX_FILES:
+                refusal = (413, f"too many files (limit {MAX_FILES})")
+            elif app.uploaded_bytes + length > MAX_RUN_BYTES:
+                refusal = (413, "files too large in total (limit 1 GB)")
+            if refusal:
+                app.clear_uploads()  # this batch can't be run as chosen: drop its copies
+                status, message = refusal
+                return self._error(status, f"{message}; nothing was kept, so fix that and click Scrub again")
             try:
                 app.settings()  # refuse uploads while the settings are broken
                 folder = app.upload_folder()

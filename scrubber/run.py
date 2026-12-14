@@ -30,10 +30,12 @@ KEY RULES
       dictionary is left untouched: no half-finished state. (If moving the
       files into place fails part-way, the dictionary is already saved; the
       error says so and which file failed, and running again is safe.)
-    * Work folders (.scrubbing-* here, scrubber-uploads-* from the page) hold an
-      .alive file refreshed every HEARTBEAT_SECONDS while in use. Each run
-      first deletes work folders whose .alive went stale (a crashed run's
-      leftovers, which may hold unscrubbed copies), whatever their age.
+    * Work folders (.scrubbing-* in the output folder here, and the page's
+      document-scrubber-uploads-* in the system temp folder) hold an .alive
+      file refreshed every HEARTBEAT_SECONDS while in use. Each run first
+      deletes .scrubbing-* folders whose .alive went stale (a crashed run's
+      leftovers, which may hold unscrubbed copies), whatever their age; the
+      page cleans its upload folders the same way when it starts.
     * Hidden files, Excel lock files (~$...), the dictionary and its backups,
       and the output folder itself are never scrubbed as inputs.
 
