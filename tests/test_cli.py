@@ -455,3 +455,37 @@ def test_joined_ssn_and_clashing_names(ws, capsys):
     assert names == ["John_XXX-XX-XXXX.csv", "SSN XXX-XX-XXXX (2).csv", "SSN XXX-XX-XXXX.csv"]
     for original in ("123-45-6789", "234-56-7890", "345-67-8901"):
         assert original not in out
+
+
+# Scenario: a known account number written with a dash in a file name,
+# alone and joined to a word with "_".
+# Protects: a dash between digits stays part of the number, so the
+# dictionary still matches it.
+# A failure means "Acct 0000-12345.csv" keeps its account number.
+@pytest.mark.parametrize("name, expected", [
+    ("Acct 0000-12345.csv", "Acct ACC001.csv"),
+    ("Acct_0000-12345.csv", "Acct_ACC001.csv"),
+    ("SSN-123-45-6789.csv", "SSN-XXX-XX-XXXX.csv"),
+])
+def test_dashed_numbers_in_names(ws, capsys, name, expected):
+    (ws.inputs / name).write_text("x\n")
+    assert ws.run() == 0
+    assert (ws.out / expected).exists()
+    assert not (ws.out / name).exists()
+
+
+# Scenario: the output folder sits inside the folder being scrubbed and
+# holds an earlier output; --out names it with different letter case (the
+# same folder on macOS).
+# Protects: the output folder is still recognised and skipped.
+# A failure means earlier outputs are scrubbed again as inputs, or a
+# confusing refusal.
+def test_output_folder_case_ignored(ws, capsys):
+    earlier = ws.inputs / "out"
+    earlier.mkdir()
+    (earlier / "old.csv").write_text("x\n")
+    if not (ws.inputs / "OUT").exists():
+        pytest.skip("this file system is case-sensitive")
+    assert ws.run("--out", str(ws.inputs / "OUT")) == 0
+    assert "old.csv" not in capsys.readouterr().out
+    assert not (earlier / "out").exists()

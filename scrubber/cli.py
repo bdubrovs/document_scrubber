@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -215,7 +216,7 @@ def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
         if not path.exists():
             raise UsageError(f"not found: {given}")
         if path.is_dir():
-            if path.resolve() == output:
+            if _path_key(path) == _path_key(output):
                 raise UsageError("the output folder can't be the folder being scrubbed")
             for source in _walk(path, settings):
                 jobs.append(Job(source, source.relative_to(path)))
@@ -263,15 +264,21 @@ def _scrub_name(name: str, location: str, scrubber: TextScrubber):
 
     Names often join words with "_" or "-" ("John_123-45-6789"), which
     would hide a number from the detectors (they need it to stand alone).
-    So the search runs on a copy with "_" and "-" read as spaces (same
-    length, so positions match), and the replacements go into the real name.
+    So the search runs on a copy with "_", and any "-" that isn't between two
+    digits, read as spaces (same length, so positions match). A dash between
+    digits is part of the number ("123-45-6789", "0000-12345") and is kept.
+    The replacements go into the real name.
     """
-    spaced = name.replace("_", " ").replace("-", " ")
+    spaced = _NAME_JOINERS.sub(" ", name)
     planned = scrubber.plan(spaced, location)
     result = name
     for start, end, new_text, _ in reversed(planned):
         result = result[:start] + new_text + result[end:]
     return result, [record for *_, record in planned]
+
+
+# "_" anywhere, and "-" unless it sits between two digits.
+_NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")
 
 
 def _path_key(path: Path) -> str:
@@ -322,14 +329,14 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
 
 def _walk(folder: Path, settings: Settings) -> List[Path]:
     """Every file under folder, sorted, minus excluded ones. Symlinks aren't followed."""
-    output = settings.output_folder.resolve()
+    output = _path_key(settings.output_folder)
     found = []
     for root, dirs, files in os.walk(folder):
         root_path = Path(root)
         # Prune hidden folders and the output folder in place, so os.walk
         # doesn't go into them.
         dirs[:] = sorted(d for d in dirs
-                         if not d.startswith(".") and (root_path / d).resolve() != output)
+                         if not d.startswith(".") and _path_key(root_path / d) != output)
         for name in sorted(files):
             path = root_path / name
             if not path.is_symlink() and not _is_excluded(path, settings):
@@ -342,7 +349,7 @@ def _is_excluded(path: Path, settings: Settings) -> bool:
     name = path.name
     if name.startswith(".") or name.startswith("~$"):
         return True
-    if path.resolve() == settings.dictionary.resolve():
+    if _path_key(path) == _path_key(settings.dictionary):
         return True
     return _is_dictionary_backup(path, settings)
 
