@@ -111,8 +111,10 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
 - The page loads nothing from the internet, and your browser is told to
   block anything that tries.
 - It works on uploaded copies: your original files are never touched. The
-  copies sit in a private hidden folder inside the output folder and are
-  deleted after each run (and when the page stops).
+  copies sit in a folder inside the output folder (hidden and readable only
+  by you on macOS and Linux; on Windows it has the output folder's
+  permissions) and are deleted after each run and when the page stops.
+  Folders left by a crash are removed the next time the page starts.
 - Limits: 200 MB a file, 1 GB and 500 files a run. One run at a time.
 - To pick files, browsers only allow choosing files, not folders. To scrub
   a whole folder tree, use the command line.

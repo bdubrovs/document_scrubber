@@ -29,7 +29,10 @@ CSV = b"Name,SSN,Account Number,Ref\nAnn,123-45-6789,000012345,98765432\nBob,234
 
 
 class Page:
-    """A running server plus helpers to call it like the page's script does."""
+    """A running server plus helpers to call it like the page's script does.
+
+    root  the test's tmp_path; holds the settings, dictionary and output
+    """
 
     def __init__(self, root: Path):
         self.root = root
@@ -44,8 +47,10 @@ class Page:
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        kwargs={"poll_interval": 0.02}, daemon=True)
         self.thread.start()
+        self.batch = None  # the batch ID the helpers use, like the page's script
 
     def stop(self):
+        """Stop the server and remove anything it left."""
         self.server.shutdown()
         self.server.server_close()
         self.app.clear_uploads()
@@ -67,19 +72,33 @@ class Page:
             connection.close()
 
     def json(self, method, path, body=None, **kwargs):
+        """Send one request; return (status, decoded JSON body)."""
         status, _, data = self.request(method, path, body, **kwargs)
         return status, json.loads(data or b"{}")
 
-    def upload(self, name, data):
-        return self.json("POST", f"/api/upload?name={urllib.parse.quote(name)}", data)
+    def new_batch(self):
+        """Start a batch like the page's Scrub button; return (status, data)."""
+        status, data = self.json("POST", "/api/clear", b"")
+        self.batch = data.get("batch")
+        return status, data
+
+    def upload(self, name, data, batch=None):
+        """Upload one file into the current batch (starting one if needed)."""
+        if self.batch is None and batch is None:
+            self.new_batch()
+        batch = batch or self.batch
+        return self.json("POST", f"/api/upload?name={urllib.parse.quote(name)}&batch={batch}", data)
 
     def run(self, **options):
+        """Ask for a run of the current batch with these options."""
+        options.setdefault("batch", self.batch)
         return self.json("POST", "/api/run", json.dumps(options).encode(),
                          headers={"Content-Type": "application/json"})
 
 
 @pytest.fixture
 def page(tmp_path):
+    """A running server for one test, stopped afterwards."""
     running = Page(tmp_path)
     yield running
     running.stop()
@@ -177,6 +196,8 @@ def test_odd_requests_refused(page):
     assert page.json("POST", "/api/run", b"[1]")[0] == 400
     assert page.json("POST", "/api/run", b"x" * (ui.MAX_JSON_BYTES + 1))[0] == 413
     assert page.run(mode="everything")[0] == 400
+    assert page.run(show_originals=1)[0] == 400  # 1 is not true/false
+    page.new_batch()
     assert page.run()[0] == 400  # nothing uploaded
 
 
@@ -203,6 +224,7 @@ def test_bad_settings_shown(page):
     status, data = page.json("GET", "/api/settings")
     assert status == 500 and "unknown section" in data["error"]
     assert page.upload("a.csv", b"x")[0] == 500
+    assert page.app.uploads is None
     page.settings.write_text(f"[paths]\ndictionary = {page.dictionary}\noutput_folder = {page.out}\n")
     assert page.upload("a.csv", b"x")[0] == 200
     page.settings.write_text("[nope]\n")
@@ -216,7 +238,8 @@ def test_bad_settings_shown(page):
 # A failure means the page gives different results from the command line,
 # or keeps copies of the originals.
 def test_upload_and_run(page):
-    assert page.json("POST", "/api/clear", b"")[0] == 200
+    status, data = page.new_batch()
+    assert status == 200 and len(data["batch"]) == 16
     assert page.upload("clients.csv", CSV) == (200, {"name": "clients.csv", "size": len(CSV)})
     assert page.upload("notes.txt", b"hello")[0] == 200
     upload_folder = page.app.uploads
@@ -296,7 +319,7 @@ def test_upload_names(page):
     assert page.upload("escape.csv", b"a")[1]["name"] == "escape (2).csv"
     assert page.upload("ESCAPE.csv", b"a")[1]["name"] == "ESCAPE (3).csv"
     assert page.upload('a<b>:"c|d?*.csv', b"a")[1]["name"] == "a_b___c_d__.csv"
-    for bad in (".hidden.csv", "..", "", "x" * (ui.MAX_NAME_LENGTH + 1)):
+    for bad in (".hidden.csv", "..", "", "x" * (ui.MAX_NAME_UNITS + 1)):
         assert page.upload(bad, b"a")[0] == 400, bad
     stored = sorted(p.name for p in page.app.uploads.iterdir())
     assert stored == sorted(page.app.uploaded)
@@ -304,13 +327,26 @@ def test_upload_names(page):
 
 
 # Scenario: unit-level checks of the name helpers.
-# Protects: control characters dropped, trailing dots removed, names
-# without an extension numbered correctly.
-# A failure means odd names slip through or collide.
+# Protects: control characters dropped, trailing dots removed, Windows
+# device names made safe, lock files refused, long names (by bytes and by
+# UTF-16 units) refused, and names that are the same file on macOS (case or
+# accent encoding) numbered.
+# A failure means odd names slip through, fail on Windows, or overwrite
+# each other.
 def test_name_helpers():
     assert ui.clean_upload_name("a\x1b[2Jb.csv") == "a[2Jb.csv"
     assert ui.clean_upload_name("report.csv...") == "report.csv"
+    for device in ("CON.csv", "nul", "com1.tar.gz", "LPT9.xlsx", "aux"):
+        assert ui.clean_upload_name(device) == "_" + device
+    assert ui.clean_upload_name("console.csv") == "console.csv"
+    assert ui.clean_upload_name("~$book.xlsx") == ""
+    assert ui.clean_upload_name("\U0001F600" * 50 + ".csv") == ""     # 204 UTF-8 bytes: too long
+    fits = "\U0001F600" * 49 + ".csv"                                    # 200 UTF-8 bytes
+    assert ui.clean_upload_name(fits) == fits
     assert ui.unique_name("README", ["README"]) == "README (2)"
+    nfd = "Jose\u0301.csv"
+    assert ui.clean_upload_name(nfd) == "Jos\u00e9.csv"
+    assert ui.unique_name("Jos\u00e9.csv", [nfd]) == "Jos\u00e9 (2).csv"
 
 
 # Scenario: uploads over the size and count limits.
@@ -335,7 +371,8 @@ def test_upload_limits(page, monkeypatch):
 # A failure means half a file is treated as a whole one.
 def test_upload_cut_short(page):
     connection = http.client.HTTPConnection("127.0.0.1", page.port, timeout=30)
-    connection.putrequest("POST", "/api/upload?name=a.csv", skip_host=True)
+    page.new_batch()
+    connection.putrequest("POST", f"/api/upload?name=a.csv&batch={page.batch}", skip_host=True)
     for name, value in {"Host": f"127.0.0.1:{page.port}", ui.TOKEN_HEADER: page.app.token,
                         "Origin": f"http://127.0.0.1:{page.port}", "Content-Length": "100"}.items():
         connection.putheader(name, value)
@@ -346,15 +383,30 @@ def test_upload_cut_short(page):
     assert response.status == 400
     connection.close()
     assert page.app.uploaded == []
+    assert page.app.uploads is None or list(page.app.uploads.iterdir()) == []
 
 
-# Scenario: an upload with no usable Content-Length.
-# Protects: a clear refusal.
-# A failure means the server waits forever or crashes.
-def test_upload_without_length(page):
-    status, _, _ = page.request("POST", "/api/upload?name=a.csv", None,
-                                headers={"Content-Length": "abc"})
-    assert status == 411
+# Scenario: an upload or run with a missing, non-numeric, negative or
+# non-ASCII Content-Length.
+# Protects: refused before reading, so limits can't be bypassed (a negative
+# length used to read the whole connection into memory) and no stray file
+# is left.
+# A failure means unbounded uploads, or a hung request.
+@pytest.mark.parametrize("length", ["abc", "-1", "\u00b2", "+5"])
+def test_bad_content_length(page, length):
+    page.new_batch()
+    for path in (f"/api/upload?name=a.csv&batch={page.batch}", "/api/run"):
+        connection = http.client.HTTPConnection("127.0.0.1", page.port, timeout=30)
+        connection.putrequest("POST", path, skip_host=True, skip_accept_encoding=True)
+        for name, value in {"Host": f"127.0.0.1:{page.port}", ui.TOKEN_HEADER: page.app.token,
+                            "Origin": f"http://127.0.0.1:{page.port}"}.items():
+            connection.putheader(name, value)
+        connection.putheader("Content-Length", length.encode("latin-1"))
+        connection.endheaders()
+        connection.send(b"x" * 1000)
+        assert connection.getresponse().status == 411, path
+        connection.close()
+    assert page.app.uploaded == [] and page.app.uploads is None
 
 
 # Scenario: a request while a run is in progress.
@@ -382,35 +434,204 @@ def test_locked_dictionary(page):
     assert page.app.uploads is None and page.app.outputs == []
 
 
-# Scenario: Quit.
-# Protects: the server stops and the uploaded copies are removed.
-# A failure means the program keeps running or leaves copies behind.
-def test_quit(page):
-    page.upload("clients.csv", CSV)
-    status, _ = page.json("POST", "/api/quit", b"")
-    assert status == 200
+# Scenario: Quit while a run is in progress, then Quit when idle.
+# Protects: Quit is refused (409) during a run, so a run is never cut off
+# half-way; afterwards the server stops and refuses new work while stopping.
+# A failure means half-finished staging folders or lost results.
+def test_quit_refused_during_run(page):
+    page.app.busy.acquire()
+    try:
+        status, data = page.json("POST", "/api/quit", b"")
+        assert status == 409 and "busy" in data["error"]
+    finally:
+        page.app.busy.release()
+    assert page.thread.is_alive()
+    assert page.json("POST", "/api/quit", b"")[0] == 200
     page.thread.join(timeout=10)
-    assert not page.thread.is_alive()
-    page.server.server_close()
-    page.app.clear_uploads()
-    assert not [p for p in page.out.iterdir() if p.name.startswith(".ui-uploads-")]
+    assert not page.thread.is_alive() and page.app.stopping
+
+
+# Scenario: work arrives after Quit was accepted but before the server
+# stopped.
+# Protects: it is refused, so nothing starts that Quit would cut off.
+# A failure means a run could start while the program exits.
+def test_stopping_refuses_work(page):
+    page.new_batch()
+    page.app.stopping = True
+    status, data = page.upload("a.csv", b"x")
+    assert status == 409 and "stopping" in data["error"]
+
+
+# Scenario: the real program started with main(): upload a file, then
+# click Quit.
+# Protects: main() stops the server and deletes the uploaded copies.
+# A failure means copies of originals stay on disk after Quit.
+def test_main_quit_removes_uploads(tmp_path, monkeypatch, capsys):
+    settings = tmp_path / "s.ini"
+    out = tmp_path / "out"
+    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {out}\n"
+                        "[accounts]\nmode = last3\n")
+    servers = []
+    real_make = ui.make_server
+
+    def capture(*args, **kwargs):
+        server = real_make(*args, **kwargs)
+        servers.append(server)
+        return server
+
+    monkeypatch.setattr(ui, "make_server", capture)
+    thread = threading.Thread(target=ui.main, args=(["--settings", str(settings), "--no-browser"],))
+    thread.start()
+    for _ in range(200):
+        if servers:
+            break
+        threading.Event().wait(0.02)
+    server = servers[0]
+    helper = Page.__new__(Page)
+    helper.port, helper.app, helper.batch = server.app.port, server.app, None
+    assert helper.upload("clients.csv", CSV)[0] == 200
+    assert any(p.name.startswith(".ui-uploads-") for p in out.iterdir())
+    assert helper.json("POST", "/api/quit", b"")[0] == 200
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert not [p for p in out.iterdir() if p.name.startswith(".ui-uploads-")]
+    assert "Scrubber page stopped." in capsys.readouterr().out
+
+
+# Scenario: Ctrl+C while a run holds the server.
+# Protects: stop() waits for the run to finish before deleting uploads.
+# A failure means the run's files are deleted under it.
+def test_stop_waits_for_run(page, capsys):
+    page.upload("a.csv", b"x")
+    page.app.busy.acquire()
+    finished = []
+    stopper = threading.Thread(target=lambda: (ui.stop(page.server), finished.append(1)))
+    stopper.start()
+    threading.Event().wait(0.2)
+    assert not finished and page.app.uploads.exists()
+    page.app.busy.release()
+    stopper.join(timeout=10)
+    assert finished and page.app.uploads is None
+    assert "Waiting for the current run to finish" in capsys.readouterr().out
+
+
+# Scenario: a second tab starts its own batch between the first tab's
+# uploads (session restore, or the address opened twice).
+# Protects: the first tab's later upload and run are refused (409) instead
+# of silently mixing the two tabs' files.
+# A failure means one tab scrubs and shows another tab's files.
+def test_batches_from_two_tabs_never_mix(page):
+    page.new_batch()
+    tab_a = page.batch
+    assert page.upload("tabA-1.csv", CSV)[0] == 200
+    page.new_batch()  # tab B
+    assert page.upload("tabB-1.csv", CSV)[0] == 200
+    status, data = page.upload("tabA-2.csv", CSV, batch=tab_a)
+    assert status == 409 and "older batch" in data["error"]
+    assert page.run(batch=tab_a)[0] == 409
+    status, data = page.run()
+    assert [f["name"] for f in data["files"]] == ["tabB-1.csv"]
+
+
+# Scenario: an extra file lands in the upload folder that isn't part of the
+# batch (for example left by a failed upload).
+# Protects: a run scrubs exactly the batch's files.
+# A failure means files nobody chose are scrubbed and shown.
+def test_run_uses_only_batch_files(page):
+    page.upload("chosen.csv", CSV)
+    (page.app.uploads / "stray.csv").write_bytes(CSV)
+    _, data = page.run()
+    assert [f["name"] for f in data["files"]] == ["chosen.csv"]
+    assert not (page.out / "stray.csv").exists()
+
+
+# Scenario: the batch's upload folder disappears before the run (another
+# program deleted it).
+# Protects: a clear message instead of an error exposing the hidden path.
+# A failure means a confusing error with internal paths.
+def test_missing_upload_folder(page):
+    page.upload("a.csv", CSV)
+    import shutil
+    shutil.rmtree(page.app.uploads)
+    status, data = page.run()
+    assert status == 409 and "uploaded files are gone" in data["error"]
+    assert ".ui-uploads-" not in data["error"]
+
+
+# Scenario: something unexpected fails inside a route (here the run raises
+# an error quoting a sensitive number in a path).
+# Protects: the page gets a cleaned 500 message; nothing is printed with
+# the raw details, and the uploads are still deleted.
+# A failure means tracebacks with file names on screen, or a page that
+# just says "failed to fetch".
+def test_unexpected_error_is_cleaned(page, monkeypatch, capsys):
+    def boom(*args, **kwargs):
+        raise OSError("cannot open /x/Statement 123-45-6789.csv")
+
+    monkeypatch.setattr(ui, "run_scrub", boom)
+    page.upload("a.csv", CSV)
+    status, data = page.run()
+    assert status == 500 and data["error"].startswith("unexpected error: OSError")
+    assert "6789" not in data["error"] and "[number]" in data["error"]
+    assert "6789" not in capsys.readouterr().err
+    assert page.app.uploads is None and not page.app.busy.locked()
+
+
+# Scenario: a request so broken the handler itself fails outside a route.
+# Protects: the server notes it without printing details.
+# A failure means tracebacks (possibly with the secret) on screen.
+def test_server_errors_hidden(page, capsys):
+    page.server.handle_error(None, ("127.0.0.1", 1))
+    err = capsys.readouterr().err
+    assert "details hidden" in err and "Traceback" not in err
+
+
+# Scenario: the server's socket options.
+# Protects: the port can't be shared with another program (on Windows
+# address reuse would let one take over the page's requests).
+# A failure means a local program could intercept the page.
+def test_port_not_shareable(page):
+    assert ui.LocalServer.allow_reuse_address is False
+
+
+# Scenario: a download index written with non-ASCII digits ("²").
+# Protects: refused with 404 instead of crashing the request.
+# A failure means odd requests drop the connection with a traceback.
+def test_download_unicode_digit(page):
+    import socket
+
+    page.app.outputs, page.app.output_folder = [page.out / "x.csv"], page.out
+    raw = (f"GET /api/download/\u00b2 HTTP/1.0\r\nHost: 127.0.0.1:{page.port}\r\n"
+           f"{ui.TOKEN_HEADER}: {page.app.token}\r\n\r\n").encode("latin-1")
+    with socket.create_connection(("127.0.0.1", page.port), timeout=30) as sock:
+        sock.sendall(raw)
+        reply = sock.recv(100)
+    assert reply.startswith(b"HTTP/1.0 404")
 
 
 # ---------------------------------------------------------------------------
 # Start-up and clean-up
 # ---------------------------------------------------------------------------
 
-# Scenario: upload folders left behind by a crash.
-# Protects: they are removed at the next start; other files are not.
-# A failure means copies of originals pile up in the output folder.
-def test_leftover_uploads_removed(tmp_path):
-    (tmp_path / ".ui-uploads-old").mkdir()
-    (tmp_path / ".ui-uploads-old" / "a.csv").write_text("SSN 123-45-6789")
+# Scenario: upload and staging folders left behind by a crash, next to a
+# recent one that another running copy is using.
+# Protects: old leftovers are removed at the next start; recent folders
+# (another copy's) and other files are not.
+# A failure means copies of originals pile up, or starting a second copy
+# deletes the first copy's uploads.
+def test_leftovers_removed(tmp_path):
+    import os
+    old = ui.time.time() - ui.LEFTOVER_AGE_SECONDS - 60
+    for name in (".ui-uploads-old", ".scrubbing-old", ".ui-uploads-recent"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "a.csv").write_text("SSN 123-45-6789")
+    for name in (".ui-uploads-old", ".scrubbing-old"):
+        os.utime(tmp_path / name, (old, old))
     (tmp_path / "keep.csv").write_text("x")
     (tmp_path / ".ui-uploads-file").write_text("not a folder")
-    ui.remove_leftover_uploads(tmp_path)
-    assert sorted(p.name for p in tmp_path.iterdir()) == [".ui-uploads-file", "keep.csv"]
-    ui.remove_leftover_uploads(tmp_path / "missing")  # no error
+    ui.remove_leftovers(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".ui-uploads-file", ".ui-uploads-recent", "keep.csv"]
+    ui.remove_leftovers(tmp_path / "missing")  # no error
 
 
 # Scenario: start the page from the command line, then stop it (Ctrl+C).
@@ -422,6 +643,9 @@ def test_main(tmp_path, monkeypatch, capsys):
     settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
                         "[accounts]\nmode = last3\n")
     (tmp_path / "out" / ".ui-uploads-old").mkdir(parents=True)
+    old = ui.time.time() - ui.LEFTOVER_AGE_SECONDS - 60
+    import os
+    os.utime(tmp_path / "out" / ".ui-uploads-old", (old, old))
     opened = []
     monkeypatch.setattr(ui.webbrowser, "open", opened.append)
 

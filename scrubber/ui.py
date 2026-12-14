@@ -10,19 +10,23 @@ DATA FLOW
     1. Start a small web server on 127.0.0.1 (this computer only) on a free
        port, make a random secret, and open http://127.0.0.1:<port>/?t=<secret>
        in the default browser.
-    2. The page clears any earlier upload, sends each chosen file
-       (POST /api/upload), then asks for a run (POST /api/run) with the
-       mode and "show originals" choice for this run.
-    3. The uploaded COPIES sit in a private hidden folder inside the output
-       folder. run_scrub() scrubs them into the output folder, then the copies
-       are deleted. Your original files are never touched at all.
+    2. When you click Scrub, the page starts a new batch (POST /api/clear,
+       which answers with a batch ID), sends each chosen file with that ID
+       (POST /api/upload), then asks for a run (POST /api/run) with the ID and
+       this run's mode and "show originals" choice.
+    3. The uploaded COPIES sit in a hidden folder inside the output folder.
+       run_scrub() scrubs exactly the files of that batch into the output
+       folder, then the copies are deleted. Your original files are never
+       touched at all.
     4. The page shows each file's replacements (masked unless "show
        originals"), warnings, failures and numbers to review, and offers each
        output for download (GET /api/download/<n>).
-    5. Quit (POST /api/quit) or Ctrl+C stops the server and removes uploads.
+    5. Quit (POST /api/quit) or Ctrl+C stops the server, after any run in
+       progress has finished, and removes uploads.
 
 KEY RULES (security)
-    * Listens on 127.0.0.1 only; there is no option to listen elsewhere.
+    * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
+      the port can't be shared with another program.
     * Every request must carry the secret (in the address, or in the
       X-Scrubber-Token header the page's script sends). Compared in constant
       time. Without it: 403.
@@ -34,13 +38,20 @@ KEY RULES (security)
     * Headers tell the browser to load only the page's own files (nothing
       from the internet), never to show the page inside another site, not to
       guess file types, not to send the address on, and not to cache.
-    * Limits: 200 MB a file, 1 GB and 500 files a run. Uploaded names are cut
-      to their last part (no folders, so "../x" can't escape) and hidden
-      names are refused.
-    * Only one run (or upload) at a time; a second gets 409 "busy".
+    * Limits: 200 MB a file, 1 GB and 500 files a run; a Content-Length that
+      isn't a plain non-negative number is refused. A connection that goes
+      quiet for 60 seconds is dropped.
+    * Uploaded names are cut to their last part (no folders, so "../x" can't
+      escape), hidden and Excel-lock names are refused, Windows-forbidden
+      characters and device names (CON, NUL, ...) are made safe, and names
+      that would be the same file are numbered.
+    * Only one run (or upload) at a time; a second gets 409 "busy". A batch
+      started in another tab makes the first tab's batch stale (409), so
+      two tabs can never mix their files.
     * Downloads are limited to the outputs of the latest run.
-    * Request lines are not logged, so the secret never lands in a log.
-    * Error messages go through safe_error(), which blanks out numbers.
+    * Request lines are not logged (they carry the secret), and unexpected
+      errors are answered with a cleaned message (safe_error() blanks out
+      numbers) instead of a traceback.
 """
 
 from __future__ import annotations
@@ -53,12 +64,14 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
+import unicodedata
 import urllib.parse
 import webbrowser
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from scrubber.handlers import supported_extensions
 from scrubber.report import clean, safe_error, shown_original, shown_review
@@ -76,9 +89,14 @@ MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
-MAX_NAME_LENGTH = 200
+MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 CHUNK = 1024 * 1024
+IDLE_TIMEOUT_SECONDS = 60
 UPLOAD_PREFIX = ".ui-uploads-"
+STAGING_PREFIX = ".scrubbing-"   # run.py's staging folders
+# A leftover folder this old belongs to no running copy (a run or a batch
+# takes minutes), so it is safe to delete at start-up.
+LEFTOVER_AGE_SECONDS = 6 * 60 * 60
 TOKEN_HEADER = "X-Scrubber-Token"
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -105,6 +123,13 @@ SECURITY_HEADERS = {
 
 # Characters Windows doesn't allow in file names, replaced with "_".
 _BAD_NAME_CHARS = set('<>:"|?*')
+# Names Windows reserves for devices, with or without an extension.
+_RESERVED_NAMES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+                   *(f"lpt{i}" for i in range(1, 10))}
+
+
+class Busy(Exception):
+    """Another run, upload or Quit holds the server; the request is refused."""
 
 
 class App:
@@ -112,7 +137,7 @@ class App:
 
     settings_path  the settings file, re-read on every request so edits to
                    it apply without restarting
-    port           the port the server listens on
+    port           the port the server listens on (set by make_server)
     token          the secret every request must carry
     """
 
@@ -120,37 +145,51 @@ class App:
         self.settings_path = settings_path
         self.port = port
         self.token = secrets.token_urlsafe(32)
-        self.busy = threading.Lock()          # one run or upload at a time
-        self.uploads: Optional[Path] = None   # private folder of uploaded copies
+        self.busy = threading.Lock()          # one run, upload or clear at a time
+        self.stopping = False                 # set by Quit; refuses new work
+        self.batch: Optional[str] = None      # ID of the current set of uploads
+        self.uploads: Optional[Path] = None   # folder holding the uploaded copies
         self.uploaded: List[str] = []         # names stored there, in order
         self.uploaded_bytes = 0
         self.outputs: List[Optional[Path]] = []  # latest run's outputs
         self.output_folder: Optional[Path] = None
 
-    # ------------------------------------------------------------ settings
     def settings(self) -> Settings:
         """Read the settings file again (raises SettingsError)."""
         return load_settings(self.settings_path)
 
     @property
     def url(self) -> str:
+        """The address to open: this computer, this port, with the secret."""
         return f"http://{HOST}:{self.port}/?t={self.token}"
 
     def allowed_hosts(self) -> set:
+        """Host header values accepted (both names for this computer)."""
         return {f"{HOST}:{self.port}", f"localhost:{self.port}"}
 
     def allowed_origins(self) -> set:
+        """Origin header values accepted on POST (the page itself)."""
         return {f"http://{host}" for host in self.allowed_hosts()}
 
-    # ------------------------------------------------------------- uploads
     def clear_uploads(self) -> None:
-        """Delete every uploaded copy and the folder holding them."""
+        """Delete every uploaded copy and the folder holding them; end the batch."""
         if self.uploads is not None:
             shutil.rmtree(self.uploads, ignore_errors=True)
-        self.uploads, self.uploaded, self.uploaded_bytes = None, [], 0
+        self.uploads, self.uploaded, self.uploaded_bytes, self.batch = None, [], 0, None
+
+    def new_batch(self) -> str:
+        """Throw away any earlier uploads and start a new batch; return its ID."""
+        self.clear_uploads()
+        self.batch = secrets.token_hex(8)
+        return self.batch
 
     def upload_folder(self, settings: Settings) -> Path:
-        """The private (owner-only) folder for this batch's uploads."""
+        """The folder for this batch's uploads, created on first use.
+
+        mkdtemp makes it readable by its owner only on macOS and Linux. On
+        Windows it gets the output folder's permissions, like everything
+        else written there.
+        """
         if self.uploads is None:
             settings.output_folder.mkdir(parents=True, exist_ok=True)
             self.uploads = Path(tempfile.mkdtemp(prefix=UPLOAD_PREFIX, dir=settings.output_folder))
@@ -160,42 +199,71 @@ class App:
 def clean_upload_name(raw: str) -> str:
     """A safe file name from what the browser sent, or "" if unusable.
 
-    Keeps only the last part of any path ("C:\\a\\b.csv" or "../b.csv" ->
-    "b.csv"), drops control characters, replaces characters Windows forbids,
-    and refuses hidden names, "." and "..".
+    * Keeps only the last part of any path ("C:\\a\\b.csv" or "../b.csv" ->
+      "b.csv") and drops control characters.
+    * Uses the composed Unicode form (macOS treats "é" written as one or two
+      characters as the same file name).
+    * Replaces characters Windows forbids with "_", drops trailing dots and
+      spaces, and puts "_" before Windows device names (CON.csv -> _CON.csv).
+    * Refuses hidden names, Excel lock files (~$...), "." and "..", and
+      names over MAX_NAME_UNITS in UTF-8 bytes or UTF-16 units.
     """
     name = raw.replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(ch for ch in name if ch.isprintable())
-    name = "".join("_" if ch in _BAD_NAME_CHARS else ch for ch in name).strip().rstrip(".")
-    if not name or name.startswith(".") or len(name) > MAX_NAME_LENGTH:
+    name = unicodedata.normalize("NFC", "".join(ch for ch in name if ch.isprintable()))
+    name = "".join("_" if ch in _BAD_NAME_CHARS else ch for ch in name).strip().rstrip(". ")
+    if not name or name.startswith(".") or name.startswith("~$"):
+        return ""
+    if name.split(".", 1)[0].casefold() in _RESERVED_NAMES:
+        name = "_" + name
+    if len(name.encode("utf-8")) > MAX_NAME_UNITS or len(name.encode("utf-16-le")) // 2 > MAX_NAME_UNITS:
         return ""
     return name
 
 
+def _name_key(name: str) -> str:
+    """How file systems compare names: composed Unicode form, case ignored."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
 def unique_name(name: str, taken: List[str]) -> str:
-    """name, or name with " (2)", " (3)" ... if already taken (case ignored)."""
-    lowered = {t.casefold() for t in taken}
+    """name, or name with " (2)", " (3)" ... if a taken name is the same file."""
+    used = {_name_key(t) for t in taken}
     stem, dot, suffix = name.rpartition(".")
     if not dot:
         stem, suffix = name, ""
     candidate, count = name, 1
-    while candidate.casefold() in lowered:
+    while _name_key(candidate) in used:
         count += 1
         candidate = f"{stem} ({count})" + (f".{suffix}" if suffix else "")
     return candidate
 
 
-def remove_leftover_uploads(output_folder: Path) -> None:
-    """Delete upload folders left behind by a run that crashed."""
+def remove_leftovers(output_folder: Path, now: Optional[float] = None) -> None:
+    """Delete upload and staging folders left behind by a crash.
+
+    Only folders older than LEFTOVER_AGE_SECONDS are removed, so a copy of
+    the page (or a command-line run) still working in the same output folder
+    keeps its files.
+    """
     if not output_folder.is_dir():
         return
+    now = time.time() if now is None else now
     for path in output_folder.iterdir():
-        if path.name.startswith(UPLOAD_PREFIX) and path.is_dir() and not path.is_symlink():
+        if not path.name.startswith((UPLOAD_PREFIX, STAGING_PREFIX)):
+            continue
+        if path.is_dir() and not path.is_symlink() and now - path.stat().st_mtime > LEFTOVER_AGE_SECONDS:
             shutil.rmtree(path, ignore_errors=True)
 
 
+def parse_length(value: Optional[str]) -> Optional[int]:
+    """A Content-Length as a non-negative int, or None if missing or malformed."""
+    if value is None or not value.isascii() or not value.isdigit():
+        return None
+    return int(value)
+
+
 def result_json(result: RunResult, show_originals: bool, output_folder: Path) -> Dict:
-    """A run's results in the shape the page shows them."""
+    """A run's results in the shape the page shows them (all text cleaned)."""
     files = []
     for index, report in enumerate(result.reports):
         entry = {"name": clean(report.name), "status": "ok", "message": "",
@@ -228,30 +296,50 @@ class Handler(BaseHTTPRequestHandler):
 
     server_version = "scrubber"
     sys_version = ""
+    timeout = IDLE_TIMEOUT_SECONDS  # drop connections that go quiet
 
     @property
     def app(self) -> App:
+        """The shared state of this server."""
         return self.server.app
 
     # ------------------------------------------------------------- output
     def log_message(self, format, *args):  # noqa: A002 (name set by the base class)
-        """Log nothing: request lines carry the secret."""
+        """Log nothing: request lines carry the secret and file names."""
 
     def _send(self, status: int, body: bytes, content_type: str, extra: Optional[Dict] = None):
+        """Send one complete response with the security headers."""
+        self._responded = True
         self.send_response(status)
         for name, value in {**SECURITY_HEADERS, **(extra or {})}.items():
             self.send_header(name, value)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self.wfile.write(body)
 
     def _json(self, status: int, data: Dict):
+        """Send data as a JSON response."""
         self._send(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
     def _error(self, status: int, message: str):
+        """Send {"error": message} with the given status."""
         self._json(status, {"error": message})
+
+    def _dispatch(self, route: Callable[[], None]):
+        """Run one route; turn any unexpected error into a cleaned 500.
+
+        The raw exception is never printed or sent: it may quote a file name
+        or path that holds a sensitive number.
+        """
+        self._responded = False
+        try:
+            route()
+        except Busy as exc:
+            self._error(409, str(exc))
+        except Exception as exc:  # noqa: BLE001 (last line of defence)
+            if not self._responded:
+                self._error(500, f"unexpected error: {safe_error(f'{type(exc).__name__}: {exc}')}")
 
     # ------------------------------------------------------------- checks
     def _allowed(self, post: bool) -> bool:
@@ -269,20 +357,37 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
+    def _lock(self):
+        """Take the busy lock for a request that changes state, or raise Busy."""
+        if not self.app.busy.acquire(blocking=False):
+            raise Busy("busy: a run is in progress")
+        if self.app.stopping:
+            self.app.busy.release()
+            raise Busy("the scrubber page is stopping")
+
+    def _check_batch(self, given: Optional[str]):
+        """Raise Busy unless given is the current batch (another tab may have
+        started a new one, which makes this tab's batch stale)."""
+        if not given or given != self.app.batch:
+            raise Busy("these files belong to an older batch (the page may be open in "
+                       "another tab); click Scrub again")
+
     # ------------------------------------------------------------- routes
     def do_GET(self):  # noqa: N802 (name set by the base class)
+        """Page files, settings and downloads (after the security checks)."""
         if not self._allowed(post=False):
             return
         path = urllib.parse.urlsplit(self.path).path
         if path in STATIC_FILES:
-            return self._static(path)
+            return self._dispatch(lambda: self._static(path))
         if path == "/api/settings":
-            return self._settings()
+            return self._dispatch(self._settings)
         if path.startswith("/api/download/"):
-            return self._download(path[len("/api/download/"):])
+            return self._dispatch(lambda: self._download(path[len("/api/download/"):]))
         self._error(404, "not found")
 
     def do_POST(self):  # noqa: N802
+        """Batch, upload, run and quit (after the security checks)."""
         if not self._allowed(post=True):
             return
         if self.headers.get("Transfer-Encoding"):
@@ -292,16 +397,17 @@ class Handler(BaseHTTPRequestHandler):
                   "/api/run": self._run, "/api/quit": self._quit}
         if path not in routes:
             return self._error(404, "not found")
-        routes[path]()
+        self._dispatch(routes[path])
 
     def _static(self, path: str):
+        """Serve one page file, with the secret filled in where it links."""
         name, content_type = STATIC_FILES[path]
         body = (STATIC / name).read_text(encoding="utf-8")
-        # The page's own files are linked with the secret, so they pass the check.
         body = body.replace("{{TOKEN}}", self.app.token)
         self._send(200, body.encode("utf-8"), content_type)
 
     def _settings(self):
+        """The settings the page shows (paths, mode, limits)."""
         try:
             s = self.app.settings()
         except SettingsError as exc:
@@ -314,8 +420,11 @@ class Handler(BaseHTTPRequestHandler):
             "limits": {"file_bytes": MAX_FILE_BYTES, "run_bytes": MAX_RUN_BYTES, "files": MAX_FILES}})
 
     def _read_json(self) -> Optional[Dict]:
-        """The request's JSON body (small), or None after sending an error."""
-        length = int(self.headers.get("Content-Length") or 0)
+        """The request's small JSON object body, or None after sending an error."""
+        length = parse_length(self.headers.get("Content-Length", "0"))
+        if length is None:
+            self._error(411, "send a valid Content-Length")
+            return None
         if length > MAX_JSON_BYTES:
             self._error(413, "request too large")
             return None
@@ -330,29 +439,34 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _clear(self):
-        if not self.app.busy.acquire(blocking=False):
-            return self._error(409, "busy: a run is in progress")
+        """Start a new batch (throwing away earlier uploads); return its ID."""
+        self._lock()
         try:
-            self.app.clear_uploads()
+            batch = self.app.new_batch()
         finally:
             self.app.busy.release()
-        self._json(200, {"ok": True})
+        self._json(200, {"batch": batch})
 
     def _upload(self):
+        """Store one uploaded file (raw body) in the current batch.
+
+        Query: name=<file name>&batch=<ID from /api/clear>. Checks the
+        length and limits before reading, writes in chunks, and deletes the
+        file again if anything goes wrong while writing.
+        """
         app = self.app
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         name = clean_upload_name(query.get("name", [""])[0])
-        try:
-            length = int(self.headers.get("Content-Length") or "")
-        except ValueError:
-            return self._error(411, "send a Content-Length")
+        length = parse_length(self.headers.get("Content-Length"))
+        if length is None:
+            return self._error(411, "send a valid Content-Length")
         if not name:
-            return self._error(400, "file name not allowed (empty, hidden or too long)")
+            return self._error(400, "file name not allowed (empty, hidden, a lock file or too long)")
         if length > MAX_FILE_BYTES:
             return self._error(413, "file too large (limit 200 MB)")
-        if not app.busy.acquire(blocking=False):
-            return self._error(409, "busy: a run is in progress")
+        self._lock()
         try:
+            self._check_batch(query.get("batch", [""])[0])
             if len(app.uploaded) >= MAX_FILES:
                 return self._error(413, f"too many files (limit {MAX_FILES})")
             if app.uploaded_bytes + length > MAX_RUN_BYTES:
@@ -363,14 +477,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(500, f"can't store the file: {safe_error(exc)}")
             stored = unique_name(name, app.uploaded)
             target = folder / stored
-            remaining = length
-            with open(target, "wb") as handle:
-                while remaining:
-                    chunk = self.rfile.read(min(CHUNK, remaining))
-                    if not chunk:
-                        break
-                    handle.write(chunk)
-                    remaining -= len(chunk)
+            try:
+                remaining = length
+                with open(target, "xb") as handle:  # "x": never replace a file
+                    while remaining:
+                        chunk = self.rfile.read(min(CHUNK, remaining))
+                        if not chunk:
+                            break
+                        handle.write(chunk)
+                        remaining -= len(chunk)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
             if remaining:
                 target.unlink(missing_ok=True)
                 return self._error(400, "upload ended early")
@@ -381,17 +499,23 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"name": stored, "size": length})
 
     def _run(self):
+        """Scrub the current batch with this run's options; return the results.
+
+        Body: {"batch": ID, "mode": "dictionary"|"last3", "show_originals":
+        true|false}. Exactly the batch's uploaded files are scrubbed, and
+        the copies are deleted afterwards whatever happens.
+        """
         app = self.app
         options = self._read_json()
         if options is None:
             return
         mode = options.get("mode")
         show = options.get("show_originals")
-        if mode not in (None, "dictionary", "last3") or show not in (None, True, False):
+        if mode not in (None, "dictionary", "last3") or not (show is None or isinstance(show, bool)):
             return self._error(400, "bad options")
-        if not app.busy.acquire(blocking=False):
-            return self._error(409, "busy: a run is in progress")
+        self._lock()
         try:
+            self._check_batch(options.get("batch"))
             try:
                 settings = app.settings()
             except SettingsError as exc:
@@ -400,8 +524,12 @@ class Handler(BaseHTTPRequestHandler):
             settings = replace(settings, **changes)
             if not app.uploaded:
                 return self._error(400, "no files uploaded")
+            files = [app.uploads / name for name in app.uploaded]
             try:
-                result = run_scrub([app.uploads], settings)
+                if not all(f.is_file() for f in files):
+                    return self._error(409, "the uploaded files are gone (another copy of the page "
+                                            "may have removed them); click Scrub again")
+                result = run_scrub(files, settings)
             finally:
                 app.clear_uploads()  # the copies are never kept
             app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
@@ -411,8 +539,10 @@ class Handler(BaseHTTPRequestHandler):
             app.busy.release()
 
     def _download(self, which: str):
+        """Send output number `which` of the latest run, as an attachment."""
         app = self.app
-        if not which.isdigit() or int(which) >= len(app.outputs) or app.outputs[int(which)] is None:
+        if not (which.isascii() and which.isdigit()) or int(which) >= len(app.outputs) \
+                or app.outputs[int(which)] is None:
             return self._error(404, "not found")
         path = app.outputs[int(which)]
         # Only files inside the output folder, and only if still there.
@@ -425,20 +555,55 @@ class Handler(BaseHTTPRequestHandler):
                    {"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"})
 
     def _quit(self):
+        """Stop the server (refused with 409 while a run is in progress)."""
+        self._lock()
+        try:
+            self.app.stopping = True  # no new work from here on
+        finally:
+            self.app.busy.release()
         self._json(200, {"ok": True})
         # shutdown() waits for serve_forever() to stop, so call it from
         # another thread, not this request's.
         threading.Thread(target=self.server.shutdown, daemon=True).start()
 
 
-def make_server(settings_path: Path, port: int = 0) -> ThreadingHTTPServer:
+class LocalServer(ThreadingHTTPServer):
+    """The web server: one thread per request, port not shareable.
+
+    allow_reuse_address is off: on Windows it would let another program
+    bind the same port and receive the page's requests.
+    """
+
+    allow_reuse_address = False
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        """Note a broken request without printing its details (they may
+        include the secret or a file name)."""
+        print("scrubber page: a request failed (details hidden)", file=sys.stderr)
+
+
+def make_server(settings_path: Path, port: int = 0) -> LocalServer:
     """Create (not start) the server on 127.0.0.1. server.app holds the state."""
     app = App(settings_path)
-    server = ThreadingHTTPServer((HOST, port), Handler)
-    server.daemon_threads = True
+    server = LocalServer((HOST, port), Handler)
     app.port = server.server_address[1]
     server.app = app
     return server
+
+
+def stop(server: LocalServer) -> None:
+    """Close the server, wait for any run in progress, then delete uploads."""
+    server.server_close()
+    app = server.app
+    if not app.busy.acquire(blocking=False):
+        print("Waiting for the current run to finish...", flush=True)
+        app.busy.acquire()
+    try:
+        app.stopping = True
+        app.clear_uploads()
+    finally:
+        app.busy.release()
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -461,7 +626,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except SettingsError as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
-    remove_leftover_uploads(settings.output_folder)
+    remove_leftovers(settings.output_folder)
 
     server = make_server(path)
     app = server.app
@@ -475,8 +640,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
-        app.clear_uploads()
+        stop(server)
     print("Scrubber page stopped.")
     return 0
 
