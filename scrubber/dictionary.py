@@ -96,7 +96,8 @@ class AccountDictionary:
     """
 
     def __init__(self, path: Path, number_col: int, id_col: int, last_row: int,
-                 ids_by_key: Dict[str, str], id_prefix: str, id_width: int, next_number: int):
+                 ids_by_key: Dict[str, str], id_prefix: str, id_width: int, next_number: int,
+                 stamp: Optional[Tuple[int, int]] = None):
         self.path = path
         self._number_col = number_col      # 1-based column of "Account Number"
         self._id_col = id_col              # 1-based column of "Account ID"
@@ -107,8 +108,10 @@ class AccountDictionary:
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
         self._new_keys = set()                      # normalised numbers added this run
-        # Size and modified time when read, to notice edits made during the run.
-        self._stamp = _file_stamp(path)
+        # Size and modified time, to notice edits made during the run.
+        # load() passes the stamp it took BEFORE reading, so an edit saved
+        # while the file was being read is noticed too.
+        self._stamp = stamp if stamp is not None else _file_stamp(path)
 
     # ----------------------------------------------------------------- load
     @classmethod
@@ -125,6 +128,7 @@ class AccountDictionary:
         if lock_file_for(path).exists():
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({path.name}); close it and run again")
+        stamp = _file_stamp(path)
         try:
             # Normal (not read-only) mode reads every cell. Read-only mode
             # trusts the sheet's stored size, which some tools write too
@@ -197,7 +201,8 @@ class AccountDictionary:
         else:
             prefix, width, next_number = new_id_prefix, new_id_digits, 1
 
-        return cls(path, number_col, id_col, last_row, ids_by_key, prefix, width, next_number)
+        return cls(path, number_col, id_col, last_row, ids_by_key, prefix, width, next_number,
+                   stamp)
 
     # --------------------------------------------------------------- lookup
     def is_known(self, digits: str) -> bool:
