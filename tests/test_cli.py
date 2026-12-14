@@ -489,3 +489,13 @@ def test_output_folder_case_ignored(ws, capsys):
     assert ws.run("--out", str(ws.inputs / "OUT")) == 0
     assert "old.csv" not in capsys.readouterr().out
     assert not (earlier / "out").exists()
+
+
+# Scenario: two spellings of the same path that differ only in letter case,
+# compared on any operating system (including case-sensitive Linux CI).
+# Protects: _path_key, which every path check uses, ignores case.
+# A failure means outputs could overwrite originals on macOS/Windows
+# without any test noticing on Linux.
+def test_path_key_ignores_case(tmp_path):
+    assert cli._path_key(tmp_path / "Data" / "KEEP.csv") == cli._path_key(tmp_path / "data" / "keep.csv")
+    assert cli._path_key(tmp_path / "a.csv") != cli._path_key(tmp_path / "b.csv")
