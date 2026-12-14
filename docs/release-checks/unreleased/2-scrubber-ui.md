@@ -1,16 +1,17 @@
 ---
 pr: 2
 title: Local browser page for the scrubber, plus a list of long numbers to review
-commits: [3ca1a7f, 5843f4b, 6a6beae, e0aa4a3, fa6644b, dd95922, 187e5a7, f0e629b, ca21883, d263e02, e5493ca]
+commits: [3ca1a7f, 5843f4b, 6a6beae, e0aa4a3, fa6644b, dd95922, 187e5a7, f0e629b, ca21883, d263e02, e5493ca, 97313a1, 45647e8, 4f3bcce, 22a59c7]
 areas: [scrubber/ui.py, scrubber/ui_static/index.html, scrubber/ui_static/app.css, scrubber/ui_static/app.js, scrubber/run.py, scrubber/cli.py, scrubber/detectors.py, scrubber/scrub.py, scrubber/report.py, scrubber/settings.py, settings.example.ini, README.md]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated: 688 tests, 97.9% line+branch coverage, with all non-loopback network access blocked. The server tests run a real server on 127.0.0.1.
+- Automated: 693 tests, 97.9% line+branch coverage, with all non-loopback network access blocked. The server tests run a real server on 127.0.0.1.
   - **Security checks:** secret token, Host, Origin, Content-Length, batches, Quit and Ctrl+C during runs, stalled uploads, file names, crash leftovers, cleaned errors.
   - **Page script:** a static check that nothing comes from outside and no unsafe DOM calls are used.
 - Internal review with a deep security pass: 4 rounds, finished APPROVED with zero findings. Probes ran against a real server on macOS. One mutation check confirmed that the cleaned-error test catches a raw message.
+- Fresh AI PR review: 8 findings, all fixed with tests. The main ones: uploads moved out of the output folder into the private system temp folder, download links tied to their run, and failed uploads drop their batch. Its re-check approved; it raised one low finding (a refused upload kept the batch's earlier copies) and two nits, all fixed in 22a59c7.
 - Tried by hand in Chrome on macOS:
   - a run, download, review list, dark mode and Quit;
   - curl refusals for a missing or wrong secret, a bad Host and a bad Origin;
