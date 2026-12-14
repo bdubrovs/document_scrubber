@@ -1,7 +1,7 @@
 ---
 pr: 1
 title: Offline SSN and account-number scrubber
-commits: [a999751, 604eb6c, e7bd3c9, d66a30c, 557e43b, c2e9a59, 73589e9, d15136c, 2ddf9c6, ed329f3, 4631590, 61af8f2, 3b90aaa, d7148db, a6cde75, 51c683c, bf0ce86, ecafaef, c302750, 3196f42, 72135ce, 1475304, cb9d7e1]
+commits: [a999751, 604eb6c, e7bd3c9, d66a30c, 557e43b, c2e9a59, 73589e9, d15136c, 2ddf9c6, ed329f3, 4631590, 61af8f2, 3b90aaa, d7148db, a6cde75, 51c683c, bf0ce86, ecafaef, c302750, 3196f42, 72135ce, 1475304, cb9d7e1, 8fc6c2b, 4f3c14e, c3b0909, 0395d0a, e67cf07]
 areas: [scrubber/cli.py, scrubber/settings.py, scrubber/detectors.py, scrubber/dictionary.py, scrubber/scrub.py, scrubber/report.py, scrubber/safety.py, scrubber/handlers/csv_handler.py, scrubber/handlers/excel_handler.py, scrubber/handlers/word_handler.py, scrubber/handlers/office_zip.py, scrubber/handlers/pdf_handler.py, settings.example.ini, requirements.txt, requirements-dev.txt]
 resolves: []
 ---
@@ -13,6 +13,7 @@ resolves: []
   - **Detection:** 300 seeded randomized detection cases. 5000 were run once while developing.
 - Clean install of `requirements-dev.txt` with `--require-hashes` in a fresh venv, followed by a full test run.
 - Internal review (correctness + deep security pass): 6 rounds, finished APPROVED with zero findings. Each finding was reproduced with real files through the real CLI.
+- Fresh AI PR review: 10 code findings (dictionary rows hidden by a wrong stored sheet size, case-insensitive path clashes, joined numbers in file names, unchecked embedded objects, PDF field names, UTF-16 CSVs and more), all fixed with regression tests.
 
 ## Check before merge to main
 - [ ] **RC-1-01** · verify: manual · areas: excel, dictionary
@@ -46,6 +47,11 @@ resolves: []
   **What:** an open dictionary is handled safely.
   **How:** open the dictionary in Excel, then run the tool.
   **Expected:** the run stops with "open in Excel", and nothing is written.
+
+- [ ] **RC-1-08** · verify: manual · areas: dictionary
+  **What:** a dictionary last saved by another tool (Google Sheets, LibreOffice) keeps every row.
+  **How:** download the dictionary from Google Sheets as .xlsx, scrub a file with one new account number, then open the dictionary.
+  **Expected:** every original row is unchanged and the new row is added after the last one.
 
 ## Interactions with unreleased PRs
 - None. This is the first PR in the repository.
