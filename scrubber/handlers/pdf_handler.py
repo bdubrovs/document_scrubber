@@ -14,30 +14,33 @@ DATA FLOW
          covers) carrying the replacement text
       -> apply_redactions() REMOVES the original characters from the page,
          then draws the replacement text in their place
-      -> form field values, annotation notes, bookmarks and document
-         properties are scrubbed as plain text
+      -> form field values, comments (text, author, subject), link
+         addresses, bookmarks, document properties and XMP metadata are
+         scrubbed as plain text
       -> saved with garbage collection, so no old copy of the text survives
-      -> the saved file is re-read, and if any original value can still be
-         extracted, the output is deleted and an error raised
+      -> the saved file is re-read; if any replaced value or any SSN-shaped
+         number can still be extracted, the output is deleted and an error
+         raised
 
 KEY RULES
     * This is real removal, not a black box drawn on top: copy/paste or text
       extraction cannot get the original back.
     * Pages with no text layer (scanned images) cannot be read without OCR.
-      A PDF with no text at all is skipped and not written; a PDF where only
-      some pages are images is written with a warning naming those pages.
+      A PDF with no text at all is skipped and not written; otherwise every
+      page holding pictures is named in a warning, and so are attached files
+      (which are not scrubbed).
     * Password-protected PDFs are refused (we can't read them).
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
 import pymupdf
 
 from scrubber.handlers import FileResult
+from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
 # Read all text, including any outside the visible page area (no clipping),
@@ -57,33 +60,39 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
         if document.needs_pass:
             raise ValueError("PDF is password-protected")
 
-        text_pages, image_pages = 0, []
+        text_pages, image_only_pages, picture_pages = 0, [], []
         for page in document:
             location = f"page {page.number + 1}"
             chars = _page_chars(page)
-            if not any(box is not None for _, box, _, _ in chars):
-                if page.get_images():
-                    image_pages.append(page.number + 1)
-            else:
-                text_pages += 1
+            has_text = any(box is not None for _, box, _, _ in chars)
+            if page.get_images():
+                (picture_pages if has_text else image_only_pages).append(page.number + 1)
+            text_pages += has_text
             _scrub_form_fields(page, location, scrubber, result)
-            _scrub_annotation_notes(page, location, scrubber, result)
+            _scrub_annotations(page, location, scrubber, result)
+            _scrub_links(page, location, scrubber, result)
             _redact_page_text(page, chars, location, scrubber, result)
 
-        if text_pages == 0 and image_pages:
+        if text_pages == 0 and image_only_pages:
             result.skipped = "image-only PDF (needs OCR)"
             return result
-        for number in image_pages:
+        for number in image_only_pages:
             result.warnings.append(f"page {number} is a scanned image with no text; it was NOT scrubbed")
+        for number in picture_pages:
+            result.warnings.append(f"page {number} has picture(s) that were not checked (needs OCR)")
+        attachments = document.embfile_count()
+        if attachments:
+            result.warnings.append(f"{attachments} attached file(s) inside the PDF were NOT scrubbed")
 
         _scrub_bookmarks(document, scrubber, result)
         _scrub_properties(document, scrubber, result)
+        _scrub_xmp(document, scrubber, result)
 
         document.save(target, garbage=4, deflate=True, clean=True)
     finally:
         document.close()
 
-    _verify(target, result.replacements)
+    _verify(target, result.replacements, scrubber.settings.min_digits)
     return result
 
 
@@ -174,16 +183,33 @@ def _scrub_form_fields(page, location: str, scrubber: TextScrubber, result: File
             result.replacements.extend(records)
 
 
-def _scrub_annotation_notes(page, location: str, scrubber: TextScrubber, result: FileResult) -> None:
-    """Scrub the note text of comments/sticky notes on the page."""
+def _scrub_annotations(page, location: str, scrubber: TextScrubber, result: FileResult) -> None:
+    """Scrub the note text, author (title) and subject of comments/sticky notes."""
     for annot in page.annots():
-        content = annot.info.get("content", "")
-        if not content:
-            continue
-        new_content, records = scrubber.scrub(content, f"{location}, comment")
-        if records:
-            annot.set_info(content=new_content)
+        info = annot.info
+        changes = {}
+        for key in ("content", "title", "subject"):
+            value = info.get(key, "")
+            if value:
+                new_value, records = scrubber.scrub(value, f"{location}, comment {key}")
+                if records:
+                    changes[key] = new_value
+                    result.replacements.extend(records)
+        if changes:
+            annot.set_info(**changes)
             annot.update()
+
+
+def _scrub_links(page, location: str, scrubber: TextScrubber, result: FileResult) -> None:
+    """Scrub web addresses of links (e.g. https://x/?ssn=123-45-6789)."""
+    for link in page.get_links():
+        uri = link.get("uri")
+        if not uri:
+            continue
+        new_uri, records = scrubber.scrub(uri, f"{location}, link")
+        if records:
+            link["uri"] = new_uri
+            page.update_link(link)
             result.replacements.extend(records)
 
 
@@ -217,38 +243,51 @@ def _scrub_properties(document, scrubber: TextScrubber, result: FileResult) -> N
         metadata.pop("format", None)
         metadata.pop("encryption", None)
         document.set_metadata(metadata)
-        # The XML copy of the properties (XMP) may repeat the old values.
-        document.del_xml_metadata()
+
+
+def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
+    """Scrub the XML copy of the document properties (XMP metadata).
+
+    Always checked, not only when the plain properties changed: XMP can
+    hold values the plain properties don't.
+    """
+    xmp = document.get_xml_metadata()
+    if not xmp:
+        return
+    new_xmp, records = scrubber.scrub(xmp, "document properties (XMP)")
+    if records:
+        document.set_xml_metadata(new_xmp)
+        result.replacements.extend(records)
 
 
 # ---------------------------------------------------------------------------
 # Safety check
 # ---------------------------------------------------------------------------
 
-def _verify(target: Path, replacements: List[Replacement]) -> None:
-    """Re-read the saved PDF; fail if any original value can still be found.
+def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> None:
+    """Re-read the saved PDF; fail if anything sensitive is still readable.
 
-    On failure the output is deleted, so an unsafe file never reaches the
-    output folder. The error message never contains the value itself.
+    Reads page text, form fields, comments (text, author, subject), link
+    addresses, bookmarks, properties and XMP, and applies the shared rule
+    (scrubber/safety.py): no replaced value and no SSN-shaped number may be
+    left. On failure the output is deleted, so an unsafe file never reaches
+    the output folder. The error message never contains the value.
+    Attached files are not read (a warning already names them).
     """
-    if not replacements:
-        return
     document = pymupdf.open(target)
     try:
-        pieces = [page.get_text("text", flags=_TEXT_FLAGS) for page in document]
-        pieces += [str(v) for v in (document.metadata or {}).values()]
-        pieces += [entry[1] for entry in document.get_toc()]
+        strings = [page.get_text("text", flags=_TEXT_FLAGS) for page in document]
+        strings += [str(v) for v in (document.metadata or {}).values()]
+        strings += [document.get_xml_metadata() or ""]
+        strings += [entry[1] for entry in document.get_toc()]
         for page in document:
-            pieces += [w.field_value for w in page.widgets() if isinstance(w.field_value, str)]
-            pieces += [a.info.get("content", "") for a in page.annots()]
+            strings += [w.field_value for w in page.widgets() if isinstance(w.field_value, str)]
+            for annot in page.annots():
+                strings += [annot.info.get(k, "") for k in ("content", "title", "subject")]
+            strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    remaining = "\n".join(pieces)
-    # Whole-number match only: a removed "12345" must not be confused with
-    # the digits inside an unrelated "9123456".
-    leftovers = [r for r in replacements
-                 if re.search(r"(?<!\d)" + re.escape(r.original) + r"(?!\d)", remaining)]
-    if leftovers:
+    reason = leftover_reason(strings, replacements, min_digits)
+    if reason:
         target.unlink()
-        raise ValueError(f"redaction check failed: {len(leftovers)} value(s) still readable; "
-                         f"output not written")
+        raise ValueError(f"safety check failed: {reason}; output not written")

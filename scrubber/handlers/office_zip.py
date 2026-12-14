@@ -20,14 +20,13 @@ KEY RULES
 
 from __future__ import annotations
 
-import re
 import zipfile
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 from lxml import etree
 
-from scrubber.detectors import digits_only, find_formatted_ssns, normalize_separators
+from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
 # Limits on what we are willing to unpack (uncompressed sizes).
@@ -127,30 +126,6 @@ def xml_strings(data: bytes) -> List[str]:
             strings.append(element.text)
         strings.extend(element.get(name) for name in text_attributes(element))
     return strings
-
-
-def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
-                    min_digits: int) -> Optional[str]:
-    """Return why the strings are unsafe, or None if they are clean.
-
-    Unsafe means one of:
-      * a replaced value can still be found as a whole number. Only values
-        with at least min_digits digits (and every SSN) are checked: a short
-        known account number ("12345") is only replaced in account context,
-        so the same digits may rightly remain elsewhere (a ZIP code);
-      * an SSN-shaped number (123-45-6789) is still present.
-    The reason never contains the value itself.
-    """
-    text = normalize_separators("\n".join(strings))
-    for record in replacements:
-        if record.kind != "ssn" and len(digits_only(record.original)) < min_digits:
-            continue
-        original = normalize_separators(record.original)
-        if re.search(r"(?<!\d)" + re.escape(original) + r"(?!\d)", text):
-            return f"a replaced {record.kind} value is still readable"
-    if find_formatted_ssns(text):
-        return "an SSN is still readable"
-    return None
 
 
 def verify_output(target: Path, replacements: List[Replacement], min_digits: int) -> None:

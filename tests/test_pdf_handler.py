@@ -110,7 +110,7 @@ def test_fields_notes_bookmarks_properties(tmp_path, scrubber):
     for original in (b"000023456", b"123-45-6789", b"000012345", b"078-05-1120"):
         assert original not in raw
     locations = {r.location for r in result.replacements}
-    assert {"page 1, form field 'Account Number'", "page 1, comment", "bookmarks",
+    assert {"page 1, form field 'Account Number'", "page 1, comment content", "bookmarks",
             "document properties (title)"} <= locations
 
 
@@ -164,7 +164,7 @@ def test_verify_deletes_unsafe_output(tmp_path):
     target = make_pdf(tmp_path / "out.pdf", ["SSN 078-05-1120 and 9123456"])
     record = Replacement("ssn", "078-05-1120", "XXX-XX-XXXX", "page 1")
     with pytest.raises(ValueError, match="still readable"):
-        pdf_handler._verify(target, [record])
+        pdf_handler._verify(target, [record], 6)
     assert not target.exists()
 
 
@@ -172,8 +172,8 @@ def test_verify_deletes_unsafe_output(tmp_path):
 # Protects: the check matches whole numbers only (no false alarms).
 # A failure means valid outputs are deleted.
 def test_verify_whole_numbers_only(tmp_path):
-    target = make_pdf(tmp_path / "out.pdf", ["Order 9123456"])
-    pdf_handler._verify(target, [Replacement("account", "12345", "ACC001", "page 1")])
+    target = make_pdf(tmp_path / "out.pdf", ["Order 90000123456 and zip 12345"])
+    pdf_handler._verify(target, [Replacement("account", "000012345", "ACC001", "page 1")], 6)
     assert target.exists()
 
 
@@ -185,3 +185,44 @@ def test_fitting_size():
     assert _fitting_size("XXX-XX-XXXX", rect, 11) < 11
     assert _fitting_size("A", pymupdf.Rect(0, 0, 100, 10), 11) == 11
     assert _fitting_size("", rect, 0) == 8
+
+
+# Scenario: a link address, a comment's author and subject, XMP metadata and
+# an attached file, each holding an SSN.
+# Protects: side channels are scrubbed (links, comment fields, XMP) or named
+# in a warning (attachments), and the check reads them all.
+# A failure means SSNs survive in parts of the PDF a reader never sees.
+def test_side_channels(tmp_path, scrubber):
+    def extra(doc):
+        page = doc[0]
+        page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 100, 200, 120),
+                          "uri": "https://x/?ssn=345-67-8901"})
+        annot = page.add_text_annot((72, 300), "note")
+        annot.set_info(title="SSN 678-90-1234", subject="acct 000023456")
+        annot.update()
+        doc.set_xml_metadata('<x:xmpmeta xmlns:x="adobe:ns:meta/"><d>SSN 567-89-0123</d></x:xmpmeta>')
+        doc.embfile_add("attached.txt", b"SSN 456-78-9012")
+
+    source = make_pdf(tmp_path / "in.pdf", ["Cover"], extra)
+    target, result = run(tmp_path, scrubber, source)
+    doc = pymupdf.open(target)
+    assert doc[0].get_links()[0]["uri"] == "https://x/?ssn=XXX-XX-XXXX"
+    info = next(doc[0].annots()).info
+    assert info["title"] == "SSN XXX-XX-XXXX" and info["subject"] == "acct ACC002"
+    assert "567-89-0123" not in doc.get_xml_metadata()
+    doc.close()
+    assert "1 attached file(s) inside the PDF were NOT scrubbed" in result.warnings
+
+
+# Scenario: a text page that also holds a picture.
+# Protects: users are told the picture wasn't checked.
+# A failure means a scanned card under a typed header goes unmentioned.
+def test_picture_on_text_page_warns(tmp_path, scrubber):
+    def extra(doc):
+        pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 20, 20), False)
+        pixmap.clear_with(200)
+        doc[0].insert_image(pymupdf.Rect(300, 300, 400, 400), pixmap=pixmap)
+
+    source = make_pdf(tmp_path / "in.pdf", ["Header text"], extra)
+    _, result = run(tmp_path, scrubber, source)
+    assert result.warnings == ["page 1 has picture(s) that were not checked (needs OCR)"]

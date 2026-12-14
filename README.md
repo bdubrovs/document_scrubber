@@ -33,8 +33,11 @@ needs an internet connection.
 cd document_scrubber
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install --require-hashes -r requirements.txt
 ```
+
+Every library is pinned to an exact version and its published checksum, so
+pip refuses a download that was tampered with.
 
 ## Running it
 
@@ -192,12 +195,12 @@ your terminal and any saved report keep what's printed.
 | `.csv` | Every cell | Encoding, delimiter and line endings kept. Quoting may be tidied. |
 | `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments, hyperlinks, sheet names, page headers/footers, data-validation lists, defined names, workbook properties | Formatting kept. A changed formula or renamed sheet gets a warning to check it. The saved file is re-checked part by part and deleted if anything is still readable. Charts may not survive (an openpyxl limit). |
 | `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The saved file is re-checked part by part and deleted if anything is still readable. |
-| `.pdf` | Page text, form fields, sticky notes, bookmarks, document properties | **True redaction**: the original text is removed, not covered. The output is re-checked and deleted if anything is still readable. |
+| `.pdf` | Page text, form fields, comments (text, author, subject), link addresses, bookmarks, document properties, XMP metadata | **True redaction**: the original text is removed, not covered. The saved file is re-read: if any replaced value or any SSN-shaped number is still readable, it is deleted and the file is reported as failed. Pictures and attached files can't be checked; warnings name them. |
 
 Not handled:
 - **Scanned PDFs** (pictures of pages) need OCR. A PDF with no text at all is
-  skipped and not copied. A PDF with some scanned pages is scrubbed and the
-  scanned pages are named in a warning.
+  skipped and not copied. In other PDFs, every page holding pictures is named
+  in a warning, and so are files attached inside the PDF.
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
 - Pictures, and embedded objects other than Excel/Word files: a warning
   names them.
@@ -207,7 +210,7 @@ PyMuPDF (used for PDFs) is AGPL-licensed, which is fine for internal use.
 ## Running the tests
 
 ```bash
-pip install -r requirements-dev.txt
+pip install --require-hashes -r requirements-dev.txt
 python -m pytest
 ```
 
