@@ -31,7 +31,23 @@ from scrubber.scrub import TextScrubber
 
 
 def _decode(data: bytes) -> Tuple[str, str]:
-    """Return (text, encoding name) for CSV bytes."""
+    """Return (text, encoding name) for CSV bytes.
+
+    A UTF-16/UTF-32 byte-order mark picks that encoding (Excel's "Unicode
+    text" export). Other files holding NUL bytes are refused: read one byte
+    at a time they would hide every number ("1\x002\x003...").
+    """
+    # UTF-32 first: its little-endian mark starts with UTF-16's.
+    for bom, encoding in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+                          (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(bom):
+            try:
+                return data.decode(encoding), encoding
+            except UnicodeDecodeError:
+                raise ValueError(f"file starts like {encoding.upper()} but isn't valid "
+                                 f"{encoding.upper()}") from None
+    if b"\x00" in data:
+        raise ValueError("file holds NUL bytes (an unknown text encoding or not a CSV)")
     for encoding in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             return data.decode(encoding), encoding

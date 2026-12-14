@@ -169,18 +169,26 @@ def _fitting_size(text: str, rect: pymupdf.Rect, size: float) -> float:
 # ---------------------------------------------------------------------------
 
 def _scrub_form_fields(page, location: str, scrubber: TextScrubber, result: FileResult) -> None:
-    """Scrub the values typed into form fields."""
+    """Scrub form-field names and the values typed into them."""
     for widget in page.widgets():
-        value = widget.field_value
-        if not isinstance(value, str) or not value:
-            continue
-        name = widget.field_name or "field"
-        new_value, records = scrubber.scrub(value, f"{location}, form field '{name}'",
-                                            column_header=name)
+        changed = False
+        # The field's own name can hold a value too ("SSN 123-45-6789").
+        name, records = scrubber.scrub(widget.field_name or "", f"{location}, form field name")
         if records:
-            widget.field_value = new_value
-            widget.update()
+            widget.field_name = name
             result.replacements.extend(records)
+            changed = True
+        name = name or "field"
+        value = widget.field_value
+        if isinstance(value, str) and value:
+            new_value, records = scrubber.scrub(value, f"{location}, form field '{name}'",
+                                                column_header=name)
+            if records:
+                widget.field_value = new_value
+                result.replacements.extend(records)
+                changed = True
+        if changed:
+            widget.update()
 
 
 def _scrub_annotations(page, location: str, scrubber: TextScrubber, result: FileResult) -> None:
@@ -281,7 +289,10 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> N
         strings += [document.get_xml_metadata() or ""]
         strings += [entry[1] for entry in document.get_toc()]
         for page in document:
-            strings += [w.field_value for w in page.widgets() if isinstance(w.field_value, str)]
+            for widget in page.widgets():
+                strings.append(widget.field_name or "")
+                if isinstance(widget.field_value, str):
+                    strings.append(widget.field_value)
             for annot in page.annots():
                 strings += [annot.info.get(k, "") for k in ("content", "title", "subject")]
             strings += [link.get("uri") or "" for link in page.get_links()]

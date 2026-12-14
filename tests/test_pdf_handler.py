@@ -226,3 +226,25 @@ def test_picture_on_text_page_warns(tmp_path, scrubber):
     source = make_pdf(tmp_path / "in.pdf", ["Header text"], extra)
     _, result = run(tmp_path, scrubber, source)
     assert result.warnings == ["page 1 has picture(s) that were not checked (needs OCR)"]
+
+
+# Scenario: a form field whose NAME holds an SSN.
+# Protects: field names are scrubbed and checked like values.
+# A failure means the SSN stays in the PDF and is printed in the report.
+def test_form_field_name_scrubbed(tmp_path, scrubber):
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((72, 72), "Form")
+    widget = pymupdf.Widget()
+    widget.field_name = "SSN 123-45-6789"
+    widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+    widget.field_value = "hello"
+    widget.rect = pymupdf.Rect(72, 100, 300, 120)
+    page.add_widget(widget)
+    source, target = tmp_path / "in.pdf", tmp_path / "out.pdf"
+    document.save(source)
+    result = scrub_pdf(source, target, scrubber)
+    assert [r.location for r in result.replacements] == ["page 1, form field name"]
+    assert b"123-45-6789" not in target.read_bytes()
+    with pymupdf.open(target) as out:
+        assert [w.field_name for w in out[0].widgets()] == ["SSN XXX-XX-XXXX"]

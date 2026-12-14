@@ -102,3 +102,36 @@ def test_ragged_rows(tmp_path, scrubber):
 # A failure means the report points at the wrong column.
 def test_column_names():
     assert [_column_name(i) for i in (0, 25, 26, 27, 701, 702)] == ["A", "Z", "AA", "AB", "ZZ", "AAA"]
+
+
+# Scenario: a CSV saved as UTF-16 (Excel's "Unicode text") or UTF-32, and
+# one with NUL bytes but no byte-order mark.
+# Protects: UTF-16/32 files are decoded and scrubbed, keeping the encoding;
+# unknown NUL-filled files are refused rather than passed through.
+# A failure means every number in a UTF-16 file is invisible to the scrubber.
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
+def test_utf16_and_utf32(tmp_path, scrubber, encoding):
+    text = "name,ssn\nA,123-45-6789\n"
+    data = text.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_bytes(data)
+    result = scrub_csv(source, target, scrubber)
+    assert len(result.replacements) == 1
+    decoded = target.read_bytes().decode("utf-32" if encoding == "utf-32" else "utf-16")
+    assert "123-45-6789" not in decoded and "XXX-XX-XXXX" in decoded
+
+
+# Scenario: NUL bytes with no byte-order mark, and a broken UTF-16 file.
+# Protects: both are refused with a clear message.
+# A failure means unreadable text is copied unscrubbed.
+@pytest.mark.parametrize("data, message", [
+    ("A,123-45-6789".encode("utf-16-le"), "NUL bytes"),
+    (b"\xff\xfe\x00\xd8", "isn't valid UTF-16"),
+])
+def test_unreadable_encodings_refused(tmp_path, scrubber, data, message):
+    source = tmp_path / "in.csv"
+    source.write_bytes(data)
+    with pytest.raises(ValueError, match=message):
+        scrub_csv(source, tmp_path / "out.csv", scrubber)
