@@ -1,0 +1,48 @@
+# Runs the full test suite on every pull request and on pushes to dev and
+# main, on Windows, macOS and Linux, with the oldest supported Python (3.9)
+# and a current one (3.12). The results show as checks on the pull request.
+#
+# The tests use only made-up numbers generated during the run, and block all
+# network access except to this computer, so nothing real is involved. The
+# scrubber itself still runs fully offline; only these tests run on GitHub.
+#
+# Security: read-only access to the repository; actions are pinned to exact
+# commits (the tag is in the comment); dependencies install with
+# --require-hashes, the same way the README describes.
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false  # show every OS's result, not just the first failure
+      matrix:
+        # Ubuntu is pinned to 24.04: the newest Ubuntu runner no longer
+        # offers Python 3.9, the oldest version the scrubber supports.
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+        python: ["3.9", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install the pinned libraries
+        run: python -m pip install --require-hashes -r requirements-dev.txt
+
+      # pytest.ini sets the options, including the 90% coverage floor.
+      - name: Run the tests
+        run: python -m pytest
