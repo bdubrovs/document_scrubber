@@ -9,7 +9,9 @@ HOW IT WORKS
     * pytest_configure() runs once before any test. It replaces Python's
       socket connect and DNS functions with ones that raise, so any attempt
       by scrubber code (or a library it calls from Python) to reach the
-      network fails the test that made it.
+      network fails the test that made it. The one thing still allowed is
+      this computer's own loopback address (127.0.0.1, ::1, "localhost"),
+      which the local page's tests (test_ui.py) need to talk to the page.
     * Sample files are always created in pytest's tmp_path folder, which
       pytest deletes for us. No real data is ever committed.
     * Every SSN and account number in the tests is made up. The SSN
@@ -29,16 +31,32 @@ class NetworkBlocked(RuntimeError):
     """Raised when code under test tries to use the network."""
 
 
-def _blocked(*_args, **_kwargs):
-    raise NetworkBlocked("network access attempted during tests")
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def _host_of(address) -> str:
+    """The host part of a socket address ("127.0.0.1" from ("127.0.0.1", 80))."""
+    return address[0] if isinstance(address, tuple) and address else str(address)
+
+
+def _guard(real, address_of):
+    """Wrap a socket function so it only works for loopback addresses."""
+
+    def guarded(*args, **kwargs):
+        if _host_of(address_of(args)) not in LOOPBACK:
+            raise NetworkBlocked("network access attempted during tests")
+        return real(*args, **kwargs)
+
+    return guarded
 
 
 def pytest_configure(config):
-    # Block every way Python code opens a connection or looks up a host name.
-    socket.socket.connect = _blocked
-    socket.socket.connect_ex = _blocked
-    socket.create_connection = _blocked
-    socket.getaddrinfo = _blocked
+    # Block every way Python code opens a connection or looks up a host
+    # name, except to this computer's own loopback address.
+    socket.socket.connect = _guard(socket.socket.connect, lambda a: a[1])
+    socket.socket.connect_ex = _guard(socket.socket.connect_ex, lambda a: a[1])
+    socket.create_connection = _guard(socket.create_connection, lambda a: a[0])
+    socket.getaddrinfo = _guard(socket.getaddrinfo, lambda a: (a[0],))
 
 
 @pytest.fixture

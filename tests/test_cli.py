@@ -28,7 +28,8 @@ import pymupdf
 import pytest
 
 from scrubber import cli
-from scrubber.dictionary import AccountDictionary
+from scrubber import run as run_module
+from scrubber.dictionary import AccountDictionary, DictionaryError
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary, zip_text
 
 ORIGINALS = ["078-05-1120", "000012345", "87654321", "123-45-6789", "000023456"]
@@ -284,7 +285,7 @@ def test_sensitive_file_and_folder_names(ws, capsys):
 # A failure means outputs reference IDs that exist nowhere.
 def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
     def locked(self, backup=True):
-        raise cli.DictionaryError("dictionary is open in Excel")
+        raise DictionaryError("dictionary is open in Excel")
 
     monkeypatch.setattr(AccountDictionary, "save", locked)
     assert ws.run() == 2
@@ -299,7 +300,7 @@ def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
 # changed dictionary.
 def test_interrupt_leaves_no_trace(ws, monkeypatch):
     calls = []
-    real = cli._scrub_one
+    real = run_module._scrub_one
 
     def interrupt_second(*args):
         calls.append(1)
@@ -307,7 +308,7 @@ def test_interrupt_leaves_no_trace(ws, monkeypatch):
             raise KeyboardInterrupt
         return real(*args)
 
-    monkeypatch.setattr(cli, "_scrub_one", interrupt_second)
+    monkeypatch.setattr(run_module, "_scrub_one", interrupt_second)
     with pytest.raises(KeyboardInterrupt):
         ws.run()
     assert not [p for p in ws.out.rglob("*")]
@@ -497,5 +498,66 @@ def test_output_folder_case_ignored(ws, capsys):
 # A failure means outputs could overwrite originals on macOS/Windows
 # without any test noticing on Linux.
 def test_path_key_ignores_case(tmp_path):
-    assert cli._path_key(tmp_path / "Data" / "KEEP.csv") == cli._path_key(tmp_path / "data" / "keep.csv")
-    assert cli._path_key(tmp_path / "a.csv") != cli._path_key(tmp_path / "b.csv")
+    assert run_module._path_key(tmp_path / "Data" / "KEEP.csv") == run_module._path_key(tmp_path / "data" / "keep.csv")
+    assert run_module._path_key(tmp_path / "a.csv") != run_module._path_key(tmp_path / "b.csv")
+
+
+# Scenario: the --report file can't be written after the run (its folder
+# vanished, or the disk is full).
+# Protects: a clean error and exit 1; the scrubbed files stay published.
+# A failure means a traceback, or a success code for a missing report.
+def test_report_write_failure(ws, capsys, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cli, "write_report_csv", fail)
+    assert ws.run("--report", str(ws.root / "r.csv")) == 1
+    assert "report not written: disk full" in capsys.readouterr().err
+    assert list(ws.out.rglob("*.csv"))
+
+
+# Scenario: the shared run function, called directly as the page does.
+# Protects: it reports where each output went (None for skipped files) and
+# the same exit code as the command line.
+# A failure means the page links to the wrong file, or to none.
+def test_run_scrub_outputs(ws):
+    from scrubber.run import run_scrub
+    from scrubber.settings import load_settings
+
+    result = run_scrub([ws.inputs], load_settings(ws.settings))
+    assert result.exit_code == 0 and result.error == ""
+    pairs = dict(zip((r.name for r in result.reports), result.outputs))
+    assert pairs["readme.txt"] is None
+    assert pairs["clients.csv"] == ws.out / "clients.csv" and pairs["clients.csv"].exists()
+
+
+# Scenario: the scrubbed files can't be moved into the output folder (an
+# earlier output is open in Excel on Windows, or a folder has its name).
+# Protects: a clean "nothing done" result saying the dictionary was already
+# updated, instead of a traceback.
+# A failure means a crash after the dictionary was saved, with no
+# explanation.
+def test_publish_failure(ws, capsys):
+    (ws.out / "clients.csv").mkdir(parents=True)  # a folder where an output goes
+    assert ws.run() == 2
+    err = capsys.readouterr().err
+    assert "couldn't put the scrubbed files in the output folder" in err
+    assert "can't write clients.csv" in err and ".scrubbing-" not in err
+    assert "dictionary was already updated" in err
+
+
+# Scenario: a crashed run left a staging folder (with unscrubbed copies)
+# whose .alive marker went stale.
+# Protects: the next command-line run deletes it before starting.
+# A failure means unscrubbed copies stay in the output folder for good.
+def test_cli_removes_crash_leftovers(ws):
+    import os
+
+    leftover = ws.out / ".scrubbing-crashed"
+    leftover.mkdir(parents=True)
+    (leftover / "copy.csv").write_text("SSN 123-45-6789")
+    stale = run_module.time.time() - run_module.STALE_SECONDS - 60
+    os.utime(leftover, (stale, stale))
+    assert ws.run() == 0
+    assert not leftover.exists()
+    assert not [p for p in ws.out.iterdir() if p.name.startswith(".scrubbing-")]

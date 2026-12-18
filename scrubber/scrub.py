@@ -22,6 +22,10 @@ KEY RULES
       SSN, then a new account number.
     * Replacements never contain an original number, so scrubbing an
       already-scrubbed text changes nothing.
+    * While scrubbing, long numbers that were NOT replaced are collected
+      (when settings.review_numbers is on) for the "numbers to review" list.
+      The caller starts a fresh list per file (start_review) and takes it
+      when the file is done (take_review).
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ from scrubber.detectors import (
     find_accounts,
     find_bare_ssns,
     find_formatted_ssns,
+    find_review_numbers,
     normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary
@@ -58,6 +63,22 @@ class Replacement:
     replacement: str
     location: str
     new_id: bool = False
+
+
+# Most numbers listed for review per file; the rest are only counted.
+MAX_REVIEW_PER_FILE = 200
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    """A long number left unchanged, listed so a person can check it.
+
+    original  the number as written (the report masks it before printing)
+    location  where in the file
+    """
+
+    original: str
+    location: str
 
 
 def mask_account(raw: str) -> str:
@@ -96,6 +117,41 @@ class TextScrubber:
             raise ValueError("dictionary mode needs a loaded AccountDictionary")
         self.settings = settings
         self.dictionary = dictionary if settings.mode == "dictionary" else None
+        self.start_review()
+
+    # ------------------------------------------------------- review list
+    def start_review(self) -> None:
+        """Start a fresh "numbers to review" list (one per file)."""
+        self._review: List[ReviewItem] = []
+        self._review_seen = set()   # (location, digits): each listed once
+        self._review_more = 0       # how many were over MAX_REVIEW_PER_FILE
+
+    def take_review(self) -> Tuple[List[ReviewItem], int]:
+        """Return (listed items, count not listed) and start a fresh list."""
+        items, more = self._review, self._review_more
+        self.start_review()
+        return items, more
+
+    def _collect_review(self, text: str, findings: List[Finding], location: str,
+                        column_header: str) -> None:
+        """Add the long numbers in text that are not being replaced."""
+        s = self.settings
+        if not s.review_numbers:
+            return
+        # A column headed "Phone", "Amount", ... holds no account numbers.
+        if column_header and contains_keyword(column_header, s.exclude_keywords):
+            return
+        normalised = normalize_separators(text)
+        for item in find_review_numbers(normalised, taken=findings,
+                                        exclude=s.exclude_keywords, min_digits=s.min_digits):
+            key = (location, digits_only(item.text))
+            if key in self._review_seen:
+                continue  # e.g. Word reads tracked-change paragraphs twice
+            self._review_seen.add(key)
+            if len(self._review) < MAX_REVIEW_PER_FILE:
+                self._review.append(ReviewItem(text[item.start:item.end], location))
+            else:
+                self._review_more += 1
 
     def _is_known(self, digits: str) -> bool:
         return self.dictionary is not None and self.dictionary.is_known(digits)
@@ -156,9 +212,11 @@ class TextScrubber:
         if not text:
             return []
         planned = []
+        findings = self.find(text, column_header)
+        self._collect_review(text, findings, location, column_header)
         # Reading order, so new IDs are numbered in the order a person
         # reading the document would meet them.
-        for finding in self.find(text, column_header):
+        for finding in findings:
             new_text, is_new = self.replacement_for(finding)
             record = Replacement(finding.kind, finding.text, new_text, location, is_new)
             planned.append((finding.start, finding.end, new_text, record))

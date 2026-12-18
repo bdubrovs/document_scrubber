@@ -10,16 +10,22 @@ an output folder.
   New account numbers get the next ID, which is added to the dictionary. You
   can choose to keep only the last 3 digits (`*****789`) instead.
 - Every change is listed on screen, with the original numbers masked.
+- Long numbers it left alone are listed too, so you can check whether any is
+  an account number nobody labelled.
+- Use it from the command line, or from a simple page in your browser
+  (`python -m scrubber.ui`) that works the same on Windows, macOS and Linux.
 
 ## Contents
 
 - [Setup (once)](#setup-once)
 - [Running it](#running-it)
+- [Using the page in your browser](#using-the-page-in-your-browser)
 - [Google Sheets and Google Docs](#google-sheets-and-google-docs)
 - [What gets scrubbed](#what-gets-scrubbed)
 - [The account dictionary](#the-account-dictionary)
 - [Settings](#settings)
 - [The report](#the-report)
+- [Numbers to review](#numbers-to-review)
 - [Supported files and limits](#supported-files-and-limits)
 - [Running the tests](#running-the-tests)
 - [How the code is organised](#how-the-code-is-organised)
@@ -74,6 +80,52 @@ File and folder names are scrubbed too, including numbers joined to words
 with `_` or `-` (`John_123-45-6789.csv` becomes `John_XXX-XX-XXXX.csv`). When
 two names become the same after scrubbing, the later ones get ` (2)`, ` (3)`.
 
+## Using the page in your browser
+
+```bash
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+python -m scrubber.ui
+```
+
+Your browser opens a page where you can:
+
+1. See the settings in use (dictionary, output folder).
+2. Drop files onto the page, or click **Choose files**.
+3. Choose this run's account-number mode and whether to show original numbers.
+4. Click **Scrub**. Each file's results appear: replacements (masked), warnings,
+   numbers to review, and a **Download scrubbed copy** link. The scrubbed
+   copies are also saved in the output folder, exactly as the command line
+   saves them, and new account numbers are added to the dictionary.
+5. Click **Quit** when you're done (or press Ctrl+C in the terminal).
+
+Options: `--settings FILE` uses another settings file; `--no-browser` only
+prints the address (open it yourself, for example in another browser).
+
+**How it stays private.** The page is served by a small program on your own
+computer, at `http://127.0.0.1:<port>/?t=<secret>`:
+
+- It answers only this computer (127.0.0.1); other computers can't reach it.
+- Every request must carry the secret in the address, which is made fresh
+  each time the page starts. Requests without it, from another website, or
+  using another address are refused.
+- The page loads nothing from the internet, and your browser is told to
+  block anything that tries.
+- It works on uploaded copies: your original files are never touched. The
+  copies sit in a private folder in your system's temp folder (never in the
+  output folder, which you may sync or share) and are deleted after each
+  run, when an upload fails, and when the page stops. While in use, work
+  folders (these and a run's own `.scrubbing-*` folder in the output
+  folder) are marked as alive every 30 seconds; a folder left by a crash
+  (closing the window, a power cut) stops being refreshed and is deleted by
+  the next run or page start once it is 5 minutes stale. If the page starts
+  sooner, it names the folder and leaves it for the next time.
+- Download links belong to the latest run: after a newer run (say in
+  another tab), older links stop working instead of giving another run's
+  file.
+- Limits: 200 MB a file, 1 GB and 500 files a run. One run at a time.
+- To pick files, browsers only allow choosing files, not folders. To scrub
+  a whole folder tree, use the command line.
+
 ## Google Sheets and Google Docs
 
 The scrubber works offline, so it can't open files inside Google Drive.
@@ -108,7 +160,8 @@ Download them first, then scrub the downloaded file:
   (`Account holder phone: 5551234567`).
 
 **Left alone:** phone numbers, dates, money amounts (`$12345678`,
-`1,234,567.89`), and numbers with no account word nearby.
+`1,234,567.89`), and numbers with no account word nearby. Long ones of those
+are listed for you to check (see [Numbers to review](#numbers-to-review)).
 
 ## The account dictionary
 
@@ -165,6 +218,7 @@ real files never go into git.
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the report |
+| | `review_numbers` | `yes` | List long numbers left unchanged, for review |
 
 A misspelled setting or bad value stops the run and names the setting.
 
@@ -182,9 +236,12 @@ letter.docx
   body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
   body, table 1, row 2, cell 2  account  ******345   -> ACC001
 
+  Long numbers left unchanged (check whether any are account numbers):
+    body, paragraph 7  *****432
+
 notes.pdf   SKIPPED: image-only PDF (needs OCR)
 
-Summary: 2 scrubbed, 1 skipped | 2 SSNs, 3 account numbers (1 new ID added)
+Summary: 2 scrubbed, 1 skipped | 2 SSNs, 3 account numbers (1 new ID added) | 1 long number to review
 Dictionary: 1 new row added to data/accounts.xlsx (backup: accounts.backup-20261213-153000.xlsx)
 Output: data/scrubbed
 ```
@@ -192,6 +249,32 @@ Output: data/scrubbed
 Originals are masked: SSNs show the last 4 digits, account numbers the last 3.
 `--show-originals` prints them in full (with a warning line). Remember that
 your terminal and any saved report keep what's printed.
+
+## Numbers to review
+
+A new account number is only replaced when something marks it as one: a
+keyword such as "account" just before it, an account column header, or a
+list of account numbers (see [What gets scrubbed](#what-gets-scrubbed)). So
+the report also lists every **long number it left unchanged**, per file, with
+where it is:
+
+- Listed: numbers with at least `min_digits` digits (6 by default), plain or
+  with dashes or groups of 4 (`98765432`, `4455-667788`, `1234 5678 9012`).
+- Not listed: numbers that were replaced; phone numbers (`555-123-4567`,
+  `(555) 123-4567`, `+1 555 123 4567`); dates like `2024-01-15`; numbers
+  right after an exclude word (phone, date, zip, amount, invoice, ...) or in a
+  column whose header has one; money and decimals.
+- In dictionary mode every file is read before anything is written, so a
+  number labelled in any file of the run is replaced everywhere and never
+  listed.
+- Masked like everything else (last 3 digits) unless you show originals.
+- At most 200 per file, then "...and N more".
+- In the `--report` CSV each one is a row of type `review`; on the page they
+  appear under **Numbers to review**.
+
+If one is an account number: add it to the dictionary, or add its label (for
+example `ref` or `member id`) to `keywords` in `settings.ini`, then run again.
+To turn the list off, set `review_numbers = no` in `[report]`.
 
 ## Supported files and limits
 
@@ -224,7 +307,8 @@ pip install --require-hashes -r requirements-dev.txt
 python -m pytest
 ```
 
-The suite blocks all network access while it runs, builds every sample file
+The suite blocks all network access while it runs (only this computer's own
+loopback address is allowed, for the page's tests), builds every sample file
 itself (no real data is committed), and fails if line+branch coverage drops
 below 90%.
 
@@ -236,7 +320,10 @@ show as checks on the pull request. See `.github/workflows/tests.yml`.
 
 ```
 scrubber/
-  cli.py          command line: settings -> dictionary -> handlers -> report
+  cli.py          command line: options -> run -> printed report
+  ui.py           the local page's server (127.0.0.1 only): uploads -> run -> results
+  ui_static/      the page itself (HTML, CSS, script; nothing from the internet)
+  run.py          one scrub run, shared by cli.py and ui.py
   settings.py     reads and checks settings.ini
   detectors.py    finds SSNs and account numbers in text
   dictionary.py   the Excel account dictionary (read, look up, add, save)

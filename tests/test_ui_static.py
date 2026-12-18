@@ -1,0 +1,78 @@
+"""
+WHAT IS UNDER TEST
+    The local page's own files in scrubber/ui_static/ (HTML, CSS, script).
+
+HOW IT WORKS
+    Reads the files as text and checks rules that keep the page offline and
+    safe: nothing loaded from the internet, no inline script (the server's
+    Content-Security-Policy would block it anyway), and server text shown
+    only as plain text. How the page behaves in a browser is checked by hand
+    (see docs/release-checks/ for the PR that added the page), since the
+    tests have no browser.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+STATIC = Path(__file__).resolve().parent.parent / "scrubber" / "ui_static"
+FILES = ["index.html", "app.css", "app.js"]
+
+
+def text(name: str) -> str:
+    """The contents of one page file."""
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+# Scenario: scan each page file for outside addresses.
+# Protects: the page loads nothing from the internet (no fonts, scripts,
+# pictures or links to other sites).
+# A failure means opening the page could contact another server.
+@pytest.mark.parametrize("name", FILES)
+def test_no_outside_addresses(name):
+    assert not re.search(r"(https?:)?//[a-z0-9.-]+\.[a-z]{2,}", text(name), re.IGNORECASE)
+    assert "@import" not in text(name) and "url(" not in text(name)
+
+
+# Scenario: the HTML's script and style tags.
+# Protects: all script comes from app.js and all style from app.css, both
+# linked with the secret; there is no inline script or event-handler
+# attribute.
+# A failure means the page breaks under its own security policy, or
+# script could be injected.
+def test_no_inline_script():
+    html = text("index.html")
+    assert re.findall(r"<script\b[^>]*>", html) == ['<script src="/app.js?t={{TOKEN}}">']
+    assert '<link rel="stylesheet" href="/app.css?t={{TOKEN}}">' in html
+    assert not re.search(r"\son[a-z]+\s*=", html, re.IGNORECASE)
+    assert "<style" not in html and "style=" not in html
+
+
+# Scenario: how the script puts server text on the page.
+# Protects: only textContent is used (never innerHTML or similar), so a
+# file name like <img onerror=...> shows as text instead of running.
+# A failure means a crafted file name could run script in the page.
+def test_script_uses_text_only():
+    js = text("app.js")
+    for risky in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(",
+                  "new Function"):
+        assert risky not in js, risky
+
+
+# Scenario: every request the script makes.
+# Protects: each one goes to the page's own server with the secret header.
+# A failure means a request would be refused, or sent somewhere else.
+def test_script_requests_use_secret():
+    js = text("app.js")
+    assert 'headers = Object.assign({ "X-Scrubber-Token": token }' in js
+    assert js.count("fetch(") == 1  # every request goes through api()
+    assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
+                                                      "/api/quit"]
+    assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
+    # Download links name their run, so an older tab's link gets 404.
+    assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
+    # Quit refused (409) leaves the page up with the reason, not "stopped".
+    assert "if (error.status === 409) {" in js and "error.status = response.status;" in js
