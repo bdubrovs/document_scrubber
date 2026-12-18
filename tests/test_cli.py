@@ -295,10 +295,11 @@ def test_dictionary_save_failure_publishes_nothing(ws, capsys, monkeypatch):
 
 
 # Scenario: the run is interrupted part-way (Ctrl+C).
-# Protects: staging is removed, nothing is published, dictionary untouched.
+# Protects: staging is removed, nothing is published, dictionary untouched;
+# the person sees a short message and exit code 130, not a traceback.
 # A failure means an interrupted run leaves half-scrubbed output or a
 # changed dictionary.
-def test_interrupt_leaves_no_trace(ws, monkeypatch):
+def test_interrupt_leaves_no_trace(ws, monkeypatch, capsys):
     calls = []
     real = run_module._scrub_one
 
@@ -309,8 +310,8 @@ def test_interrupt_leaves_no_trace(ws, monkeypatch):
         return real(*args)
 
     monkeypatch.setattr(run_module, "_scrub_one", interrupt_second)
-    with pytest.raises(KeyboardInterrupt):
-        ws.run()
+    assert ws.run() == cli.EXIT_INTERRUPTED
+    assert "Stopped (Ctrl+C)" in capsys.readouterr().err
     assert not [p for p in ws.out.rglob("*")]
     ws.assert_inputs_unchanged(allow_dictionary_change=False)
 

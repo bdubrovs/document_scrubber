@@ -74,7 +74,12 @@ backups) or the settings file.
 
 Exit codes: `0` everything scrubbed, `1` some files failed (the rest were
 scrubbed) or the `--report` file couldn't be written, `2` nothing was done
-(bad settings, dictionary or paths).
+(bad settings, dictionary or paths, or another run changed the dictionary
+at the same time), `130` stopped with Ctrl+C.
+
+Links (symlinks) inside a folder are not followed, so the files they point
+to are not scrubbed and don't appear in the output. Pass such a file
+directly if you need it scrubbed.
 
 File and folder names are scrubbed too, including numbers joined to words
 with `_` or `-` (`John_123-45-6789.csv` becomes `John_XXX-XX-XXXX.csv`). When
@@ -191,6 +196,11 @@ other columns are ignored):
   the run is interrupted, nothing is written at all.
 - **Close the dictionary in Excel** before running; the tool stops if Excel
   has it open.
+- **Two runs at once** (two terminals, or the command line and the page) are
+  safe: only one can save the dictionary. The other stops with "changed while
+  the run was going" (exit code 2), writes no files, and can simply be run
+  again. This uses a small hidden file next to the dictionary
+  (`.accounts.xlsx.scrubber-lock`); leave it there.
 - If the file has a problem (missing columns, one number with two IDs, one ID
   for two numbers, a row with only a number or only an ID), the tool stops
   and names the rows before changing anything.
@@ -312,6 +322,14 @@ loopback address is allowed, for the page's tests), builds every sample file
 itself (no real data is committed), and fails if line+branch coverage drops
 below 90%.
 
+`tests/test_end_to_end.py` runs the real programs (`python -m scrubber` and
+`python -m scrubber.ui`) as separate processes over a realistic made-up set
+of files of every type, with the network blocked inside those processes too
+(`tests/offline_guard/`). It checks every part of every output for leftover
+numbers, that look-alikes (phones, dates, amounts) survive, ID consistency
+across files and runs, two runs at once, large files, broken files, and a
+whole session on the page.
+
 GitHub runs the same suite on every pull request (and on pushes to dev and
 main) on Windows, macOS and Linux with Python 3.9 and 3.12; the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
@@ -333,6 +351,7 @@ scrubber/
   handlers/       one file per document type (csv, excel, word, pdf),
                   plus office_zip.py shared by Word and Excel
 tests/            one test file per module, plus end-to-end tests
+  offline_guard/  blocks the network in the programs the end-to-end tests start
 ```
 
 Every file starts with a comment explaining where it sits and how data flows

@@ -23,6 +23,8 @@ EXIT CODES
        file couldn't be written
     2  nothing was done: bad settings, bad dictionary, bad paths, or the
        dictionary could not be saved
+    130  stopped with Ctrl+C before the run finished (a short message is
+       printed instead of Python's traceback)
 """
 
 from __future__ import annotations
@@ -41,6 +43,9 @@ from scrubber.settings import (
     ensure_settings_file,
     load_settings,
 )
+
+# The usual exit code for a program stopped with Ctrl+C.
+EXIT_INTERRUPTED = 130
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -67,11 +72,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         settings = _load_settings(args)
+        result = run_scrub(args.inputs, settings, args.report)
     except SettingsError as exc:
         print(f"error: {clean(exc)}", file=sys.stderr)
         return EXIT_NOTHING_DONE
-
-    result = run_scrub(args.inputs, settings, args.report)
+    except KeyboardInterrupt:
+        print("\nStopped (Ctrl+C) before the run finished; run it again to finish. Originals "
+              "are never changed, and scrubbed files only reach the output folder after the "
+              "dictionary is saved.", file=sys.stderr)
+        return EXIT_INTERRUPTED
     if result.error:
         print(f"error: {result.error}", file=sys.stderr)
         return result.exit_code
