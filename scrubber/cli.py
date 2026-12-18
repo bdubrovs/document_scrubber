@@ -60,6 +60,7 @@ from scrubber.settings import (
     Settings,
     SettingsError,
     ensure_settings_file,
+    full_path,
     load_settings,
 )
 
@@ -207,7 +208,7 @@ def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
     Raises UsageError for a missing input or an output folder equal to an
     input folder.
     """
-    output = settings.output_folder.resolve()
+    output = full_path(settings.output_folder)
     if output.exists() and not output.is_dir():
         raise UsageError(f"the output folder is an existing file: {settings.output_folder}")
     jobs: List[Job] = []
@@ -288,7 +289,7 @@ def _path_key(path: Path) -> str:
     "keep.csv" are the same file there. Ignoring case everywhere errs on
     the safe side (at worst it refuses a run that would have been fine).
     """
-    return str(Path(path).expanduser().resolve()).casefold()
+    return str(full_path(path)).casefold()
 
 
 def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> None:
@@ -300,7 +301,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
     second would silently replace the first).
     Messages name the scrubbed output path, never an original file name.
     """
-    output = settings.output_folder.resolve()
+    output = full_path(settings.output_folder)
     protected = {_path_key(job.source) for job in jobs}
     protected |= {_path_key(settings.dictionary), _path_key(lock_file_for(settings.dictionary)),
                   _path_key(settings.settings_file)}
@@ -319,7 +320,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
         targets.add(target)
 
     if report is not None:
-        report = report.expanduser().resolve()
+        report = full_path(report)
         if is_protected(report) or _path_key(report) in targets:
             raise UsageError("--report would overwrite an input file, an output file, "
                              "the dictionary or the settings file")

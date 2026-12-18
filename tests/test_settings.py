@@ -17,6 +17,7 @@ from scrubber.settings import (
     EXAMPLE_SETTINGS_FILE,
     SettingsError,
     ensure_settings_file,
+    full_path,
     load_settings,
 )
 
@@ -163,3 +164,23 @@ def test_ensure_settings_file_copies_once(tmp_path):
 def test_ensure_settings_file_without_example(tmp_path):
     with pytest.raises(SettingsError, match="no settings.example.ini"):
         ensure_settings_file(tmp_path / "settings.ini", tmp_path / "settings.example.ini")
+
+
+# Scenario: a relative path to a file that doesn't exist yet, with
+# Path.resolve() behaving as on Windows with Python 3.9 (it returns such a
+# path unchanged, still relative).
+# Protects: full_path() still returns an absolute path, so path checks
+# (output vs input vs dictionary) compare like with like.
+# A failure means a protection check could miss a clash on Windows.
+def test_full_path_absolute_even_if_resolve_is_lazy(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    real_resolve = Path.resolve
+
+    def lazy_resolve(self, strict=False):
+        return self if not self.is_absolute() and not self.exists() else real_resolve(self)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(Path, "resolve", lazy_resolve)
+    assert not Path("missing.xlsx").resolve().is_absolute()  # the old behaviour
+    assert full_path("missing.xlsx") == real_resolve(tmp_path) / "missing.xlsx"

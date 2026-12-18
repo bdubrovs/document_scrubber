@@ -25,6 +25,7 @@ KEY RULES
 from __future__ import annotations
 
 import configparser
+import os
 import re
 import shutil
 from dataclasses import dataclass, replace
@@ -201,6 +202,17 @@ def ensure_settings_file(path: Path = DEFAULT_SETTINGS_FILE,
     return True
 
 
+def full_path(path) -> Path:
+    """An absolute path with "~" expanded and symlinks resolved.
+
+    os.path.abspath runs first because on Windows, Python 3.9's
+    Path.resolve() leaves a relative path relative when the file doesn't
+    exist yet (fixed in Python 3.10). Path checks compare these, so they
+    must always be absolute.
+    """
+    return Path(os.path.abspath(Path(path).expanduser())).resolve()
+
+
 def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
     """Read, check and convert a settings file, then apply overrides.
 
@@ -211,7 +223,7 @@ def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
 
     Raises SettingsError on any problem. Never returns half-checked settings.
     """
-    path = Path(path).resolve()
+    path = full_path(path)
     if not path.is_file():
         raise SettingsError(f"{path}: settings file not found")
 
@@ -245,7 +257,7 @@ def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
     # Paths in the file are relative to the file's folder, not the current dir.
     for field in _PATH_FIELDS:
         candidate = Path(values[field]).expanduser()
-        values[field] = candidate if candidate.is_absolute() else (path.parent / candidate).resolve()
+        values[field] = candidate if candidate.is_absolute() else full_path(path.parent / candidate)
 
     settings = Settings(settings_file=path, **values)
 
@@ -254,7 +266,7 @@ def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
         changes = {k: v for k, v in overrides.items() if v is not None}
         for field in _PATH_FIELDS:
             if field in changes:
-                changes[field] = Path(changes[field]).expanduser().resolve()
+                changes[field] = full_path(changes[field])
         if "mode" in changes:
             try:
                 changes["mode"] = _parse_mode(changes["mode"])
