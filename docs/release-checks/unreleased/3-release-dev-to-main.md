@@ -1,7 +1,7 @@
 ---
 pr: 3
 title: "Release: dev into main (document scrubber and local browser page)"
-commits: [COMMITS]
+commits: [2efd330, 7ac25f7, daf1f05, dfafbad, df3d974]
 areas: [scrubber/detectors.py, scrubber/safety.py, scrubber/dictionary.py, scrubber/cli.py, README.md, tests/test_end_to_end.py, tests/offline_guard/sitecustomize.py, tests/test_safety.py, tests/test_detect_accounts.py, tests/test_dictionary.py, tests/test_cli.py]
 resolves: []
 ---
@@ -21,7 +21,8 @@ used are made up.
 - **Bugs found and fixed:** 3 real bugs (one could silently give one ID to
   two different accounts), plus 2 small usability fixes. Each fix has tests
   that fail without it.
-- **Tests:** 694 → TESTCOUNT tests; coverage COVERAGE (line + branch).
+- **Tests:** 694 → 739 tests; coverage 97.97% (line + branch).
+- **Review:** an independent review of the fixes found no critical issues and fuzzed the new safety check against the old one on 200,000 random cases (no differences); its 7 small suggestions were all applied.
 
 ## Bugs found and fixed
 
@@ -36,12 +37,12 @@ used are made up.
 ## Verified before merge to main
 
 ### 1. Automated suite (unit and integration)
-- **This Mac, Python 3.9.6 (the project's .venv):** TESTCOUNT passed, COVERAGE coverage.
+- **This Mac, Python 3.9.6 (the project's .venv):** 739 passed, 97.97% coverage.
 - **Fresh clone + clean install, Python 3.15.3** (a version newer than CI uses):
   `pip install --require-hashes` from `requirements.txt` worked exactly as the
   README says; the 694 tests of dev at dbb83b3 passed (98.07%), and the run
   left the working tree clean (no stray files).
-- **GitHub CI on PR #3:** Windows, macOS and Linux × Python 3.9 and 3.12. CIRESULT
+- **GitHub CI on PR #3:** Windows, macOS and Linux × Python 3.9 and 3.12. All 12 checks passed at df3d974 (6 for the pull request, 6 for the push to dev).
 
 ### 2. End-to-end tests (new: `tests/test_end_to_end.py`, 11 tests)
 They start the real programs as separate processes, with the network blocked
@@ -98,7 +99,7 @@ normally. This covers RC-1-06 on macOS.
 - **Narrow window (420 px):** usable; a long folder path runs a few pixels past its box (cosmetic).
 - **Quit:** "Document scrubber stopped", exit code 0, port closed, no uploads or work folders left.
 - **Security:** a one-character change to the secret gives 403 (RC-2-05); no secret gives 403; the Mac's own network address is refused, since the page listens on 127.0.0.1 only (RC-2-04).
-- **Crash cleanup (RC-2-07):** CRASHRESULT
+- **Crash cleanup (RC-2-07):** uploaded a file, then killed the page (`kill -9`). The upload copy stayed in the temp folder. Restarting within 5 minutes kept it and printed the expected note; restarting 11 minutes after the crash deleted it, and the page then quit with exit code 0.
 
 ## Release checks from #1 and #2
 
@@ -111,7 +112,7 @@ normally. This covers RC-1-06 on macOS.
 | RC-2-04 another computer can't reach the page | **Done** (refused on the LAN address; listening on 127.0.0.1 only) |
 | RC-2-05 tampered secret | **Done** |
 | RC-2-06 review list useful | Done on made-up data; repeat with a real statement |
-| RC-2-07 crash cleanup | CRASHSTATUS |
+| RC-2-07 crash cleanup | **Done** on macOS |
 | RC-1-01, 02, 03, 08; RC-2-01, 02, 03 | **Need you** (below) |
 
 ## Check before merge to main
