@@ -93,6 +93,7 @@ from scrubber.settings import (
     Settings,
     SettingsError,
     ensure_settings_file,
+    full_path,
     load_settings,
 )
 
@@ -566,7 +567,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "not found")
         path = app.outputs[int(which)]
         # Only files inside the output folder, and only if still there.
-        root = app.output_folder.resolve()
+        root = full_path(app.output_folder)
         resolved = path.resolve()
         if root not in resolved.parents or not resolved.is_file():
             return self._error(404, "not found")
