@@ -228,6 +228,10 @@ The suite blocks all network access while it runs, builds every sample file
 itself (no real data is committed), and fails if line+branch coverage drops
 below 90%.
 
+GitHub runs the same suite on every pull request (and on pushes to dev and
+main) on Windows, macOS and Linux with Python 3.9 and 3.12; the results
+show as checks on the pull request. See `.github/workflows/tests.yml`.
+
 ## How the code is organised
 
 ```
