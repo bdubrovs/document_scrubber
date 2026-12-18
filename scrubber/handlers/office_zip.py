@@ -152,13 +152,18 @@ def verify_output(target: Path, replacements: List[Replacement], min_digits: int
     """Re-read every XML part of a saved Office file; fail if anything is left.
 
     On failure the output is deleted and ValueError names the part (never
-    the value).
+    the value). The archive is closed BEFORE deleting: Windows refuses to
+    delete a file that is still open, which would leave the unsafe output.
     """
+    failure = None
     with zipfile.ZipFile(target) as archive:
         for name in archive.namelist():
             if not is_xml_part(name):
                 continue
             reason = leftover_reason(xml_strings(archive.read(name)), replacements, min_digits)
             if reason:
-                target.unlink()
-                raise ValueError(f"safety check failed: {reason} in {name}; output not written")
+                failure = f"safety check failed: {reason} in {name}; output not written"
+                break
+    if failure:
+        target.unlink()
+        raise ValueError(failure)
