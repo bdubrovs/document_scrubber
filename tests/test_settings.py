@@ -10,7 +10,6 @@ HOW IT WORKS
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 import pytest
 
@@ -54,14 +53,16 @@ def test_example_file_is_valid():
 # Protects: values in the file replace the defaults and are converted.
 # A failure means user edits to settings.ini are ignored or misread.
 def test_values_from_file_are_used(settings_file, tmp_path):
+    # An absolute path on this OS ("/abs/..." has no drive letter on Windows).
+    absolute = (tmp_path / "elsewhere" / "dict.xlsx").resolve()
     s = load_settings(settings_file(
-        "[paths]\ndictionary = /abs/dict.xlsx\noutput_folder = out\n"
+        f"[paths]\ndictionary = {absolute}\noutput_folder = out\n"
         "[accounts]\nmode = LAST3\nkeywords = Acct , Customer No\nmin_digits = 8\n"
         "max_digits = 12\nbackup_dictionary = no   # inline comment\n"
         "[ssn]\nreplacement = [SSN REMOVED]\n"
         "[report]\nshow_originals = yes\n"
     ))
-    assert s.dictionary == Path("/abs/dict.xlsx")
+    assert s.dictionary == absolute
     assert s.output_folder == (tmp_path / "out").resolve()
     assert s.mode == "last3"
     assert s.account_keywords == ("acct", "customer no")
