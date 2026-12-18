@@ -25,18 +25,31 @@ KEY RULES
       scrubbed. Error messages show only the last 3 digits of a number.
     * The file is written once, at the end, through a temporary file and an
       atomic rename, so a crash can never leave it half-written.
+    * Two runs at once (two terminals, or the command line and the page)
+      never both save: the save holds an operating-system lock on a small
+      file next to the dictionary (.accounts.xlsx.scrubber-lock), and a run
+      whose dictionary changed since it was read refuses to save. Without
+      the lock, two runs ending together both passed that check and the
+      later save silently dropped the earlier run's new rows, leaving two
+      sets of files that used the same IDs for different accounts. The
+      lock is released by the operating system even if the program
+      crashes, so it can never be left stuck. The lock file itself stays:
+      deleting it could let two runs lock different files.
     * Excel's lock file (~$accounts.xlsx) means the workbook is open; we stop
       instead of fighting Excel for the file.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
+import sys
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import openpyxl
 
@@ -252,10 +265,15 @@ class AccountDictionary:
         if lock_file_for(self.path).exists():
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({self.path.name}); close it and run again")
+        with save_lock(self.path):
+            return self._save_locked(backup)
+
+    def _save_locked(self, backup: bool) -> Optional[Path]:
+        """save(), once this process holds the save lock."""
         if _file_stamp(self.path) != self._stamp:
             raise DictionaryError(
-                f"{self.path.name} was changed while the run was going; nothing was "
-                f"added to it. Run again")
+                f"{self.path.name} was changed while the run was going (maybe by another "
+                f"run); nothing was added to it. Run again")
 
         backup_path = self._backup() if backup else None
 
@@ -297,6 +315,81 @@ class AccountDictionary:
             target = self.path.with_name(f"{self.path.stem}.backup-{stamp}-{counter}{self.path.suffix}")
         shutil.copy2(self.path, target)
         return target
+
+
+def save_lock_path(path: Path) -> Path:
+    """The lock file next to the dictionary (.accounts.xlsx.scrubber-lock)."""
+    return path.with_name(f".{path.name}.scrubber-lock")
+
+
+@contextmanager
+def save_lock(path: Path) -> Iterator[None]:
+    """Hold the dictionary's save lock, or raise DictionaryError at once.
+
+    The lock belongs to the open lock file, so the operating system frees
+    it when the file is closed, including when the program crashes. It
+    never waits: a run that finds the lock taken would find the dictionary
+    changed anyway once the other save ends, so it stops straight away.
+    """
+    lock_path = save_lock_path(path)
+    try:
+        handle = open(lock_path, "a+b")
+    except PermissionError:
+        # On a shared folder the lock file may belong to someone else.
+        # Locking works on a file opened read-only, so try that.
+        try:
+            handle = open(lock_path, "rb")
+        except OSError as exc:
+            raise DictionaryError(f"can't open the lock file next to {path.name}: "
+                                  f"{exc.strerror or exc}") from None
+    except OSError as exc:
+        raise DictionaryError(f"can't create the lock file next to {path.name}: "
+                              f"{exc.strerror or exc}") from None
+    try:
+        try:
+            _lock(handle)
+        except OSError as exc:
+            if exc.errno in LOCK_TAKEN:
+                raise DictionaryError(
+                    f"another run is saving {path.name} right now; nothing was added to "
+                    f"it. Run again when it has finished") from None
+            raise DictionaryError(
+                f"the folder holding {path.name} doesn't support file locks "
+                f"({exc.strerror or exc}); nothing was added to it") from None
+        try:
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        handle.close()
+
+
+# The errors that mean "someone else holds the lock" (others, such as a
+# network drive without lock support, get their own message).
+LOCK_TAKEN = {errno.EAGAIN, errno.EWOULDBLOCK, errno.EACCES, getattr(errno, "EDEADLOCK", errno.EAGAIN)}
+
+if sys.platform == "win32":  # pragma: no cover (covered by the Windows CI run)
+    import msvcrt
+
+    def _lock(handle) -> None:
+        """Lock the file's first byte without waiting (Windows)."""
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+    def _unlock(handle) -> None:
+        """Release the lock taken by _lock (Windows)."""
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _lock(handle) -> None:
+        """Take an exclusive lock without waiting (macOS, Linux)."""
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def _unlock(handle) -> None:
+        """Release the lock taken by _lock (macOS, Linux)."""
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _file_stamp(path: Path) -> Tuple[int, int]:

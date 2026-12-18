@@ -7,6 +7,7 @@ HOW IT WORKS
     Each test writes a small dictionary .xlsx into tmp_path with the
     write_dictionary helper from conftest.py and reads it back with
     read_dictionary. Excel's lock file is simulated by creating ~$name.
+    Another run's save is simulated by holding save_lock() in the test.
 """
 
 from __future__ import annotations
@@ -19,6 +20,8 @@ from scrubber.dictionary import (
     DictionaryLockedError,
     lock_file_for,
     normalize_account,
+    save_lock,
+    save_lock_path,
 )
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
@@ -280,3 +283,107 @@ def test_refuses_save_after_outside_edit(tmp_path):
     with pytest.raises(DictionaryError, match="changed while the run"):
         d.save(backup=False)
     assert ("000045678", "ACC009") in read_dictionary(path)
+
+
+# Scenario: another run is saving the dictionary at the same moment.
+# Protects: only one save at a time; the second refuses, keeps the file as
+# the first left it, and can save normally once the lock is free (then the
+# outside-edit check decides). Before the lock, two runs ending together
+# both saved and the later one silently dropped the other's new rows.
+# A failure means two runs can give one ID to two accounts.
+def test_save_refused_while_another_run_saves(dictionary_path):
+    d = AccountDictionary.load(dictionary_path)
+    d.id_for("99999999")
+    with save_lock(dictionary_path):
+        with pytest.raises(DictionaryError, match="another run is saving"):
+            d.save(backup=False)
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS
+    d.save(backup=False)  # lock free again: saves as normal
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACC004")]
+
+
+# Scenario: two runs read the dictionary, then both save, one after the
+# other (the lock lets each save run alone).
+# Protects: the second save sees the first one's change and refuses, so
+# no new row is lost and no ID is handed out twice.
+# A failure means the later run overwrites the earlier run's rows.
+def test_second_of_two_runs_refuses(dictionary_path):
+    first, second = (AccountDictionary.load(dictionary_path) for _ in range(2))
+    assert first.id_for("99999999") == ("ACC004", True)
+    assert second.id_for("88888888") == ("ACC004", True)
+    first.save(backup=False)
+    with pytest.raises(DictionaryError, match="changed while the run"):
+        second.save(backup=False)
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACC004")]
+
+
+# Scenario: a save fails half-way, or the lock file can't be made.
+# Protects: a failed save never leaves the lock held, and a folder where
+# the lock file can't be created gives a clear error, not a crash.
+# A failure means one failed save blocks every later run.
+def test_save_lock_released_after_failure(dictionary_path, monkeypatch):
+    import openpyxl.workbook.workbook as wbmod
+
+    d = AccountDictionary.load(dictionary_path)
+    d.id_for("99999999")
+    monkeypatch.setattr(wbmod.Workbook, "save", lambda self, f: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        d.save(backup=False)
+    monkeypatch.undo()
+    with save_lock(dictionary_path):
+        pass  # free again
+    assert save_lock_path(dictionary_path).name == ".accounts.xlsx.scrubber-lock"
+
+    monkeypatch.setattr("scrubber.dictionary.save_lock_path",
+                        lambda path: path.parent / "missing-folder" / "lock")
+    with pytest.raises(DictionaryError, match="can't create the lock file"):
+        d.save(backup=False)
+
+
+# Scenario: the dictionary sits on a drive without working file locks, or
+# the lock file belongs to another user (a shared folder).
+# Protects: no lock support gives its own clear message (not "another run
+# is saving"); someone else's lock file is opened read-only and still locks.
+# A failure means every run on such a folder fails with a misleading error.
+def test_save_lock_unusual_folders(dictionary_path, monkeypatch):
+    import errno
+
+    import scrubber.dictionary as dictionary_module
+
+    d = AccountDictionary.load(dictionary_path)
+    d.id_for("99999999")
+
+    def unsupported(handle):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(dictionary_module, "_lock", unsupported)
+    with pytest.raises(DictionaryError, match="doesn't support file locks"):
+        d.save(backup=False)
+    monkeypatch.undo()
+
+    real_open = open
+    opened = []
+
+    def owned_by_someone_else(file, mode="r", *args, **kwargs):
+        if str(file).endswith("scrubber-lock") and "a" in mode:
+            raise PermissionError(13, "Permission denied")
+        opened.append(mode)
+        return real_open(file, mode, *args, **kwargs)
+
+    save_lock_path(dictionary_path).write_bytes(b"")
+    monkeypatch.setattr("builtins.open", owned_by_someone_else)
+    with save_lock(dictionary_path):
+        pass
+    assert "rb" in opened
+    monkeypatch.undo()
+    with save_lock(dictionary_path):
+        pass  # released
+    def no_access(file, mode="r", *args, **kwargs):
+        if str(file).endswith("scrubber-lock"):
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", no_access)
+    with pytest.raises(DictionaryError, match="can't open the lock file"):
+        d.save(backup=False)
+    monkeypatch.undo()
