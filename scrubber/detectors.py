@@ -27,7 +27,10 @@ KEY RULES
       ("Accounts: 12345678, 23456789"), or when the caller says it sits under
       an account column header.
     * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
-      (01/15/2024) are never account candidates.
+      (01/15/2024) are never account candidates. Dates written with dashes
+      (2024-01-15, 01-15-2024) are never NEW account numbers, even after an
+      account keyword ("Account opened 2024-01-15") or in an account column
+      ("Account Open Date"); only a dictionary entry can match one.
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -235,6 +238,18 @@ ACCOUNT_CANDIDATE = re.compile(
     r"(?![\w\-/]|[.,]\d)"
 )
 
+# A date written with dashes: 2024-01-15 (year first), or 01-15-2024 /
+# 15-01-2024 (year last; one of the first two parts is a month). Such a
+# value is never taken as a NEW account number: otherwise "Account opened
+# 2024-01-15" would put the date into the dictionary, after which it would
+# be replaced in every file. Account numbers written in exactly this layout
+# are very unlikely; one that is can still be added to the dictionary.
+_MONTH = r"(?:0[1-9]|1[0-2])"
+_DAY = r"(?:0[1-9]|[12]\d|3[01])"
+_YEAR = r"(?:19|20)\d{2}"
+DASHED_DATE = re.compile(
+    rf"{_YEAR}-{_MONTH}-{_DAY}|(?:{_MONTH}-{_DAY}|{_DAY}-{_MONTH})-{_YEAR}")
+
 # What may sit between two account numbers in a list: a separator word or
 # punctuation, nothing else ("12345678, 23456789", "12345678 and 23456789").
 LIST_CONNECTOR = re.compile(r"\s*(?:,|;|&|\band\b|\bor\b)?\s*", re.IGNORECASE)
@@ -261,11 +276,14 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     A candidate is accepted when (checked in this order):
       1. the dictionary knows it AND it is written with at least min_digits
          digits: accepted anywhere, with no keyword needed;
-      2. otherwise it needs context, one of: the column is an account column;
+      2. otherwise, if it is a dashed date (DASHED_DATE), it is rejected
+         (with context, it still continues a list of accounts);
+      3. otherwise it needs context, one of: the column is an account column;
          it follows an accepted account number with only a list connector in
          between; an account keyword is just before it (with no exclude word
          in between). A known number written short ("12345") is accepted
          this way, any length; an unknown one must be min..max digits long.
+    Why rule 2 exists: see DASHED_DATE.
     Why rule 1 has a length limit: the dictionary ignores leading zeros, so
     the entry 000012345 matches "12345". Without the limit every ZIP code or
     quantity equal to a short dictionary number would be replaced.
@@ -288,17 +306,22 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             chain_end = end
             continue
 
-        # Rule 2: everything else needs context.
-        if not known and not min_digits <= len(digits) <= max_digits:
+        # Rule 2: a dashed date is never a new account number. If it has
+        # account context it is skipped but keeps a list going, so in
+        # "Accounts: 2026-01-15, 87654321" the second number is still found.
+        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        has_context = bool(column_is_account or in_list or keyword_before(
+            text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        if DASHED_DATE.fullmatch(raw):
+            chain_end = end if has_context else None
+            continue
+
+        # Rule 3: everything else needs context and (if new) the right length.
+        if (not known and not min_digits <= len(digits) <= max_digits) or not has_context:
             chain_end = None
             continue
-        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
-        if (column_is_account or in_list
-                or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude)):
-            findings.append(Finding(start, end, "account", raw, known=known))
-            chain_end = end
-        else:
-            chain_end = None
+        findings.append(Finding(start, end, "account", raw, known=known))
+        chain_end = end
 
     return findings
 
@@ -315,8 +338,9 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
 PHONE_SHAPE = re.compile(
     r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
 
-# ISO dates such as 2024-01-15. Never listed for review.
-ISO_DATE = re.compile(r"(?<![\w\-])\d{4}-\d{2}-\d{2}(?![\w\-])")
+# ISO dates such as 2024-01-15, and dashed dates with the year last
+# (01-15-2024). Never listed for review.
+ISO_DATE = re.compile(r"(?<![\w\-])(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![\w\-])")
 
 
 def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterable[str],

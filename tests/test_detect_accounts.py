@@ -82,6 +82,41 @@ def test_not_new_accounts(text):
     assert found(text) == []
 
 
+# Scenario: a date written with dashes after an account keyword, in a list
+# or under an account column header ("Account Open Date").
+# Protects: dates are never taken as NEW account numbers. Before this rule,
+# "Account opened 2026-07-12" put the date into the dictionary, after which
+# that date was replaced in every file of every later run.
+# A failure means dates are destroyed and pollute the dictionary.
+@pytest.mark.parametrize("text, column, expected", [
+    ("Account opened 2026-07-12", False, []),
+    ("Acct since 2024-01-15.", False, []),
+    ("Account closed on 2025-11-30", False, []),
+    ("Account opened 07-12-2026", False, []),
+    ("Account opened 31-12-2026", False, []),
+    ("Accounts: 87654321, 2026-01-15", False, ["87654321"]),
+    ("Accounts: 2026-01-15, 87654321", False, ["87654321"]),  # list goes on
+    ("Order 2026-01-15, 87654321", False, []),  # no context: no list
+    ("2026-07-12", True, []),
+    ("Account 87654321 opened 2026-07-12", False, ["87654321"]),
+    # Not dates, so still accounts: wrong month, wrong year, other layouts.
+    ("Account 2026-13-12", False, ["2026-13-12"]),
+    ("Account 3026-07-12", False, ["3026-07-12"]),
+    ("Acct 2024-1234-5678", False, ["2024-1234-5678"]),
+    ("Account 13-13-2026", False, ["13-13-2026"]),
+])
+def test_dashed_dates_are_not_new_accounts(text, column, expected):
+    assert found(text, column=column) == expected
+
+
+# Scenario: a dashed date that IS in the dictionary.
+# Protects: the dictionary stays authoritative: an entry is replaced
+# wherever it appears, even if it looks like a date.
+# A failure means a listed account written like a date survives.
+def test_dictionary_entry_shaped_like_a_date_is_still_found():
+    assert found("Ref 2026-07-12", known={"20260712"}) == ["2026-07-12"]
+
+
 # Scenario: an account number, then a new sentence with a phone number.
 # Protects: a list only continues through separators, not through words.
 # A failure means phone numbers after an account number get scrubbed.
