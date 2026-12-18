@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Your local settings and real data never go into git.
+settings.ini
+data/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

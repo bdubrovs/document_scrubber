@@ -1,0 +1,198 @@
+"""
+WHAT IS UNDER TEST
+    Account-number detection in scrubber/detectors.py: find_accounts,
+    keyword_before (with exclude words) and contains_keyword.
+
+HOW IT WORKS
+    Pure functions on strings. A small fake "known" set stands in for the
+    dictionary. Every number is made up.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from scrubber.detectors import contains_keyword, find_accounts, find_formatted_ssns
+
+KEYWORDS = ("account", "acct", "a/c", "routing")
+EXCLUDE = ("phone", "tel", "fax", "zip", "date", "amount", "invoice")
+KNOWN = {"12345", "23456"}  # normalised (no leading zeros)
+
+
+def found(text, column=False, known=KNOWN, min_digits=6, max_digits=17):
+    """Return the matched account strings in order."""
+    findings = find_accounts(
+        text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=min_digits,
+        max_digits=max_digits, is_known=lambda d: d.lstrip("0") in known,
+        column_is_account=column, skip=find_formatted_ssns(text))
+    return [f.text for f in findings]
+
+
+# Scenario: new account numbers right after an account keyword.
+# Protects: labelled account numbers are caught in common phrasings.
+# A failure means account numbers stay in documents.
+@pytest.mark.parametrize("text, expected", [
+    ("Account: 87654321", ["87654321"]),
+    ("Acct # 87654321", ["87654321"]),
+    ("Acct. 87654321", ["87654321"]),
+    ("acct #87654321", ["87654321"]),
+    ("Account number on file: 87654321.", ["87654321"]),
+    ("A/C 87654321", ["87654321"]),
+    ("Accounts: 87654321", ["87654321"]),
+    ("Routing 021000021", ["021000021"]),
+    ("ACCOUNT NO. 8765-4321-99", ["8765-4321-99"]),
+    ("Account 1234 5678 9012 3456", ["1234 5678 9012 3456"]),
+    ("Account Number\n87654321", ["87654321"]),
+])
+def test_new_accounts_with_keyword(text, expected):
+    assert found(text) == expected
+
+
+# Scenario: lists of account numbers after one keyword.
+# Protects: every number in "Accounts: A, B and C" is caught.
+# A failure means only the first number of a list is scrubbed.
+def test_account_lists_chain():
+    assert found("Accounts: 87654321, 76543210 and 65432109; 54321098") == [
+        "87654321", "76543210", "65432109", "54321098"]
+
+
+# Scenario: numbers that must NOT be read as new account numbers.
+# Protects: phones, dates, money, short/long numbers, unlabeled numbers and
+# numbers after exclude words are left alone.
+# A failure means ordinary data is destroyed.
+@pytest.mark.parametrize("text", [
+    "Order 87654321",                       # no account keyword
+    "Account holder phone: 5551234567",     # exclude word in between
+    "Account opened, date 20240115",        # exclude word in between
+    "Account amount 12345678",              # exclude word in between
+    "Account balance $12345678",            # currency
+    "Account balance 1234567.89",           # decimal
+    "Account balance 1,234,567",            # thousands
+    "Account opened 01/15/2024",            # slash date
+    "Account 54321",                        # too short (5 digits)
+    "Account 123456789012345678",           # too long (18 digits)
+    "Account ABC87654321",                  # glued to letters
+    "Account REF-87654321",                 # part of a code
+    "Account " + "x" * 45 + " 87654321",    # keyword too far away
+    "accountant 87654321",                  # keyword inside a word
+    "Account: ACC001. Order 87654321",      # sentence break after a replacement
+    "Account was closed by the bank 87654321",  # too many words in between
+])
+def test_not_new_accounts(text):
+    assert found(text) == []
+
+
+# Scenario: a date written with dashes after an account keyword, in a list
+# or under an account column header ("Account Open Date").
+# Protects: dates are never taken as NEW account numbers. Before this rule,
+# "Account opened 2026-07-12" put the date into the dictionary, after which
+# that date was replaced in every file of every later run.
+# A failure means dates are destroyed and pollute the dictionary.
+@pytest.mark.parametrize("text, column, expected", [
+    ("Account opened 2026-07-12", False, []),
+    ("Acct since 2024-01-15.", False, []),
+    ("Account closed on 2025-11-30", False, []),
+    ("Account opened 07-12-2026", False, []),
+    ("Account opened 31-12-2026", False, []),
+    ("Accounts: 87654321, 2026-01-15", False, ["87654321"]),
+    ("Accounts: 2026-01-15, 87654321", False, ["87654321"]),  # list goes on
+    ("Order 2026-01-15, 87654321", False, []),  # no context: no list
+    ("2026-07-12", True, []),
+    ("Account 87654321 opened 2026-07-12", False, ["87654321"]),
+    # Not dates, so still accounts: wrong month, wrong year, other layouts.
+    ("Account 2026-13-12", False, ["2026-13-12"]),
+    ("Account 3026-07-12", False, ["3026-07-12"]),
+    ("Acct 2024-1234-5678", False, ["2024-1234-5678"]),
+    ("Account 13-13-2026", False, ["13-13-2026"]),
+])
+def test_dashed_dates_are_not_new_accounts(text, column, expected):
+    assert found(text, column=column) == expected
+
+
+# Scenario: a dashed date that IS in the dictionary.
+# Protects: the dictionary stays authoritative: an entry is replaced
+# wherever it appears, even if it looks like a date.
+# A failure means a listed account written like a date survives.
+def test_dictionary_entry_shaped_like_a_date_is_still_found():
+    assert found("Ref 2026-07-12", known={"20260712"}) == ["2026-07-12"]
+
+
+# Scenario: an account number, then a new sentence with a phone number.
+# Protects: a list only continues through separators, not through words.
+# A failure means phone numbers after an account number get scrubbed.
+def test_phone_after_account_is_left_alone():
+    assert found("Account: 87654321. Call 5551234567") == ["87654321"]
+
+
+# Scenario: "Account 12345678 2024" (number followed by a year).
+# Protects: spaces only join 4-digit groups, so the year isn't swallowed.
+# A failure means unrelated numbers after an account get scrubbed.
+def test_space_does_not_join_unrelated_number():
+    assert found("Account 87654321 2024") == ["87654321"]
+
+
+# Scenario: a number already in the dictionary, with no keyword at all.
+# Protects: known numbers written with at least min_digits digits are caught
+# anywhere, in any written form; written short, they need context.
+# A failure means a known account survives because it wasn't labelled.
+@pytest.mark.parametrize("text, expected", [
+    ("Ref 000012345 attached", ["000012345"]),
+    ("Ref 12345 attached", []),
+    ("Ref 0000-12345 attached", ["0000-12345"]),
+    ("12345 and 000023456", ["000023456"]),
+])
+def test_known_accounts_found_anywhere(text, expected):
+    assert found(text) == expected
+
+
+# Scenario: a cell under an "Account Number" column header.
+# Protects: account columns are caught without a keyword in each cell.
+# A failure means whole account columns survive in spreadsheets.
+def test_column_hint():
+    assert found("87654321", column=True) == ["87654321"]
+    assert found("87", column=True) == []  # still needs the right length
+
+
+# Scenario: a formatted SSN next to an account keyword.
+# Protects: SSN spans are skipped by the account finder.
+# A failure means one value is replaced twice or as the wrong kind.
+def test_ssn_span_is_skipped():
+    assert found("Account SSN 123-45-6789") == []
+
+
+# Scenario: custom length range from settings.
+# Protects: min_digits/max_digits are honoured.
+# A failure means the settings have no effect.
+def test_length_range_from_settings():
+    assert found("Account 1234", min_digits=4) == ["1234"]
+    assert found("Account 87654321", max_digits=7) == []
+
+
+# Scenario: header text checks.
+# Protects: contains_keyword matches whole words, ignoring case.
+# A failure means column hints fire on wrong headers or miss right ones.
+def test_contains_keyword():
+    assert contains_keyword("Customer ACCOUNT Number", KEYWORDS)
+    assert not contains_keyword("Accountant", KEYWORDS)
+    assert contains_keyword("Bank A/C", KEYWORDS)
+
+
+# Scenario: short dictionary entries (000012345 matches "12345") in ordinary
+# text such as ZIP codes and quantities.
+# Protects: a known number written with fewer than min_digits digits is only
+# replaced with account context, and exclude words still apply.
+# A failure means ZIP codes and quantities are silently replaced with IDs.
+def test_short_known_numbers_need_context():
+    known = {"12345", "100"}
+    assert found("Ship to zip 12345, qty 100 units", known=known) == []
+    assert found("Account 12345", known=known) == ["12345"]
+    assert found("Account zip 12345", known=known) == []
+    assert found("Ref 000012345", known=known) == ["000012345"]
+
+
+# Scenario: "No." written right before the number, and decimals.
+# Protects: a period after a word is allowed; a period after a digit is not.
+# A failure means "Account No.98765432" survives, or decimals get scrubbed.
+def test_period_before_number():
+    assert found("Account No.98765432") == ["98765432"]
+    assert found("Account balance 1.98765432") == []
