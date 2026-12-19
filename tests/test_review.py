@@ -126,6 +126,18 @@ def test_duplicates_listed_once(scrubber):
     assert [i.location for i in items] == ["body, paragraph 1", "body, paragraph 2"]
 
 
+# Scenario: one number written with and without leading zeros at the same
+# location ("ref 99887766 (0099887766)").
+# Protects: it is listed once, as it is one account number; other
+# locations still list it.
+# A failure means the review list shows one account as two numbers.
+def test_leading_zero_forms_listed_once(scrubber):
+    scrubber.scrub("ref 99887766 (0099887766)", "row 2")
+    scrubber.scrub("ref 0099887766", "row 3")
+    items, _ = scrubber.take_review()
+    assert items == [ReviewItem("99887766", "row 2"), ReviewItem("0099887766", "row 3")]
+
+
 # Scenario: a column headed with an exclude word ("Phone", "Amount").
 # Protects: numbers in such columns are not listed.
 # A failure means whole phone or amount columns flood the list.

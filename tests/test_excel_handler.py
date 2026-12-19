@@ -91,6 +91,22 @@ def test_unlabelled_copy_fails_safe(tmp_path, scrubber):
     assert not (tmp_path / "out.xlsx").exists()
 
 
+# Scenario: as above, but the unlabelled copy is written without the
+# leading zeros the labelled one has (Excel drops them from number cells).
+# Protects: the post-save check treats 123456 and 000123456 as one account.
+# A failure means the same account ships readable in another format.
+def test_unlabelled_copy_without_zeros_fails_safe(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    wb.active.append(["Plain"])
+    wb.active.append([123456])
+    other = wb.create_sheet("Second")
+    other.append(["Acct"])
+    other.append(["000123456"])
+    with pytest.raises(ValueError, match="still readable"):
+        run(tmp_path, scrubber, wb)
+    assert not (tmp_path / "out.xlsx").exists()
+
+
 # Scenario: bold font, column width and a fill on scrubbed cells.
 # Protects: formatting is kept.
 # A failure means scrubbed workbooks lose their look.
