@@ -1,7 +1,7 @@
 ---
-pr: TBD
+pr: 5
 title: Account numbers compared ignoring leading zeros everywhere
-commits: [4205807]
+commits: [4205807, 7e9ede5, d198a00]
 areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/safety.py, scrubber/scrub.py, README.md]
 resolves: []
 ---
@@ -14,11 +14,11 @@ resolves: []
 - Before the fix, `leftover_reason` returned None for `ref 123456` after `000123456` was replaced (reproduced by hand).
 
 ## Check before merge to main
-- [ ] **RC-4-01** · verify: manual · areas: dictionary, excel
+- [ ] **RC-5-01** · verify: manual · areas: dictionary, excel
   **What:** a real dictionary whose numbers Excel stored without zeros still matches padded statements.
   **How:** with a dictionary row stored as a number (`12345678`), scrub a real statement that writes it `0012345678` and one that writes `12345678`.
   **Expected:** both show the same Account ID; no new dictionary row is added.
-- [ ] **RC-4-02** · verify: manual · areas: last3, safety
+- [ ] **RC-5-02** · verify: manual · areas: last3, safety
   **What:** last3 mode refuses a file that keeps the account in another zero form.
   **How:** in last3 mode, scrub a .docx with `Account 0087654321` in one paragraph and `87654321` alone in another.
   **Expected:** the file is reported FAILED with "a replaced account value is still readable"; nothing is written for it.
