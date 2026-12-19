@@ -1,5 +1,5 @@
 ---
-pr: TBD
+pr: 4
 title: Account dictionary template to fill in with known accounts
 commits: [2a59f45]
 areas: [accounts.template.xlsx, README.md, settings.example.ini, tests/test_dictionary.py]
