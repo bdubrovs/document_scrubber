@@ -281,7 +281,7 @@ def test_cli_lists_only_unknown_numbers(tmp_path, capsys):
                       ("Ref 55443322.csv", "row 2, column A (note)", "*****766")]
     out = capsys.readouterr().out
     assert "87654321" not in out and "99887766" not in out
-    assert ("87654321", "ACC004") in read_dictionary(tmp_path / "accounts.xlsx")
+    assert ("87654321", "ACCT0004") in read_dictionary(tmp_path / "accounts.xlsx")
 
 
 # Scenario: the CSV report from the command line.

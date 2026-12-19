@@ -53,7 +53,7 @@ from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = Path(__file__).resolve().parent / "offline_guard"
 SEED = 20261218
-KNOWN_IDS = {"000012345": "ACC001", "000023456": "ACC002", "000034567": "ACC003"}
+KNOWN_IDS = {"000012345": "ACCT0001", "000023456": "ACCT0002", "000034567": "ACCT0003"}
 
 
 # --------------------------------------------------------------- the corpus
@@ -365,7 +365,7 @@ def test_ids_are_consistent_across_files(corpus):
     assert rows[:3] == SAMPLE_ROWS
     ids = dictionary_ids(corpus.root / "accounts.xlsx")
     assert sorted(str(n) for n, _ in rows[3:]) == sorted(corpus.accounts)
-    assert sorted(i for _, i in rows[3:]) == [f"ACC{n:03d}" for n in range(4, len(rows) + 1)]
+    assert sorted(i for _, i in rows[3:]) == [f"ACCT{n:04d}" for n in range(4, len(rows) + 1)]
     assert len(list(corpus.root.glob("accounts.backup-*.xlsx"))) == 1
 
     with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:

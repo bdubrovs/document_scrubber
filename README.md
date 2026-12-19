@@ -6,7 +6,7 @@ to the internet. Your original files are never changed; scrubbed copies go to
 an output folder.
 
 - SSNs become `XXX-XX-XXXX`.
-- Account numbers become their ID from your Excel dictionary (`ACC001`).
+- Account numbers become their ID from your Excel dictionary (`ACCT0001`).
   New account numbers get the next ID, which is added to the dictionary. You
   can choose to keep only the last 3 digits (`*****789`) instead.
 - Every change is listed on screen, with the original numbers masked.
@@ -175,16 +175,19 @@ other columns are ignored):
 
 | Account Number | Account ID |
 |---|---|
-| 000012345 | ACC001 |
-| 000023456 | ACC002 |
-| 000034567 | ACC003 |
+| 000012345 | ACCT0001 |
+| 000023456 | ACCT0002 |
+| 000034567 | ACCT0003 |
 
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
-- **New numbers** get the next ID in the same pattern (`ACC004`) and are added
-  as new rows at the bottom, stored as text so their leading zeros stay.
-  Existing rows are never changed.
+- **New numbers** always get an ID of the form `ACCT####`: `ACCT` plus the
+  next number after the highest `ACCT` ID already in the file (`ACCT0004`).
+  IDs you typed in another format (`ACC001`, `CUST-7`) are kept as they are
+  and don't affect the numbering. Past `ACCT9999` the number gets longer
+  (`ACCT10000`). New numbers are added as new rows at the bottom, stored
+  as text so their leading zeros stay. Existing rows are never changed.
 - The same new number found in several files gets **one** ID. Every file
   is read once before any is written, so once a number is labelled as an
   account anywhere, every copy of it in every file is replaced, even
@@ -223,12 +226,15 @@ real files never go into git.
 | | `keywords` | `account, acct, a/c, routing` | Words marking an account number |
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
 | | `min_digits` / `max_digits` | `6` / `17` | Length range for new account numbers |
-| | `new_id_prefix` / `new_id_digits` | `ACC` / `3` | ID format, only for an empty dictionary |
 | | `backup_dictionary` | `yes` | Back up before adding rows |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the report |
 | | `review_numbers` | `yes` | List long numbers left unchanged, for review |
+
+The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
+new IDs are always `ACCT####`. A settings file that still has them loads
+fine; their values are ignored.
 
 A misspelled setting or bad value stops the run and names the setting.
 
@@ -238,13 +244,13 @@ A misspelled setting or bad value stops the run and names the setting.
 Scrubbing 3 files with settings.ini (dictionary: data/accounts.xlsx)
 
 statements.xlsx
-  Sheet1!B4  account  ******345   -> ACC001
-  Sheet2!C9  account  *****891    -> ACC004  (new, added to dictionary)
+  Sheet1!B4  account  ******345   -> ACCT0001
+  Sheet2!C9  account  *****891    -> ACCT0004  (new, added to dictionary)
   Sheet1!E4  SSN      ***-**-6789 -> XXX-XX-XXXX
 
 letter.docx
   body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
-  body, table 1, row 2, cell 2  account  ******345   -> ACC001
+  body, table 1, row 2, cell 2  account  ******345   -> ACCT0001
 
   Long numbers left unchanged (check whether any are account numbers):
     body, paragraph 7  *****432

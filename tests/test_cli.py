@@ -115,15 +115,15 @@ def test_full_run(ws, capsys):
         for original in ORIGINALS:
             assert original not in text, f"{original} left in {path.name}"
 
-    assert "Ann,ACC001,XXX-XX-XXXX\nBob,ACC004,XXX-XX-XXXX" in (ws.out / "clients.csv").read_text()
-    assert "ACC004" in output_text(ws.out / "report.pdf")
-    assert "ACC002" in output_text(ws.out / "letter.docx")
-    assert read_dictionary(ws.dictionary) == SAMPLE_ROWS + [("87654321", "ACC004")]
+    assert "Ann,ACCT0001,XXX-XX-XXXX\nBob,ACCT0004,XXX-XX-XXXX" in (ws.out / "clients.csv").read_text()
+    assert "ACCT0004" in output_text(ws.out / "report.pdf")
+    assert "ACCT0002" in output_text(ws.out / "letter.docx")
+    assert read_dictionary(ws.dictionary) == SAMPLE_ROWS + [("87654321", "ACCT0004")]
     assert len(list(ws.root.glob("accounts.backup-*.xlsx"))) == 1
     ws.assert_inputs_unchanged()
 
     assert "readme.txt   SKIPPED: unsupported file type" in out
-    assert "row 2, column B (Account Number)  account  ******345   -> ACC001" in out
+    assert "row 2, column B (Account Number)  account  ******345   -> ACCT0001" in out
     assert "(new, added to dictionary)" in out
     assert "Summary: 4 scrubbed, 1 skipped | " in out
     assert "Dictionary: 1 new row added to" in out
@@ -166,7 +166,7 @@ def test_options(ws, capsys):
     assert "078-05-1120" in report.read_text()
     assert ws.run("--quiet", "--out", str(ws.root / "q")) == 0
     out = capsys.readouterr().out
-    assert out.startswith("Summary:") and "ACC001" not in out
+    assert out.startswith("Summary:") and "ACCT0001" not in out
 
 
 # Scenario: settings.ini says show_originals = yes, but --no-show-originals
@@ -273,7 +273,7 @@ def test_sensitive_file_and_folder_names(ws, capsys):
     report = ws.root / "r.csv"
     assert ws.run("--report", str(report)) == 0
     out = capsys.readouterr().out
-    assert (ws.out / "Acct ACC004" / "Bob XXX-XX-XXXX.csv").exists()
+    assert (ws.out / "Acct ACCT0004" / "Bob XXX-XX-XXXX.csv").exists()
     for original in ("234-56-7890", "87654321"):
         assert original not in out and original not in report.read_text()
     assert "folder name" in out and "file name" in out
@@ -405,7 +405,7 @@ def test_name_scrubbed_after_discovery(ws, capsys):
     out = capsys.readouterr().out
     assert "98765432" not in out
     assert not [p for p in ws.out.rglob("*") if "98765432" in p.name]
-    assert (ws.out / "Statement ACC004.csv").exists() or (ws.out / "Statement ACC005.csv").exists()
+    assert (ws.out / "Statement ACCT0004.csv").exists() or (ws.out / "Statement ACCT0005.csv").exists()
 
 
 # Scenario: --out points at an existing file, or at a folder that can't be
@@ -465,8 +465,8 @@ def test_joined_ssn_and_clashing_names(ws, capsys):
 # dictionary still matches it.
 # A failure means "Acct 0000-12345.csv" keeps its account number.
 @pytest.mark.parametrize("name, expected", [
-    ("Acct 0000-12345.csv", "Acct ACC001.csv"),
-    ("Acct_0000-12345.csv", "Acct_ACC001.csv"),
+    ("Acct 0000-12345.csv", "Acct ACCT0001.csv"),
+    ("Acct_0000-12345.csv", "Acct_ACCT0001.csv"),
     ("SSN-123-45-6789.csv", "SSN-XXX-XX-XXXX.csv"),
 ])
 def test_dashed_numbers_in_names(ws, capsys, name, expected):

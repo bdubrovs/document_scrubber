@@ -100,7 +100,7 @@ def read_dictionary(path: Path):
     return rows
 
 
-SAMPLE_ROWS = [("000012345", "ACC001"), ("000023456", "ACC002"), ("000034567", "ACC003")]
+SAMPLE_ROWS = [("000012345", "ACCT0001"), ("000023456", "ACCT0002"), ("000034567", "ACCT0003")]
 
 
 @pytest.fixture

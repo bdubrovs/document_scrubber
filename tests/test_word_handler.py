@@ -52,8 +52,8 @@ def test_number_split_across_runs(tmp_path, scrubber):
     p.add_run(" is closed.").italic = True
     out, result, path = run(tmp_path, scrubber, d)
     para = out.paragraphs[0]
-    assert para.text == "Account ACC001 is closed."
-    assert para.runs[1].bold and para.runs[1].text == "ACC001"
+    assert para.text == "Account ACCT0001 is closed."
+    assert para.runs[1].bold and para.runs[1].text == "ACCT0001"
     assert para.runs[3].italic
     assert "000012345" not in zip_text(path) and "12345" not in zip_text(path)
     assert result.replacements[0].location == "body, paragraph 1"
@@ -68,7 +68,7 @@ def test_several_findings_one_paragraph(tmp_path, scrubber):
     p.add_run("05-1120 and acct 0000")
     p.add_run("23456 end")
     out, _, _ = run(tmp_path, scrubber, d)
-    assert out.paragraphs[0].text == "SSN XXX-XX-XXXX and acct ACC002 end"
+    assert out.paragraphs[0].text == "SSN XXX-XX-XXXX and acct ACCT0002 end"
 
 
 # Scenario: a table with an "Account Number" header column.
@@ -82,10 +82,10 @@ def test_table_header_hint(tmp_path, scrubber):
     table.cell(2, 0).text, table.cell(2, 1).text = "87654321", "12345"
     out, result, _ = run(tmp_path, scrubber, d)
     t = out.tables[0]
-    assert t.cell(1, 1).text == "ACC004"
-    assert t.cell(2, 1).text == "ACC001"
+    assert t.cell(1, 1).text == "ACCT0004"
+    assert t.cell(2, 1).text == "ACCT0001"
     # Same number in the Name column is now known, so it is replaced too.
-    assert t.cell(2, 0).text == "ACC004"
+    assert t.cell(2, 0).text == "ACCT0004"
     assert result.replacements[0].location == "body, table 1, row 2, cell 2"
 
 
@@ -101,8 +101,8 @@ def test_headers_footers_comments_properties(tmp_path, scrubber):
     d.core_properties.title = "Statement for acct 000023456"
     out, result, path = run(tmp_path, scrubber, d)
     assert out.sections[0].header.paragraphs[0].text == "SSN XXX-XX-XXXX"
-    assert out.sections[0].footer.paragraphs[0].text == "acct ACC001"
-    assert out.core_properties.title == "Statement for acct ACC002"
+    assert out.sections[0].footer.paragraphs[0].text == "acct ACCT0001"
+    assert out.core_properties.title == "Statement for acct ACCT0002"
     raw = zip_text(path)
     for original in ("078-05-1120", "000012345", "123-45-6789", "000023456"):
         assert original not in raw
@@ -149,7 +149,7 @@ def test_nested_paragraph(tmp_path, scrubber):
     outer._p.append(holder)
     _, result, path = run(tmp_path, scrubber, d)
     raw = zip_text(path)
-    assert "Outer acct ACC001" in raw and "Inner SSN XXX-XX-XXXX" in raw
+    assert "Outer acct ACCT0001" in raw and "Inner SSN XXX-XX-XXXX" in raw
     assert len(result.replacements) == 2
 
 

@@ -99,7 +99,7 @@ def test_found_whole_is_fast_on_big_inputs():
 def test_leftover_reason():
     replaced = [record("account", "87654321"), record("ssn", "078-05-1120"),
                 record("account", "12345")]
-    assert leftover_reason(["ACC004 XXX-XX-XXXX ZIP 12345"], replaced, 6) is None
+    assert leftover_reason(["ACCT0004 XXX-XX-XXXX ZIP 12345"], replaced, 6) is None
     assert leftover_reason(["still 87654321"], replaced, 6) == "a replaced account value is still readable"
     assert leftover_reason(["078-05-1120 87654321"], replaced, 6) == \
         "a replaced account value is still readable"
