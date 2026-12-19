@@ -67,7 +67,7 @@ def test_text_redacted_and_replaced(tmp_path, scrubber):
     text = all_text(target)
     for original in ("078-05-1120", "000012345", "87654321"):
         assert original not in text
-    for replacement in ("XXX-XX-XXXX", "ACCT0001", "ACCT0004"):
+    for replacement in ("XXX-XX-XXXX", "ACCT1", "ACCT4"):
         assert replacement in text
     assert "555-123-4567" in text and "Call" in text
     assert [r.location for r in result.replacements] == ["page 1", "page 1", "page 2"]
@@ -101,9 +101,9 @@ def test_fields_notes_bookmarks_properties(tmp_path, scrubber):
     source = make_pdf(tmp_path / "in.pdf", ["Cover"], extra)
     target, result = run(tmp_path, scrubber, source)
     doc = pymupdf.open(target)
-    assert next(doc[0].widgets()).field_value == "ACCT0002"
+    assert next(doc[0].widgets()).field_value == "ACCT2"
     assert next(doc[0].annots()).info["content"] == "SSN XXX-XX-XXXX"
-    assert doc.get_toc()[0][1] == "Acct ACCT0001"
+    assert doc.get_toc()[0][1] == "Acct ACCT1"
     assert doc.metadata["title"] == "SSN XXX-XX-XXXX" and doc.metadata["author"] == "Pat"
     doc.close()
     raw = target.read_bytes()
@@ -173,7 +173,7 @@ def test_verify_deletes_unsafe_output(tmp_path):
 # A failure means valid outputs are deleted.
 def test_verify_whole_numbers_only(tmp_path):
     target = make_pdf(tmp_path / "out.pdf", ["Order 90000123456 and zip 12345"])
-    pdf_handler._verify(target, [Replacement("account", "000012345", "ACCT0001", "page 1")], 6)
+    pdf_handler._verify(target, [Replacement("account", "000012345", "ACCT1", "page 1")], 6)
     assert target.exists()
 
 
@@ -208,7 +208,7 @@ def test_side_channels(tmp_path, scrubber):
     doc = pymupdf.open(target)
     assert doc[0].get_links()[0]["uri"] == "https://x/?ssn=XXX-XX-XXXX"
     info = next(doc[0].annots()).info
-    assert info["title"] == "SSN XXX-XX-XXXX" and info["subject"] == "acct ACCT0002"
+    assert info["title"] == "SSN XXX-XX-XXXX" and info["subject"] == "acct ACCT2"
     assert "567-89-0123" not in doc.get_xml_metadata()
     doc.close()
     assert "1 attached file(s) inside the PDF were NOT scrubbed" in result.warnings

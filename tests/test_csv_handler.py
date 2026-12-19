@@ -46,8 +46,8 @@ def test_basic_round_trip(tmp_path, scrubber):
     out, result = run(tmp_path, scrubber, data)
     rows = list(csv.reader(io.StringIO(out.decode())))
     assert rows[0] == ["Name", "Account Number", "SSN", "Notes", "Phone"]
-    assert rows[1] == ["Ann", "ACCT0001", "XXX-XX-XXXX", "Paid, acct ACCT0004", "555-123-4567"]
-    assert rows[2] == ["Bob", "ACCT0005", "XXX-XX-XXXX", "none", "555-765-4321"]
+    assert rows[1] == ["Ann", "ACCT1", "XXX-XX-XXXX", "Paid, acct ACCT4", "555-123-4567"]
+    assert rows[2] == ["Bob", "ACCT5", "XXX-XX-XXXX", "none", "555-765-4321"]
     locations = [r.location for r in result.replacements]
     assert locations[0] == "row 2, column B (Account Number)"
     assert len(result.replacements) == 5
@@ -59,7 +59,7 @@ def test_basic_round_trip(tmp_path, scrubber):
 def test_semicolon_crlf_bom(tmp_path, scrubber):
     data = "﻿Account;Name\r\n000012345;Zoë\r\n".encode("utf-8")
     out, _ = run(tmp_path, scrubber, data)
-    assert out == "﻿Account;Name\r\nACCT0001;Zoë\r\n".encode("utf-8")
+    assert out == "﻿Account;Name\r\nACCT1;Zoë\r\n".encode("utf-8")
 
 
 # Scenario: a Windows-1252 file with accented characters.
@@ -68,7 +68,7 @@ def test_semicolon_crlf_bom(tmp_path, scrubber):
 def test_cp1252_kept(tmp_path, scrubber):
     data = "Name,Acct\nJosé,000023456\n".encode("cp1252")
     out, _ = run(tmp_path, scrubber, data)
-    assert out.decode("cp1252") == "Name,Acct\nJosé,ACCT0002\n"
+    assert out.decode("cp1252") == "Name,Acct\nJosé,ACCT2\n"
 
 
 # Scenario: bytes that are not valid UTF-8 or Windows-1252.
@@ -77,7 +77,7 @@ def test_cp1252_kept(tmp_path, scrubber):
 def test_latin1_fallback(tmp_path, scrubber):
     data = b"Acct,X\n000012345,\x81\n"
     out, _ = run(tmp_path, scrubber, data)
-    assert out == b"Acct,X\nACCT0001,\x81\n"
+    assert out == b"Acct,X\nACCT1,\x81\n"
 
 
 # Scenario: an empty file and a header-only file.

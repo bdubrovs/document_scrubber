@@ -144,7 +144,7 @@ def _parse_ssn_replacement(raw: str) -> str:
 
 # Settings that no longer do anything but are still accepted, so settings
 # files written for older versions keep loading. Their values are ignored,
-# not checked. New dictionary IDs are always ACCT#### (see dictionary.py),
+# not checked. New dictionary IDs are always ACCT1, ACCT2 ... (see dictionary.py),
 # so the ID format can't be set any more.
 _RETIRED: Dict[str, tuple] = {
     "accounts": ("new_id_prefix", "new_id_digits"),

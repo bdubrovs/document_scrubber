@@ -6,7 +6,7 @@ to the internet. Your original files are never changed; scrubbed copies go to
 an output folder.
 
 - SSNs become `XXX-XX-XXXX`.
-- Account numbers become their ID from your Excel dictionary (`ACCT0001`).
+- Account numbers become their ID from your Excel dictionary (`ACCT1`).
   New account numbers get the next ID, which is added to the dictionary. You
   can choose to keep only the last 3 digits (`*****789`) instead.
 - Every change is listed on screen, with the original numbers masked.
@@ -175,9 +175,9 @@ other columns are ignored):
 
 | Account Number | Account ID |
 |---|---|
-| 000012345 | ACCT0001 |
-| 000023456 | ACCT0002 |
-| 000034567 | ACCT0003 |
+| 000012345 | ACCT1 |
+| 000023456 | ACCT2 |
+| 000034567 | ACCT3 |
 
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
@@ -187,11 +187,12 @@ other columns are ignored):
   readable written another way (`123456`, `0000123456`, `000-123456`; 6+
   digits). The review list shows one number written two ways in one place
   only once.
-- **New numbers** always get an ID of the form `ACCT####`: `ACCT` plus the
-  next number after the highest `ACCT` ID already in the file (`ACCT0004`).
-  IDs you typed in another format (`ACC001`, `CUST-7`) are kept as they are
-  and don't affect the numbering. Past `ACCT9999` the number gets longer
-  (`ACCT10000`). New numbers are added as new rows at the bottom, stored
+- **New numbers** always get an ID of `ACCT` plus a plain number with no
+  leading zeros (`ACCT1`, `ACCT2` ... `ACCT10`), counting on from the highest
+  `ACCT` number already in the file (`ACCT4` after `ACCT3`). Zero-padded
+  `ACCT` IDs you typed count by their number (`ACCT0005` is 5). IDs in
+  another format (`ACC001`, `CUST-7`) are kept as they are and don't affect
+  the numbering. New numbers are added as new rows at the bottom, stored
   as text so their leading zeros stay. Existing rows are never changed.
 - The same new number found in several files gets **one** ID. Every file
   is read once before any is written, so once a number is labelled as an
@@ -238,8 +239,8 @@ real files never go into git.
 | | `review_numbers` | `yes` | List long numbers left unchanged, for review |
 
 The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
-new IDs are always `ACCT####`. A settings file that still has them loads
-fine; their values are ignored.
+new IDs are always `ACCT1`, `ACCT2` and so on. A settings file that still
+has them loads fine; their values are ignored.
 
 A misspelled setting or bad value stops the run and names the setting.
 
@@ -249,13 +250,13 @@ A misspelled setting or bad value stops the run and names the setting.
 Scrubbing 3 files with settings.ini (dictionary: data/accounts.xlsx)
 
 statements.xlsx
-  Sheet1!B4  account  ******345   -> ACCT0001
-  Sheet2!C9  account  *****891    -> ACCT0004  (new, added to dictionary)
+  Sheet1!B4  account  ******345   -> ACCT1
+  Sheet2!C9  account  *****891    -> ACCT4  (new, added to dictionary)
   Sheet1!E4  SSN      ***-**-6789 -> XXX-XX-XXXX
 
 letter.docx
   body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
-  body, table 1, row 2, cell 2  account  ******345   -> ACCT0001
+  body, table 1, row 2, cell 2  account  ******345   -> ACCT1
 
   Long numbers left unchanged (check whether any are account numbers):
     body, paragraph 7  *****432

@@ -27,11 +27,11 @@ def scrubber(make_settings, dictionary_path):
 def test_mixed_text(scrubber):
     text = "SSN 078-05-1120, acct 000012345, account 87654321 (call 555-123-4567)."
     out, records = scrubber.scrub(text, "p1")
-    assert out == "SSN XXX-XX-XXXX, acct ACCT0001, account ACCT0004 (call 555-123-4567)."
+    assert out == "SSN XXX-XX-XXXX, acct ACCT1, account ACCT4 (call 555-123-4567)."
     assert [(r.kind, r.original, r.replacement, r.new_id) for r in records] == [
         ("ssn", "078-05-1120", "XXX-XX-XXXX", False),
-        ("account", "000012345", "ACCT0001", False),
-        ("account", "87654321", "ACCT0004", True),
+        ("account", "000012345", "ACCT1", False),
+        ("account", "87654321", "ACCT4", True),
     ]
     assert all(r.location == "p1" for r in records)
 
@@ -58,10 +58,10 @@ def test_idempotent(scrubber):
 # A failure means known accounts are reported as SSNs.
 def test_dictionary_beats_bare_ssn(make_settings, tmp_path):
     from tests.conftest import write_dictionary
-    path = write_dictionary(tmp_path / "d2.xlsx", [("123456789", "ACCT0001")])
+    path = write_dictionary(tmp_path / "d2.xlsx", [("123456789", "ACCT1")])
     s = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
     out, records = s.scrub("SSN 123456789", "x")
-    assert out == "SSN ACCT0001" and records[0].kind == "account"
+    assert out == "SSN ACCT1" and records[0].kind == "account"
 
 
 # Scenario: account keyword and SSN keyword both before a 9-digit number.
@@ -77,7 +77,7 @@ def test_bare_ssn_beats_new_account(scrubber):
 # Protects: header hints mark plain cell values; exclude words cancel.
 # A failure means spreadsheet columns are missed or wrongly scrubbed.
 def test_column_headers(scrubber):
-    assert scrubber.scrub("87654321", "x", column_header="Account Number")[0] == "ACCT0004"
+    assert scrubber.scrub("87654321", "x", column_header="Account Number")[0] == "ACCT4"
     assert scrubber.scrub("123456789", "x", column_header="SSN")[0] == "XXX-XX-XXXX"
     assert scrubber.scrub("5551234567", "x", column_header="Account Phone")[0] == "5551234567"
     assert scrubber.scrub("76543210", "x", column_header="Order")[0] == "76543210"

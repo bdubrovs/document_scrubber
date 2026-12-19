@@ -11,7 +11,7 @@ DATA FLOW
       -> detectors.py finds SSNs and account numbers
       -> each finding gets its replacement:
            SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
-           account, dictionary -> its dictionary ID (ACCT0001), new IDs added
+           account, dictionary -> its dictionary ID (ACCT1), new IDs added
            account, last3      -> every digit but the last 3 masked (****789)
       -> the text is rebuilt from the end backwards (so earlier positions
          stay valid), and a Replacement record is returned for each change

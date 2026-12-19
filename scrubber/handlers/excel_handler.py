@@ -22,7 +22,7 @@ DATA FLOW
          output is deleted
 
 KEY RULES
-    * A replaced number becomes text ("ACCT0001"), since an ID isn't a number.
+    * A replaced number becomes text ("ACCT1"), since an ID isn't a number.
     * Under an SSN header, a number with fewer than 9 digits gets its leading
       zeros back first (Excel turns 012345678 into 12345678).
     * A renamed sheet keeps a valid Excel name (31 characters, no * ? / \\ [ ] :).

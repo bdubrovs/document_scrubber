@@ -9,8 +9,8 @@ WHERE IT SITS
 DATA FLOW
     accounts.xlsx (first sheet, header row 1: "Account Number", "Account ID")
       -> load(): every row checked, numbers normalised, lookup table built
-      -> id_for(): known number -> its ID; new number -> next ACCT#### ID
-         (ACCT0004), remembered in memory only
+      -> id_for(): known number -> its ID; new number -> next ACCT ID
+         (ACCT4), remembered in memory only
       -> save(): backup copy, then new rows appended and the file replaced
          in one step
 
@@ -18,12 +18,13 @@ KEY RULES
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
-    * New IDs are always ACCT plus at least 4 digits (ACCT0001, ACCT0002 ...),
-      whatever the file's other IDs look like. Numbering continues after the
-      highest ACCT number already in the file (any case, any width:
-      acct12 counts as 12), so an ID is never reused. IDs in other formats
-      (ACC001, CUST-7) are kept as they are and don't affect the numbering.
-      Past ACCT9999 the number just gets longer (ACCT10000).
+    * New IDs are always ACCT plus a plain number with no leading zeros
+      (ACCT1, ACCT2 ... ACCT10), whatever the file's other IDs look like.
+      Numbering continues after the highest ACCT number already in the
+      file (any case, any zero padding: acct12 and ACCT0012 both count as
+      12), so an ID never repeats a number already used. IDs in other
+      formats (ACC001, CUST-7) are kept as they are and don't affect the
+      numbering.
     * Existing rows are never changed or reordered; new rows are appended.
     * New numbers are written as text so their leading zeros survive.
     * Problems in the file (missing columns, one number with two IDs, one ID
@@ -64,11 +65,10 @@ from scrubber.detectors import account_key, digits_only
 NUMBER_HEADER = "account number"
 ID_HEADER = "account id"
 
-# Every ID this program adds is ID_PREFIX plus ID_DIGITS digits: ACCT0001.
+# Every ID this program adds is ID_PREFIX plus a plain number: ACCT1.
 ID_PREFIX = "ACCT"
-ID_DIGITS = 4
 
-# An ID in that format, in any case and width: "ACCT0012" -> "0012".
+# An ACCT ID in any case and zero padding: "ACCT0012" -> "0012".
 _ACCT_ID = re.compile(rf"^{ID_PREFIX}(\d+)$", re.IGNORECASE)
 
 
@@ -139,7 +139,7 @@ class AccountDictionary:
     def load(cls, path: Path) -> "AccountDictionary":
         """Read and check the dictionary file.
 
-        New IDs will be ACCT####, after the highest ACCT number in the file.
+        New IDs will be ACCT<n>, after the highest ACCT number in the file.
         Raises DictionaryError (or DictionaryLockedError) on any problem.
         """
         path = Path(path)
@@ -228,7 +228,7 @@ class AccountDictionary:
         if key in self._ids_by_key:
             return self._ids_by_key[key], key in self._new_keys
         # Never a reused ID: numbering starts past every ACCT ID in the
-        # file (any case or width), and other IDs can't look like ACCT####.
+        # file (any case or padding), and other IDs can't look like ACCT<n>.
         new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._new_keys.add(key)
@@ -237,7 +237,7 @@ class AccountDictionary:
         return new_id, True
 
     def _make_id(self) -> str:
-        new_id = f"{ID_PREFIX}{self._next_number:0{ID_DIGITS}d}"
+        new_id = f"{ID_PREFIX}{self._next_number}"
         self._next_number += 1
         return new_id
 
