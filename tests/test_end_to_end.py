@@ -1,0 +1,682 @@
+"""
+WHAT IS UNDER TEST
+    The whole tool as a person uses it: the real programs started as
+    separate processes (`python -m scrubber` and `python -m scrubber.ui`),
+    run over a realistic set of files of every supported type, with no
+    shortcuts into the code. These are the release checks for merging dev
+    into main.
+
+HOW IT WORKS
+    * build_corpus() writes, into tmp_path, a seeded (repeatable) set of
+      made-up client records spread across a CSV, a two-sheet Excel
+      workbook, a Word letter (header, footer, table, a number split across
+      formatting runs) and a three-page PDF. It returns the ground truth:
+      every planted SSN and account number (all must disappear) and every
+      look-alike number (phones, dates, amounts, ZIP codes, order numbers;
+      all must survive untouched).
+    * leaks() reads EVERYTHING in an output file, not just what a library
+      shows: every part inside .docx/.xlsx zips, and for PDFs the page text,
+      every internal stream and the raw bytes.
+    * The child processes run with tests/offline_guard on PYTHONPATH, so
+      Python's own sitecustomize hook blocks every network connection
+      except to this computer, exactly like conftest.py does in-process.
+    * The page test talks to the real page server over 127.0.0.1 with the
+      same requests the page's script sends.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import http.client
+import json
+import os
+import queue
+import random
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+import docx
+import openpyxl
+import pymupdf
+import pytest
+from docx.shared import Pt
+
+from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
+
+ROOT = Path(__file__).resolve().parent.parent
+GUARD = Path(__file__).resolve().parent / "offline_guard"
+SEED = 20261218
+KNOWN_IDS = {"000012345": "ACC001", "000023456": "ACC002", "000034567": "ACC003"}
+
+
+# --------------------------------------------------------------- the corpus
+class Corpus:
+    """The files of one test and what each must and must not contain.
+
+    sensitive   every planted SSN / account number, as written in the files
+    survivors   look-alike numbers that must come through unchanged
+    accounts    the new account numbers actually used (each must get one ID)
+    csv_rows    the CSV's data rows as written: (name, account, ssn, ...)
+    """
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.inputs = root / "in"
+        self.out = root / "out"
+        self.sensitive = set()
+        self.survivors = set()
+        self.accounts = set()
+        self.csv_rows = []
+        self.xlsx_rows = []
+
+
+def _ssn(rng: random.Random) -> str:
+    """A random SSN that is valid (so the tool must catch it), dashed."""
+    area = rng.choice([a for a in range(1, 900) if a != 666])
+    return f"{area:03d}-{rng.randint(1, 99):02d}-{rng.randint(1, 9999):04d}"
+
+
+def _digits(rng: random.Random, length: int) -> str:
+    """A random number of exactly `length` digits, not starting with 0."""
+    return str(rng.randint(1, 9)) + "".join(str(rng.randint(0, 9)) for _ in range(length - 1))
+
+
+def build_corpus(root: Path, seed: int = SEED) -> Corpus:
+    """Write the settings, dictionary and input files; return the ground truth.
+
+    Every value is made up. Lengths are chosen so a planted value can never
+    be a piece of a survivor: accounts have 8, 10, 11 or 12 digits, order
+    numbers 7, ZIP codes 5, phones 10 written with punctuation.
+    """
+    rng = random.Random(seed)
+    corpus = Corpus(root)
+    corpus.inputs.mkdir(parents=True)
+    write_dictionary(root / "accounts.xlsx", SAMPLE_ROWS)
+    (root / "settings.ini").write_text(
+        "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
+
+    new_accounts = sorted({_digits(rng, rng.choice([8, 10, 11, 12])) for _ in range(15)})
+
+    def account() -> str:
+        """Mostly new accounts (repeated across files), sometimes a known one."""
+        if rng.random() < 0.8:
+            chosen = rng.choice(new_accounts)
+            corpus.accounts.add(chosen)
+            return chosen
+        return rng.choice(list(KNOWN_IDS))
+
+    def survivors() -> tuple:
+        """A phone, a date, an amount, a ZIP code and an order number."""
+        return (f"({rng.randint(201, 989)}) {rng.randint(201, 989)}-{rng.randint(1000, 9999)}",
+                  f"2026-{rng.randint(1, 12):02d}-{rng.randint(1, 28):02d}",
+                  f"${rng.randint(1000, 999999):,}.{rng.randint(0, 99):02d}",
+                  f"{rng.randint(10000, 99999)}",
+                  f"Order {_digits(rng, 7)}")
+
+    def keep(*values) -> None:
+        """Record look-alikes written to a file; each must survive."""
+        corpus.survivors.update(values)
+
+    # CSV: account and SSN columns, plus look-alikes in their own columns.
+    with open(corpus.inputs / "clients.csv", "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["Name", "Account Number", "SSN", "Phone", "Date", "Amount", "ZIP", "Notes"])
+        for n in range(40):
+            acct, ssn = account(), _ssn(rng)
+            if n % 5 == 0:
+                ssn = ssn.replace("-", "")  # plain 9 digits: caught by the SSN column
+            row = [f"Client {n}", acct, ssn, *survivors()]
+            keep(*row[3:])
+            corpus.sensitive.update([acct, ssn])
+            corpus.csv_rows.append(row)
+            writer.writerow(row)
+
+    # Excel: two sheets; half the account numbers stored as numbers, the way
+    # Excel stores pasted values; an SSN inside a free-text note.
+    workbook = openpyxl.Workbook()
+    first = workbook.active
+    first.title = "Accounts"
+    first.append(["Customer", "Acct No", "Phone", "Amount"])
+    for n in range(30):
+        acct = account()
+        phone, _, amount, _, _ = survivors()
+        keep(phone, amount)
+        value = int(acct) if n % 2 and not acct.startswith("0") else acct
+        first.append([f"Customer {n}", value, phone, amount])
+        corpus.xlsx_rows.append(acct)
+        corpus.sensitive.add(acct)
+    second = workbook.create_sheet("Notes")
+    second.append(["Note"])
+    for n in range(10):
+        ssn = _ssn(rng)
+        _, date, _, zip_code, order = survivors()
+        keep(date, zip_code, order)
+        second.append([f"Called {date} about SSN {ssn}, ZIP {zip_code}, {order}."])
+        corpus.sensitive.add(ssn)
+    workbook.save(corpus.inputs / "workbook.xlsx")
+
+    # Word: body, a table, a header and a footer, and one SSN split across
+    # formatting runs (the way Word stores a partly bold number).
+    document = docx.Document()
+    section = document.sections[0]
+    header_acct, footer_ssn = account(), _ssn(rng)
+    section.header.paragraphs[0].text = f"Statement for account {header_acct}"
+    section.footer.paragraphs[0].text = f"SSN on file: {footer_ssn}"
+    corpus.sensitive.update([header_acct, footer_ssn])
+    split_ssn = _ssn(rng)
+    paragraph = document.add_paragraph("Customer SSN ")
+    paragraph.add_run(split_ssn[:7])
+    bold = paragraph.add_run(split_ssn[7:])
+    bold.bold = True
+    bold.font.size = Pt(12)
+    corpus.sensitive.add(split_ssn)
+    table = document.add_table(rows=1, cols=3)
+    for cell, title in zip(table.rows[0].cells, ["Account", "SSN", "Phone"]):
+        cell.text = title
+    for _ in range(10):
+        acct, ssn = account(), _ssn(rng)
+        phone = survivors()[0]
+        keep(phone)
+        cells = table.add_row().cells
+        cells[0].text, cells[1].text, cells[2].text = f"Account {acct}", ssn, phone
+        corpus.sensitive.update([acct, ssn])
+    date, amount = survivors()[1:3]
+    keep(date, amount)
+    document.add_paragraph(f"Payment of {amount} received on {date}.")
+    document.save(corpus.inputs / "letter.docx")
+
+    # PDF: three pages of statement lines.
+    pdf = pymupdf.open()
+    for _ in range(3):
+        page = pdf.new_page()
+        y = 72
+        for _ in range(5):
+            acct, ssn = account(), _ssn(rng)
+            phone, date, amount, _, _ = survivors()
+            keep(phone, date, amount)
+            page.insert_text((72, y), f"Acct {acct}  SSN {ssn}  {date}  {amount}  tel {phone}",
+                             fontsize=9)
+            corpus.sensitive.update([acct, ssn])
+            y += 18
+    pdf.save(corpus.inputs / "statement.pdf")
+    pdf.close()
+
+    # A file whose name holds an SSN.
+    name_ssn = _ssn(rng)
+    (corpus.inputs / f"Ann {name_ssn}.csv").write_text("Name,SSN\nAnn,078-05-1120\n", encoding="utf-8")
+    corpus.sensitive.update([name_ssn, "078-05-1120"])
+    return corpus
+
+
+# ----------------------------------------------------------------- checking
+def everything_in(path: Path) -> str:
+    """All text an output file holds, including parts no viewer shows."""
+    if path.suffix in (".docx", ".xlsx"):
+        with zipfile.ZipFile(path) as archive:
+            return "\n".join(archive.read(n).decode("utf-8", "replace") for n in archive.namelist())
+    if path.suffix == ".pdf":
+        document = pymupdf.open(path)
+        parts = [page.get_text() for page in document]
+        for xref in range(1, document.xref_length()):
+            parts.append(document.xref_object(xref, compressed=False))
+            if document.xref_is_stream(xref):
+                parts.append((document.xref_stream(xref) or b"").decode("latin-1"))
+        parts.append(str(document.metadata))
+        document.close()
+        parts.append(path.read_bytes().decode("latin-1"))
+        return "\n".join(parts)
+    return path.read_text(encoding="utf-8-sig")
+
+
+def leaks(text: str, sensitive) -> list:
+    """Planted values found in text, written as planted or as bare digits.
+
+    A value counts as found only as a whole number (no digit right before
+    or after it). One pass collects every whole number in the text, per
+    shape (bare digits, or the planted value's own pattern of digits and
+    separators), so this stays fast with tens of thousands of values.
+    """
+    forms = set()
+    for value in sensitive:
+        forms.update({value, re.sub(r"\D", "", value)})
+    shapes = {re.sub(r"\d+", lambda m: r"\d+", re.escape(f)) for f in forms}
+    present = set()
+    for shape in shapes:
+        # A lookahead, so overlapping places are all listed ("34-56" in "12-34-56").
+        present.update(re.findall(rf"(?<!\d)(?=({shape})(?!\d))", text))
+    return sorted(forms & present)
+
+
+def digest(folder: Path) -> dict:
+    """SHA-256 of every file under folder, by relative path."""
+    return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def content_of(path: Path):
+    """What a file holds, minus the save time stamped inside it.
+
+    PDFs embed their save time and a unique ID, so their page text is used.
+    Office files are compared part by part, except docProps/core.xml, which
+    holds the "last modified" time. Anything else is compared byte for byte.
+    """
+    if path.suffix == ".pdf":
+        document = pymupdf.open(path)
+        texts = [page.get_text() for page in document]
+        document.close()
+        return texts
+    if path.suffix in (".docx", ".xlsx"):
+        with zipfile.ZipFile(path) as archive:
+            return {n: archive.read(n) for n in archive.namelist() if n != "docProps/core.xml"}
+    return path.read_bytes()
+
+
+def offline_env(root: Path) -> dict:
+    """Environment for a child process: offline guard on, private temp folder."""
+    env = dict(os.environ)
+    parts = [str(GUARD), str(ROOT)] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    env["PYTHONPATH"] = os.pathsep.join(parts)
+    temp = root / "tmp"
+    temp.mkdir(exist_ok=True)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        env[name] = str(temp)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def run_cli(corpus: Corpus, *args) -> subprocess.CompletedProcess:
+    """Run `python -m scrubber` in its own process, the way a person does."""
+    command = [sys.executable, "-m", "scrubber", *args, "--settings", str(corpus.root / "settings.ini")]
+    return subprocess.run(command, cwd=corpus.root, env=offline_env(corpus.root),
+                          capture_output=True, text=True, encoding="utf-8", timeout=300)
+
+
+def dictionary_ids(path: Path) -> dict:
+    """Dictionary rows as {number without leading zeros: ID}."""
+    return {str(number).lstrip("0"): ident for number, ident in read_dictionary(path)}
+
+
+@pytest.fixture
+def corpus(tmp_path):
+    """A fresh made-up set of files, settings and dictionary in tmp_path."""
+    return build_corpus(tmp_path)
+
+
+# -------------------------------------------------------------------- tests
+# Scenario: the offline guard used by every child process in this file.
+# Protects: the end-to-end runs below really are offline, so a passing run
+# proves the tool never needs the network.
+# A failure means the guard is not active and the offline claim is untested.
+def test_offline_guard_blocks_child_network(tmp_path):
+    code = ("import socket\n"
+            "try:\n    socket.create_connection(('192.0.2.1', 80), timeout=1)\n"
+            "except RuntimeError as e:\n    print('blocked', e)\n")
+    done = subprocess.run([sys.executable, "-c", code], env=offline_env(tmp_path),
+                          capture_output=True, text=True, timeout=60)
+    assert "blocked" in done.stdout, done.stderr
+
+
+# Scenario: the real command line over a realistic folder of every file type.
+# Protects: nothing planted survives anywhere in any output (including file
+# names, hidden zip parts, PDF streams, the screen and the CSV report);
+# every look-alike survives; originals are untouched; nothing is left in
+# the temp or staging folders.
+# A failure means sensitive data could leave the computer in a "scrubbed" file.
+def test_cli_scrubs_everything_offline(corpus):
+    before = digest(corpus.inputs)
+    done = run_cli(corpus, "in", "--report", "report.csv")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    produced = sorted(digest(corpus.out))
+    assert produced == ["Ann XXX-XX-XXXX.csv", "clients.csv", "letter.docx",
+                        "statement.pdf", "workbook.xlsx"]
+    for path in corpus.out.iterdir():
+        assert leaks(everything_in(path), corpus.sensitive) == [], path.name
+    assert leaks(done.stdout + done.stderr, corpus.sensitive) == []
+    assert leaks((corpus.root / "report.csv").read_text(encoding="utf-8-sig"), corpus.sensitive) == []
+
+    text = "\n".join(everything_in(p) for p in corpus.out.iterdir())
+    readable = "\n".join(pymupdf.open(corpus.out / "statement.pdf")[i].get_text() for i in range(3))
+    readable += (corpus.out / "clients.csv").read_text(encoding="utf-8")
+    for value in corpus.survivors:
+        assert value in text or value in readable, f"look-alike {value!r} was changed"
+
+    assert digest(corpus.inputs) == before
+    assert not list(corpus.out.glob(".scrubbing-*"))
+    assert not list((corpus.root / "tmp").iterdir())
+    assert "Summary: 5 scrubbed" in done.stdout
+
+
+# Scenario: the same new account numbers appear across all four file types.
+# Protects: each new number gets exactly one dictionary ID, used in every
+# file; existing rows stay as they were; a backup is made; IDs continue the
+# dictionary's own pattern without gaps.
+# A failure means files from one run disagree about which client is which.
+def test_ids_are_consistent_across_files(corpus):
+    assert run_cli(corpus, "in").returncode == 0
+    rows = read_dictionary(corpus.root / "accounts.xlsx")
+    assert rows[:3] == SAMPLE_ROWS
+    ids = dictionary_ids(corpus.root / "accounts.xlsx")
+    assert sorted(str(n) for n, _ in rows[3:]) == sorted(corpus.accounts)
+    assert sorted(i for _, i in rows[3:]) == [f"ACC{n:03d}" for n in range(4, len(rows) + 1)]
+    assert len(list(corpus.root.glob("accounts.backup-*.xlsx"))) == 1
+
+    with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
+        scrubbed = list(csv.reader(handle))[1:]
+    assert len(scrubbed) == len(corpus.csv_rows)
+    for original, row in zip(corpus.csv_rows, scrubbed):
+        assert row[1] == ids[original[1].lstrip("0")]
+        assert row[2] == "XXX-XX-XXXX"
+        assert row[3:7] == original[3:7]  # phone, date, amount, ZIP unchanged
+
+    sheet = openpyxl.load_workbook(corpus.out / "workbook.xlsx").worksheets[0]
+    cells = [r[1] for r in sheet.iter_rows(min_row=2, values_only=True)]
+    assert cells == [ids[a.lstrip("0")] for a in corpus.xlsx_rows]
+
+
+# Scenario: a second run over the first run's files, and over fresh copies.
+# Protects: the output holds nothing left to find; a later run reuses the
+# IDs the first run added instead of adding duplicates.
+# A failure means repeated runs disagree or the dictionary grows duplicates.
+def test_second_run_reuses_ids_and_finds_nothing_new(corpus):
+    assert run_cli(corpus, "in").returncode == 0
+    after_first = read_dictionary(corpus.root / "accounts.xlsx")
+
+    again = run_cli(corpus, "out", "--out", "out2")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "-> " not in again.stdout  # no replacement lines at all
+    for path in (corpus.root / "out2").iterdir():
+        assert leaks(everything_in(path), corpus.sensitive) == []
+
+    copies = corpus.root / "copies"
+    shutil.copytree(corpus.inputs, copies)
+    assert run_cli(corpus, "copies", "--out", "out3").returncode == 0
+    assert read_dictionary(corpus.root / "accounts.xlsx") == after_first
+    # Same output as the first run (save times inside files aside).
+    assert sorted(digest(corpus.out)) == sorted(digest(corpus.root / "out3"))
+    for path in corpus.out.iterdir():
+        assert content_of(path) == content_of(corpus.root / "out3" / path.name), path.name
+
+
+# Scenario: the last-3-digits mode from the command line.
+# Protects: account numbers keep only their last 3 digits everywhere, SSNs
+# are still replaced, and the dictionary is not touched.
+# A failure means the alternative mode leaks numbers or edits the dictionary.
+def test_last3_mode_end_to_end(corpus):
+    dictionary = corpus.root / "accounts.xlsx"
+    before = hashlib.sha256(dictionary.read_bytes()).hexdigest()
+    done = run_cli(corpus, "in", "--mode", "last3")
+    assert done.returncode == 0, done.stdout + done.stderr
+    for path in corpus.out.iterdir():
+        assert leaks(everything_in(path), corpus.sensitive) == [], path.name
+    with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
+        rows = list(csv.reader(handle))[1:]
+    for original, row in zip(corpus.csv_rows, rows):
+        digits = re.sub(r"\D", "", original[1])
+        assert row[1].endswith(digits[-3:]) and row[1].startswith("*")
+    assert hashlib.sha256(dictionary.read_bytes()).hexdigest() == before
+
+
+# Scenario: broken files mixed in with good ones.
+# Protects: each bad file fails on its own with exit code 1; every good file
+# is still scrubbed; no copy of a bad file reaches the output.
+# A failure means one bad file could stop a run or slip through unscrubbed.
+def test_bad_files_fail_alone(corpus):
+    (corpus.inputs / "broken.docx").write_bytes(b"PK\x03\x04 not really a zip, SSN 078-05-1120")
+    (corpus.inputs / "broken.pdf").write_bytes(b"%PDF-1.7 truncated SSN 078-05-1120")
+    (corpus.inputs / "broken.xlsx").write_bytes(os.urandom(2048))
+    (corpus.inputs / "empty.csv").write_bytes(b"")
+    done = run_cli(corpus, "in")
+    assert done.returncode == 1, done.stdout + done.stderr
+    produced = {p.name for p in corpus.out.iterdir()}
+    assert {"clients.csv", "letter.docx", "statement.pdf", "workbook.xlsx"} <= produced
+    assert not produced & {"broken.docx", "broken.pdf", "broken.xlsx"}
+    assert leaks(done.stdout + done.stderr, corpus.sensitive) == []
+    assert "Traceback" not in done.stdout + done.stderr
+
+
+# Scenario: the scrubbed files are opened again with the same libraries
+# Excel/Word/PDF readers rely on.
+# Protects: outputs are valid files with the same structure: same sheets and
+# rows, same paragraphs and table size, same pages, same CSV rows.
+# A failure means a "scrubbed" file is damaged or lost content.
+def test_outputs_keep_their_structure(corpus):
+    assert run_cli(corpus, "in").returncode == 0
+    old, new = (openpyxl.load_workbook(f / "workbook.xlsx") for f in (corpus.inputs, corpus.out))
+    assert old.sheetnames == new.sheetnames
+    for name in old.sheetnames:
+        assert old[name].max_row == new[name].max_row and old[name].max_column == new[name].max_column
+    old, new = (docx.Document(str(f / "letter.docx")) for f in (corpus.inputs, corpus.out))
+    assert len(old.paragraphs) == len(new.paragraphs)
+    assert len(new.tables[0].rows) == len(old.tables[0].rows) == 11
+    assert new.paragraphs[0].runs[-1].bold  # formatting of the split SSN kept
+    for zip_file in ("letter.docx", "workbook.xlsx"):
+        with zipfile.ZipFile(corpus.out / zip_file) as archive:
+            assert archive.testzip() is None
+    assert pymupdf.open(corpus.out / "statement.pdf").page_count == 3
+    with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
+        assert len(list(csv.reader(handle))) == 41
+
+
+# Scenario: a large CSV and workbook (thousands of rows).
+# Protects: every row comes through, every planted number is replaced, and
+# the run finishes well within the CI time limit.
+# A failure means big files lose rows, leak values or are impractically slow.
+def test_large_files(tmp_path):
+    rng = random.Random(SEED + 1)
+    corpus = build_corpus(tmp_path, SEED + 1)
+    planted = set()
+    with open(corpus.inputs / "big.csv", "w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["Account Number", "SSN", "Phone"])
+        for _ in range(20000):
+            acct, ssn = _digits(rng, 10), _ssn(rng)
+            planted.update([acct, ssn])
+            writer.writerow([acct, ssn, f"({rng.randint(201, 989)}) 555-{rng.randint(1000, 9999)}"])
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["Account", "SSN"])
+    for _ in range(5000):
+        acct, ssn = _digits(rng, 11), _ssn(rng)
+        planted.update([acct, ssn])
+        workbook.active.append([acct, ssn])
+    workbook.save(corpus.inputs / "big.xlsx")
+
+    done = run_cli(corpus, "in", "--quiet")
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr
+    with open(corpus.out / "big.csv", newline="", encoding="utf-8") as handle:
+        assert len(list(csv.reader(handle))) == 20001
+    for name in ("big.csv", "big.xlsx"):
+        assert leaks(everything_in(corpus.out / name), planted) == [], name
+
+
+# Scenario: two people start a run at the same moment, against the same
+# dictionary, each with 3,000 new account numbers.
+# Protects: the dictionary never gives one ID to two numbers and never loses
+# a run's rows; a run either saves its rows and publishes its files, or
+# stops with exit code 2 and publishes nothing. Every ID in every published
+# file means, in the dictionary, the number it replaced.
+# A failure means two runs' files disagree about who an ID belongs to.
+def test_two_runs_at_once_never_disagree(tmp_path):
+    corpus = build_corpus(tmp_path)
+    numbers = {}
+    for name, base in (("a", 11000000), ("b", 22000000)):
+        folder = tmp_path / name
+        folder.mkdir()
+        numbers[name] = [str(base + i) for i in range(3000)]
+        (folder / f"{name}.csv").write_text(
+            "Account Number\n" + "\n".join(numbers[name]) + "\n", encoding="utf-8")
+    command = [sys.executable, "-m", "scrubber", "--settings", str(tmp_path / "settings.ini"), "--quiet"]
+    runs = {name: subprocess.Popen(command + [str(tmp_path / name), "--out", str(tmp_path / f"out_{name}")],
+                                   cwd=tmp_path, env=offline_env(tmp_path), stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+            for name in ("a", "b")}
+    codes = {}
+    for name, run in runs.items():
+        run.communicate(timeout=600)
+        codes[name] = run.returncode
+
+    rows = read_dictionary(tmp_path / "accounts.xlsx")
+    ids = [ident for _, ident in rows]
+    assert len(ids) == len(set(ids)), "one ID given to two numbers"
+    meaning = {ident: str(number) for number, ident in rows}
+    assert any(code == 0 for code in codes.values())
+    for name, code in codes.items():
+        published = tmp_path / f"out_{name}" / f"{name}.csv"
+        if code == 0:
+            lines = published.read_text(encoding="utf-8").splitlines()[1:]
+            assert [meaning[i] for i in lines] == numbers[name]
+        else:
+            assert code == 2 and not published.exists()
+    assert rows[:3] == SAMPLE_ROWS
+
+
+# ------------------------------------------------------------- the page
+class Page:
+    """The real page server started as `python -m scrubber.ui`, plus the
+    requests its script sends."""
+
+    def __init__(self, corpus: Corpus):
+        self.process = subprocess.Popen(
+            [sys.executable, "-m", "scrubber.ui", "--no-browser",
+             "--settings", str(corpus.root / "settings.ini")],
+            cwd=corpus.root, env=offline_env(corpus.root), stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+        self.lines = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        self.url = self._wait_for("Scrubber page: ").split("Scrubber page: ", 1)[1].strip()
+        parts = urllib.parse.urlsplit(self.url)
+        self.host, self.port = parts.hostname, parts.port
+        self.token = urllib.parse.parse_qs(parts.query)["t"][0]
+
+    def _read(self):
+        """Copy the server's output lines into a queue (never blocks the test)."""
+        for line in self.process.stdout:
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def _wait_for(self, text: str, timeout: float = 60) -> str:
+        """Return the first output line containing text."""
+        while True:
+            line = self.lines.get(timeout=timeout)
+            assert line is not None, "the page stopped before printing " + text
+            if text in line:
+                return line
+
+    def request(self, method: str, path: str, body: bytes = b"", token=None, origin=True,
+                host=None):
+        """Send one request the way the page's script does; return (status, bytes)."""
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=120)
+        headers = {"Host": host or f"{self.host}:{self.port}",
+                   "X-Scrubber-Token": self.token if token is None else token}
+        if method == "POST":
+            headers["Content-Length"] = str(len(body))
+            if origin:
+                headers["Origin"] = f"http://{self.host}:{self.port}"
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        data = response.read()
+        connection.close()
+        return response.status, data
+
+    def post_json(self, path: str, data: dict):
+        """POST a JSON body; return (status, decoded JSON)."""
+        status, body = self.request("POST", path, json.dumps(data).encode())
+        return status, json.loads(body)
+
+    def stop(self):
+        """Make sure the server process is gone."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait(timeout=30)
+
+
+@pytest.fixture
+def page(corpus):
+    """The real page server for this test's corpus; killed afterwards if still running."""
+    server = Page(corpus)
+    yield server
+    server.stop()
+
+
+def _scrub_through_page(page: Page, files, mode="dictionary"):
+    """Clear, upload every file, run; return the run's JSON."""
+    status, batch = page.post_json("/api/clear", {})
+    assert status == 200
+    for path in files:
+        name = urllib.parse.quote(path.name)
+        status, body = page.request("POST", f"/api/upload?name={name}&batch={batch['batch']}",
+                                    path.read_bytes())
+        assert status == 200, body
+    status, result = page.post_json("/api/run", {"batch": batch["batch"], "mode": mode,
+                                                  "show_originals": False})
+    assert status == 200, result
+    return result
+
+
+# Scenario: a whole session on the real page server: open the page, upload
+# one file of each type, scrub, download every result, run again, quit.
+# Protects: the page gives the same scrubbed files the command line saves;
+# downloads hold no planted value; results show masked numbers only; old
+# download links stop working after a newer run; Quit stops the process
+# cleanly and leaves no uploaded copies or staging folders behind.
+# A failure means the page loses, leaks or keeps sensitive data.
+def test_page_session_end_to_end(corpus, page):
+    status, html = page.request("GET", f"/?t={page.token}", token="")
+    assert status == 200 and b"<html" in html.lower()
+    status, settings = page.request("GET", "/api/settings")
+    assert status == 200 and "accounts.xlsx" in settings.decode()
+
+    files = sorted(p for p in corpus.inputs.iterdir() if p.is_file())
+    result = _scrub_through_page(page, files)
+    assert result["exit_code"] == 0
+    assert [f["status"] for f in result["files"]] == ["ok"] * len(files)
+    assert leaks(json.dumps(result), corpus.sensitive) == []
+    assert any(f["review"] for f in result["files"])  # order numbers listed for review
+
+    downloads = corpus.root / "downloaded"
+    downloads.mkdir()
+    for n, entry in enumerate(result["files"]):
+        status, body = page.request("GET", f"/api/download/{result['run']}/{entry['download']}")
+        assert status == 200
+        saved = downloads / f"{n}{Path(entry['name']).suffix}"
+        saved.write_bytes(body)
+        assert leaks(everything_in(saved), corpus.sensitive) == [], entry["name"]
+    # The downloads are exactly the files saved in the output folder.
+    assert sorted(digest(downloads).values()) == sorted(digest(corpus.out).values())
+    assert not list((corpus.root / "tmp").glob("document-scrubber-uploads-*/*.*"))
+
+    first_run = result["run"]
+    second = _scrub_through_page(page, [corpus.inputs / "clients.csv"], mode="last3")
+    assert second["exit_code"] == 0 and "*" in json.dumps(second["files"][0]["replacements"])
+    status, _ = page.request("GET", f"/api/download/{first_run}/0")
+    assert status == 404
+
+    status, _ = page.post_json("/api/quit", {})
+    assert status == 200
+    assert page.process.wait(timeout=60) == 0
+    output = "".join(iter(lambda: page.lines.get(timeout=5), None))
+    assert "Scrubber page stopped." in output
+    assert leaks(output, corpus.sensitive) == []
+    assert not list((corpus.root / "tmp").iterdir())
+    assert not list(corpus.out.glob(".scrubbing-*"))
+
+
+# Scenario: requests to the real page server without the right secret,
+# address or origin.
+# Protects: only the page itself, on this computer, with this session's
+# secret, can use the server.
+# A failure means another website or program could drive the scrubber.
+def test_page_refuses_outsiders(corpus, page):
+    assert page.request("GET", "/api/settings", token="")[0] == 403
+    assert page.request("GET", "/api/settings", token=page.token[:-1] + "x")[0] == 403
+    assert page.request("GET", "/api/settings", host=f"evil.example:{page.port}")[0] == 403
+    assert page.request("POST", "/api/clear", b"{}", origin=False)[0] == 403
+    status, _ = page.request("POST", "/api/quit", b"{}", token="")
+    assert status == 403 and page.process.poll() is None

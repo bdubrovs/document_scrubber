@@ -1,0 +1,137 @@
+"""
+WHAT IS UNDER TEST
+    scrubber/handlers/csv_handler.py: CSV round trips.
+
+HOW IT WORKS
+    Each test writes a CSV into tmp_path, scrubs it into another file with a
+    TextScrubber built from the sample dictionary, then reads the output back
+    and checks values, encoding, delimiter and line endings. The source file's
+    bytes are compared before and after to prove it was never modified.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+
+import pytest
+
+from scrubber.dictionary import AccountDictionary
+from scrubber.handlers.csv_handler import _column_name, scrub_csv
+from scrubber.scrub import TextScrubber
+
+
+@pytest.fixture
+def scrubber(make_settings, dictionary_path):
+    return TextScrubber(make_settings(), AccountDictionary.load(dictionary_path))
+
+
+def run(tmp_path, scrubber, data: bytes):
+    """Write data as in.csv, scrub to out.csv; return (out bytes, result)."""
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_bytes(data)
+    result = scrub_csv(source, target, scrubber)
+    assert source.read_bytes() == data  # original never modified
+    return target.read_bytes(), result
+
+
+# Scenario: a typical export with account, SSN and free-text columns.
+# Protects: header hints, free-text detection, untouched other columns, and
+# correct locations in the report.
+# A failure means sensitive CSV values survive or other data is damaged.
+def test_basic_round_trip(tmp_path, scrubber):
+    data = (b"Name,Account Number,SSN,Notes,Phone\n"
+            b"Ann,000012345,078051120,\"Paid, acct 87654321\",555-123-4567\n"
+            b"Bob,12345678,123-45-6789,none,555-765-4321\n")
+    out, result = run(tmp_path, scrubber, data)
+    rows = list(csv.reader(io.StringIO(out.decode())))
+    assert rows[0] == ["Name", "Account Number", "SSN", "Notes", "Phone"]
+    assert rows[1] == ["Ann", "ACC001", "XXX-XX-XXXX", "Paid, acct ACC004", "555-123-4567"]
+    assert rows[2] == ["Bob", "ACC005", "XXX-XX-XXXX", "none", "555-765-4321"]
+    locations = [r.location for r in result.replacements]
+    assert locations[0] == "row 2, column B (Account Number)"
+    assert len(result.replacements) == 5
+
+
+# Scenario: semicolon-delimited file with Windows line endings and a BOM.
+# Protects: delimiter, line endings and byte-order mark are kept.
+# A failure means Excel opens the output as one column or garbled.
+def test_semicolon_crlf_bom(tmp_path, scrubber):
+    data = "﻿Account;Name\r\n000012345;Zoë\r\n".encode("utf-8")
+    out, _ = run(tmp_path, scrubber, data)
+    assert out == "﻿Account;Name\r\nACC001;Zoë\r\n".encode("utf-8")
+
+
+# Scenario: a Windows-1252 file with accented characters.
+# Protects: non-UTF-8 files are read and written in their own encoding.
+# A failure means accented names turn into garbage.
+def test_cp1252_kept(tmp_path, scrubber):
+    data = "Name,Acct\nJosé,000023456\n".encode("cp1252")
+    out, _ = run(tmp_path, scrubber, data)
+    assert out.decode("cp1252") == "Name,Acct\nJosé,ACC002\n"
+
+
+# Scenario: bytes that are not valid UTF-8 or Windows-1252.
+# Protects: Latin-1 fallback always reads the file.
+# A failure means a crash on unusual encodings.
+def test_latin1_fallback(tmp_path, scrubber):
+    data = b"Acct,X\n000012345,\x81\n"
+    out, _ = run(tmp_path, scrubber, data)
+    assert out == b"Acct,X\nACC001,\x81\n"
+
+
+# Scenario: an empty file and a header-only file.
+# Protects: edge files don't crash and come out unchanged.
+# A failure means one odd file aborts the handler.
+@pytest.mark.parametrize("data", [b"", b"Account Number,SSN\n"])
+def test_empty_files(tmp_path, scrubber, data):
+    out, result = run(tmp_path, scrubber, data)
+    assert out == data and result.replacements == []
+
+
+# Scenario: rows longer than the header row.
+# Protects: extra cells are still scrubbed (no header hint).
+# A failure means data past the last header is skipped or crashes.
+def test_ragged_rows(tmp_path, scrubber):
+    out, _ = run(tmp_path, scrubber, b"A\n1,SSN 123-45-6789\n")
+    assert out == b"A\n1,SSN XXX-XX-XXXX\n"
+
+
+# Scenario: column letters past Z.
+# Protects: report locations are right for wide sheets.
+# A failure means the report points at the wrong column.
+def test_column_names():
+    assert [_column_name(i) for i in (0, 25, 26, 27, 701, 702)] == ["A", "Z", "AA", "AB", "ZZ", "AAA"]
+
+
+# Scenario: a CSV saved as UTF-16 (Excel's "Unicode text") or UTF-32, and
+# one with NUL bytes but no byte-order mark.
+# Protects: UTF-16/32 files are decoded and scrubbed, keeping the encoding;
+# unknown NUL-filled files are refused rather than passed through.
+# A failure means every number in a UTF-16 file is invisible to the scrubber.
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-be", "utf-32"])
+def test_utf16_and_utf32(tmp_path, scrubber, encoding):
+    text = "name,ssn\nA,123-45-6789\n"
+    data = text.encode(encoding)
+    if encoding == "utf-16-be":
+        data = b"\xfe\xff" + data
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_bytes(data)
+    result = scrub_csv(source, target, scrubber)
+    assert len(result.replacements) == 1
+    decoded = target.read_bytes().decode("utf-32" if encoding == "utf-32" else "utf-16")
+    assert "123-45-6789" not in decoded and "XXX-XX-XXXX" in decoded
+
+
+# Scenario: NUL bytes with no byte-order mark, and a broken UTF-16 file.
+# Protects: both are refused with a clear message.
+# A failure means unreadable text is copied unscrubbed.
+@pytest.mark.parametrize("data, message", [
+    ("A,123-45-6789".encode("utf-16-le"), "NUL bytes"),
+    (b"\xff\xfe\x00\xd8", "isn't valid UTF-16"),
+])
+def test_unreadable_encodings_refused(tmp_path, scrubber, data, message):
+    source = tmp_path / "in.csv"
+    source.write_bytes(data)
+    with pytest.raises(ValueError, match=message):
+        scrub_csv(source, tmp_path / "out.csv", scrubber)
