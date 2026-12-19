@@ -113,8 +113,14 @@ class Heartbeat:
             self._touch()
 
     def stop(self) -> None:
-        """Stop refreshing (the folder is about to be deleted)."""
+        """Stop refreshing (the folder is about to be deleted).
+
+        Waits for the background thread to end, so a refresh already under
+        way can't touch .alive after stop() returns (and re-create it while
+        the folder is being deleted).
+        """
         self._stopped.set()
+        self._thread.join(timeout=5)
 
 
 def remove_leftovers(folder: Path, prefix: str = STAGING_PREFIX,
