@@ -1,0 +1,38 @@
+---
+pr: TBD
+title: Account dictionary template to fill in with known accounts
+commits: [2a59f45]
+areas: [accounts.template.xlsx, README.md, settings.example.ini, tests/test_dictionary.py]
+resolves: []
+---
+
+## Verified before merge to dev
+- Automated: full suite passes with coverage above the 90% gate. A new test, `test_template_loads_empty_and_filled`, copies the shipped template and checks three things:
+  - It loads as an empty dictionary, and the first account found gets `ACC001`.
+  - Its Account Number column is formatted as text.
+  - Once two known rows are typed in, they are used, and a new account is appended after them as `ACC003`.
+- The template holds no account data: it has the header row only, plus a "How to fill in" sheet that the scrubber ignores (it reads only the first sheet).
+- No code changed. `scrubber/dictionary.py` reads the template exactly as it reads any dictionary.
+
+## Check before merge to main
+- [ ] **RC-4-01** · verify: manual · areas: dictionary, excel
+  **What:** the template fills in and works as a real dictionary in Excel.
+  **How:**
+  1. Copy `accounts.template.xlsx` to a test folder as `accounts.xlsx`.
+  2. Open it in Excel and type two known accounts, one with leading zeros (`000012345`, `ACC001`).
+  3. Save, close Excel, and scrub a file that holds that number and one new labelled account number, with `--dictionary` pointing at the copy.
+  **Expected:**
+  - Excel keeps the leading zeros as typed, with no green "number stored as text" fix applied.
+  - The known number becomes `ACC001`.
+  - The new number gets the next ID and is added right after the typed rows.
+- [ ] **RC-4-02** · verify: manual · areas: dictionary, google
+  **What:** the template survives a trip through Google Sheets.
+  **How:** upload the template to Google Sheets, fill in two rows, download it as .xlsx, and use it as the dictionary for one scrub.
+  **Expected:** the run loads it without errors and uses the typed IDs.
+
+## Interactions with unreleased PRs
+- `platform/settings-tab` is in progress and touches `scrubber/settings.py` and the page. It may also touch `settings.example.ini`, where this PR adds one comment line under `[paths]`. If both change that file, check the merge keeps both.
+
+## Known gaps and accepted risks
+- **Pre-formatted rows:** only rows 2–1000 are formatted as text. Accounts typed below row 1000 can lose leading zeros in Excel. Matching ignores leading zeros, so the scrubber still finds them.
+- **Binary file in git:** the template is an .xlsx, so diffs of it can't be reviewed line by line. The test checks what matters about its content.
