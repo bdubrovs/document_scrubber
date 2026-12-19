@@ -179,6 +179,17 @@ other columns are ignored):
 | 000023456 | ACC002 |
 | 000034567 | ACC003 |
 
+**Starting one:** copy [accounts.template.xlsx](accounts.template.xlsx) to
+`data/accounts.xlsx` (or wherever `[paths] dictionary` points) and type in
+the accounts you already know, one per row. Its Account Number column is
+formatted as text so leading zeros stay, and its second sheet explains each
+rule below. Left empty, it works too: every account found gets a new ID
+from `ACC001`.
+
+```bash
+cp accounts.template.xlsx data/accounts.xlsx
+```
+
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
