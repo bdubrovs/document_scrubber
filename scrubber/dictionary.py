@@ -59,7 +59,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import openpyxl
 
-from scrubber.detectors import digits_only
+from scrubber.detectors import account_key, digits_only
 
 NUMBER_HEADER = "account number"
 ID_HEADER = "account id"
@@ -86,7 +86,7 @@ def normalize_account(raw) -> str:
     Keeps digits only and drops leading zeros ("0000-12345" -> "12345").
     All zeros becomes "0". Accepts text or a number from an Excel cell.
     """
-    return digits_only(_cell_text(raw)).lstrip("0") or "0"
+    return account_key(_cell_text(raw))
 
 
 def _cell_text(value) -> str:

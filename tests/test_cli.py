@@ -189,6 +189,48 @@ def test_last3_mode(ws, capsys):
     ws.assert_inputs_unchanged(allow_dictionary_change=False)
 
 
+# Scenario: one account written with different leading zeros across files
+# and formats: the dictionary holds 000012345 (written 12345 in a number
+# column and 0000012345 in a note), and a new account is labelled
+# 0087654321 in a CSV but appears bare as 87654321 in a workbook.
+# Protects: every form gets the same ID; only one dictionary row is added,
+# keeping the zeros as first written.
+# A failure means one account gets two IDs, or a form is left readable.
+def test_leading_zero_forms_are_one_account(ws, capsys):
+    folder = ws.root / "zeros"
+    folder.mkdir()
+    (folder / "a.csv").write_text(
+        "Name,Account Number,Notes\nAnn,12345,see 0000012345\nBob,0087654321,ok\n")
+    wb = openpyxl.Workbook()
+    wb.active.append(["Notes"])
+    wb.active.append(["ref 87654321"])
+    wb.active.append([87654321])
+    wb.save(folder / "b.xlsx")
+    assert ws.run("--out", str(ws.root / "zout"), inputs=[folder]) == 0
+    assert (ws.root / "zout" / "a.csv").read_text() == (
+        "Name,Account Number,Notes\nAnn,ACCT0001,see ACCT0001\nBob,ACCT0004,ok\n")
+    book = openpyxl.load_workbook(ws.root / "zout" / "b.xlsx").active
+    assert [c.value for c in book["A"]] == ["Notes", "ref ACCT0004", "ACCT0004"]
+    assert read_dictionary(ws.dictionary) == SAMPLE_ROWS + [("0087654321", "ACCT0004")]
+
+
+# Scenario: last3 mode with a labelled zero-padded account and a bare copy
+# without the zeros in another paragraph.
+# Protects: last3 has no discovery pass, so the post-save check must
+# catch the bare copy and the file fails instead of shipping it.
+# A failure means last3 output still shows an account in another format.
+def test_last3_refuses_copy_with_other_zeros(ws, capsys):
+    folder = ws.root / "zeros3"
+    folder.mkdir()
+    doc = docx.Document()
+    doc.add_paragraph("Reference 87654321 enclosed.")
+    doc.add_paragraph("Account 0087654321")
+    doc.save(folder / "c.docx")
+    assert ws.run("--mode", "last3", "--out", str(ws.root / "zout3"), inputs=[folder]) == 1
+    assert "c.docx   FAILED" in capsys.readouterr().out
+    assert not (ws.root / "zout3" / "c.docx").exists()
+
+
 # Scenario: problems that must stop the run before anything happens.
 # Protects: bad settings, missing inputs, bad dictionary, open dictionary,
 # and unsafe output locations exit 2 with nothing written.

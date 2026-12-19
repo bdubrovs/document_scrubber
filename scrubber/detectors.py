@@ -106,6 +106,17 @@ def digits_only(text: str) -> str:
     return "".join(str(unicodedata.decimal(ch)) for ch in text if ch.isdecimal())
 
 
+def account_key(text: str) -> str:
+    """The form two account numbers are compared in: digits, no leading zeros.
+
+    "000123", "123", "0-0123" and full-width "１２３" all give "123", because
+    leading zeros come and go between formats (Excel drops them, statements
+    pad them). Every comparison of account numbers goes through this.
+    All zeros gives "0".
+    """
+    return digits_only(text).lstrip("0") or "0"
+
+
 def is_valid_ssn(digits: str) -> bool:
     """True if the 9 digits could be a real SSN under SSA numbering rules.
 
