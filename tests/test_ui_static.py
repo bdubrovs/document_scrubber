@@ -69,8 +69,9 @@ def test_script_requests_use_secret():
     js = text("app.js")
     assert 'headers = Object.assign({ "X-Scrubber-Token": token }' in js
     assert js.count("fetch(") == 1  # every request goes through api()
-    assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
-                                                      "/api/quit"]
+    assert re.findall(r'api\("(/api/[a-z/]+)', js) == ["/api/settings", "/api/clear", "/api/run",
+                                                        "/api/settings/edit", "/api/settings/save",
+                                                        "/api/quit"]
     assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
