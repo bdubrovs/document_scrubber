@@ -182,6 +182,11 @@ other columns are ignored):
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
+  Every other comparison works the same way. After `000123456` is replaced,
+  the re-check of the saved file fails it if the same account is still
+  readable written another way (`123456`, `0000123456`, `000-123456`; 6+
+  digits). The review list shows one number written two ways in one place
+  only once.
 - **New numbers** get the next ID in the same pattern (`ACC004`) and are added
   as new rows at the bottom, stored as text so their leading zeros stay.
   Existing rows are never changed.

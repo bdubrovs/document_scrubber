@@ -19,6 +19,7 @@ import time
 
 import pytest
 
+from scrubber.detectors import account_key
 from scrubber.safety import found_whole, leftover_reason
 from scrubber.scrub import Replacement
 
@@ -105,3 +106,61 @@ def test_leftover_reason():
         "a replaced account value is still readable"
     assert leftover_reason(["078\u201105\u20111120"], replaced, 6) == "a replaced ssn value is still readable"
     assert leftover_reason(["new 219-09-9999"], replaced, 6) == "an SSN is still readable"
+
+
+# Scenario: the same account number written with and without leading zeros,
+# dashes, spaces or full-width digits.
+# Protects: every account comparison sees these as one number.
+# A failure means 000123456 and 123456 are treated as different accounts.
+@pytest.mark.parametrize("text, key", [
+    ("000123456", "123456"), ("123456", "123456"), ("000-123456", "123456"),
+    ("0000 1234 56", "123456"), ("\uff10\uff10\uff11\uff12\uff13", "123"), ("000", "0"),
+])
+def test_account_key(text, key):
+    assert account_key(text) == key
+
+
+# Scenario: an account replaced as written in one format, still present in
+# the output in another (more or fewer leading zeros, dashes).
+# Protects: the post-save check compares accounts ignoring leading zeros,
+# whichever side has them, and wherever the number sits (glued to letters
+# too, like the exact-match check).
+# A failure means "123456" ships after "000123456" was replaced (last3
+# mode, or a handler run without the discovery pass).
+@pytest.mark.parametrize("original", ["000123456", "123456", "0000-123456"])
+@pytest.mark.parametrize("left", [
+    "ref 123456", "ref 000123456", "ref 0000000123456", "ref 000-123456",
+    "ref 0001-23456", "ref 123-456", "REF0123456", "a\n00123456\nb",
+])
+def test_leftover_with_other_leading_zeros(original, left):
+    replaced = [record("account", original)]
+    assert leftover_reason([left], replaced, 6) == "a replaced account value is still readable"
+
+
+# Scenario: text near a replaced zero-padded account that is NOT that
+# account: a short form (a ZIP code), a longer different number, the same
+# digits inside a longer number, and an SSN-kind record. (Dashes are not
+# a difference: 123-456 is 123456, as in the dictionary.)
+# Protects: ignoring leading zeros doesn't refuse good files.
+# A failure means clean output is deleted as unsafe.
+@pytest.mark.parametrize("text", [
+    "ZIP 12345", "ref 1234560", "ref 91234560", "ACC004 ******456",
+])
+def test_no_leftover_for_other_numbers(text):
+    replaced = [record("account", "000012345"), record("account", "000123456"),
+                record("ssn", "078-05-1120")]
+    assert leftover_reason([text], replaced, 6) is None
+    # An SSN replacement is never compared ignoring zeros.
+    assert leftover_reason(["ref 78051120"], [record("ssn", "078051120")], 6) is None
+
+
+# Scenario: thousands of replaced accounts and a long text, checked
+# ignoring leading zeros.
+# Protects: the extra comparison stays a few passes over the text.
+# A failure means big files seem to hang after scrubbing.
+def test_leading_zero_check_is_fast():
+    replaced = [record("account", f"000{10000000 + n}") for n in range(20000)]
+    text = " ".join(f"note {20000000 + n}" for n in range(50000))
+    started = time.perf_counter()
+    assert leftover_reason([text], replaced, 6) is None
+    assert time.perf_counter() - started < 10
