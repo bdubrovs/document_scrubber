@@ -12,7 +12,8 @@ DATA FLOW
       -> each finding gets its replacement:
            SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
            account, dictionary -> its dictionary ID (ACC001), new IDs added
-           account, last3      -> every digit but the last 3 masked (****789)
+           account, last3      -> every digit or letter but the last 3
+                                  masked (****789, *******567)
       -> the text is rebuilt from the end backwards (so earlier positions
          stay valid), and a Replacement record is returned for each change
 
@@ -30,6 +31,7 @@ KEY RULES
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
@@ -41,7 +43,9 @@ from scrubber.detectors import (
     find_accounts,
     find_bare_ssns,
     find_formatted_ssns,
+    find_lettered_accounts,
     find_review_numbers,
+    is_account_number_header,
     normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary
@@ -83,16 +87,16 @@ class ReviewItem:
 
 
 def mask_account(raw: str) -> str:
-    """Hide every digit except the last 3; keep dashes and spaces.
+    """Hide every digit and letter except the last 3; keep dashes and spaces.
 
-    "000012345" -> "******345", "0000-12345" -> "****-**345".
-    Numbers with 3 or fewer digits are fully masked.
+    "000012345" -> "******345", "0000-12345" -> "****-**345",
+    "AB-1234567" -> "**-****567". Values with 3 or fewer are fully masked.
     """
-    total = sum(1 for ch in raw if ch.isdecimal())
+    total = sum(1 for ch in raw if ch.isalnum())
     keep_from = total - 3 if total > 3 else total
     out, seen = [], 0
     for ch in raw:
-        if ch.isdecimal():
+        if ch.isalnum():
             out.append(ch if seen >= keep_from else "*")
             seen += 1
         else:
@@ -134,8 +138,12 @@ class TextScrubber:
         return items, more
 
     def _collect_review(self, text: str, findings: List[Finding], location: str,
-                        column_header: str) -> None:
-        """Add the long numbers in text that are not being replaced."""
+                        column_header: str, lettered: List[Finding] = ()) -> None:
+        """Add the long numbers in text that are not being replaced.
+
+        lettered  account-like values with letters, found after an account
+                  keyword but not replaced (with_letters = review)
+        """
         s = self.settings
         if not s.review_numbers:
             return
@@ -143,8 +151,10 @@ class TextScrubber:
         if column_header and contains_keyword(column_header, s.exclude_keywords):
             return
         normalised = normalize_separators(text)
-        for item in find_review_numbers(normalised, taken=findings,
-                                        exclude=s.exclude_keywords, min_digits=s.min_digits):
+        items = find_review_numbers(normalised, taken=findings,
+                                    exclude=s.exclude_keywords, min_digits=s.min_digits)
+        items = sorted(items + list(lettered), key=lambda f: f.start)
+        for item in items:
             # 000123456 and 123456 are the same number: list it once.
             key = (location, account_key(item.text))
             if key in self._review_seen:
@@ -155,8 +165,15 @@ class TextScrubber:
             else:
                 self._review_more += 1
 
-    def _is_known(self, digits: str) -> bool:
-        return self.dictionary is not None and self.dictionary.is_known(digits)
+    def _is_known(self, number: str) -> bool:
+        return self.dictionary is not None and self.dictionary.is_known(number)
+
+    def _is_id(self, text: str) -> bool:
+        """True for one of our replacement IDs (ACC001), never an account."""
+        if self.dictionary is not None:
+            return self.dictionary.is_id(text)
+        prefix = self.settings.new_id_prefix
+        return re.fullmatch(re.escape(prefix) + r"\d+", text.strip(), re.IGNORECASE) is not None
 
     def find(self, text: str, column_header: str = "") -> List[Finding]:
         """Return every finding in text, in order, with no overlaps.
@@ -165,6 +182,10 @@ class TextScrubber:
                        sits in ("" if none). A header naming an SSN or an
                        account marks plain numbers in the cell as one.
         """
+        return self._find(text, column_header)[0]
+
+    def _find(self, text: str, column_header: str = "") -> Tuple[List[Finding], List[Finding]]:
+        """find(), plus the values with letters to list for review."""
         s = self.settings
         original = text
         # Detect on a copy with look-alike dashes/spaces made plain. It has the
@@ -183,6 +204,15 @@ class TextScrubber:
             min_digits=s.min_digits, max_digits=s.max_digits,
             is_known=self._is_known, column_is_account=column_is_account,
             skip=formatted)
+        # 2b. Account numbers with letters (AB1234567). They never overlap
+        #     the digits-only ones, which can't touch a letter.
+        lettered, lettered_review = find_lettered_accounts(
+            text, keywords=s.account_keywords, exclude=s.exclude_keywords,
+            min_digits=s.min_digits, max_digits=s.max_digits,
+            is_known=self._is_known, is_id=self._is_id, policy=s.with_letters,
+            column_is_account_number=bool(column_header) and is_account_number_header(
+                column_header, s.account_keywords, s.exclude_keywords))
+        accounts = sorted(accounts + lettered, key=lambda f: f.start)
         known = [a for a in accounts if a.known]
         # 3. Plain SSNs, unless the dictionary already claimed those digits.
         bare = [f for f in find_bare_ssns(text, s.ssn_keywords, column_is_ssn)
@@ -192,8 +222,10 @@ class TextScrubber:
 
         findings = formatted + known + bare + new_accounts
         findings.sort(key=lambda f: f.start)
+        review = [r for r in lettered_review if not _overlaps_any(r, findings)]
         # Report the characters exactly as they appear in the original.
-        return [replace(f, text=original[f.start:f.end]) for f in findings]
+        return ([replace(f, text=original[f.start:f.end]) for f in findings],
+                [replace(f, text=original[f.start:f.end]) for f in review])
 
     def replacement_for(self, finding: Finding) -> Tuple[str, bool]:
         """Return (replacement text, made a new ID?) for one finding."""
@@ -214,8 +246,8 @@ class TextScrubber:
         if not text:
             return []
         planned = []
-        findings = self.find(text, column_header)
-        self._collect_review(text, findings, location, column_header)
+        findings, lettered_review = self._find(text, column_header)
+        self._collect_review(text, findings, location, column_header, lettered_review)
         # Reading order, so new IDs are numbered in the order a person
         # reading the document would meet them.
         for finding in findings:

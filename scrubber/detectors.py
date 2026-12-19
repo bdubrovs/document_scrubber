@@ -31,6 +31,10 @@ KEY RULES
       (2024-01-15, 01-15-2024) are never NEW account numbers, even after an
       account keyword ("Account opened 2024-01-15") or in an account column
       ("Account Open Date"); only a dictionary entry can match one.
+    * Account numbers with letters (AB1234567) follow find_lettered_accounts'
+      stricter rules: a dictionary entry is found anywhere, a new one needs
+      at least 4 digits and, by default, a column headed "Account Number"
+      (after just a keyword it is listed for review instead).
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -106,14 +110,43 @@ def digits_only(text: str) -> str:
     return "".join(str(unicodedata.decimal(ch)) for ch in text if ch.isdecimal())
 
 
-def account_key(text: str) -> str:
-    """The form two account numbers are compared in: digits, no leading zeros.
+def has_letters(text: str) -> bool:
+    """True if text holds at least one letter (any script)."""
+    return any(ch.isalpha() for ch in text)
 
-    "000123", "123", "0-0123" and full-width "１２３" all give "123", because
-    leading zeros come and go between formats (Excel drops them, statements
-    pad them). Every comparison of account numbers goes through this.
-    All zeros gives "0".
+
+def account_chars(text: str) -> str:
+    """The letters and digits of an account number, separators dropped.
+
+    Digits become plain ASCII 0-9 (as in digits_only); letters are kept as
+    written. "AB-1234 567" -> "AB1234567". For a number with no letters
+    this is the same as digits_only.
     """
+    out = []
+    for ch in text:
+        if ch.isdecimal():
+            out.append(str(unicodedata.decimal(ch)))
+        elif ch.isalpha():
+            out.append(unicodedata.normalize("NFKC", ch))
+    return "".join(out)
+
+
+def account_key(text: str) -> str:
+    """The form two account numbers are compared in.
+
+    Digits only: no leading zeros. "000123", "123", "0-0123" and full-width
+    "１２３" all give "123", because leading zeros come and go between
+    formats (Excel drops them, statements pad them). All zeros gives "0".
+
+    With letters: the letters and digits, upper case, separators dropped,
+    zeros kept. "ab-0123", "AB 0123" and "AB0123" all give "AB0123"; it is
+    never equal to a digits-only key, so "AB123456" and "123456" are two
+    different accounts.
+
+    Every comparison of account numbers goes through this.
+    """
+    if has_letters(text):
+        return account_chars(text).upper()
     return digits_only(text).lstrip("0") or "0"
 
 
@@ -335,6 +368,128 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         chain_end = end
 
     return findings
+
+
+# ---------------------------------------------------------------------------
+# Account numbers with letters (AB1234567, 12-AB-34567)
+# ---------------------------------------------------------------------------
+
+# How sure a NEW account number with letters must be, from settings
+# [accounts] with_letters. A value with letters is far more often something
+# else (an invoice, a product code, a reference) than a digits-only one, so
+# the rules are stricter than for digits:
+#   off      never found as new (dictionary entries are still replaced)
+#   column   only in a column headed "Account Number" / "Acct No" / "Account #"
+#   review   column as above; after an account keyword it is NOT replaced
+#            but listed under "numbers to review" for a person to check
+#   keyword  like digits: column, account keyword, or a list of accounts
+LETTERED_POLICIES = ("off", "column", "review", "keyword")
+
+# A new account number with letters needs at least this many digits, so
+# words and codes like "SAVINGS2", "COVID-19" or "Q3FY24" are never taken.
+LETTERED_MIN_DIGITS = 4
+
+# A run of letters and digits, optionally joined by single dashes. The same
+# boundaries as ACCOUNT_CANDIDATE, so money ($AB...) and decimals are left
+# alone; "_" counts as part of a word, so "ref_AB12345" is never matched.
+LETTERED_CANDIDATE = re.compile(
+    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"[^\W_]+(?:-[^\W_]+)*"
+    r"(?![\w\-/]|[.,]\d)"
+)
+
+# Words in a column header that say the column holds the NUMBER itself.
+_NUMBER_HEADER_WORDS = ("number", "no", "num", "nbr", "#")
+
+
+def is_account_number_header(header: str, keywords: Iterable[str],
+                             exclude: Iterable[str]) -> bool:
+    """True for a header like "Account Number", "Acct No" or "Account #".
+
+    Stricter than an account column: "Account ID", "Account Type" or
+    "Account Holder" also name an account, but hold IDs (ACC001), words
+    ("Checking") or names, which must never be taken for numbers with
+    letters. A header with "id" in it is never one ("Account ID Number").
+    """
+    exclude = tuple(exclude)
+    return (contains_keyword(header, keywords)
+            and contains_keyword(header, _NUMBER_HEADER_WORDS)
+            and not contains_keyword(header, ("id",))
+            and not (exclude and contains_keyword(header, exclude)))
+
+
+def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
+    """A new account number with letters: right length, enough digits."""
+    digit_count = sum(ch.isdigit() for ch in chars)
+    return (min_digits <= len(chars) <= max_digits
+            and digit_count >= LETTERED_MIN_DIGITS)
+
+
+def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
+                           min_digits: int, max_digits: int,
+                           is_known: Callable[[str], bool],
+                           is_id: Callable[[str], bool],
+                           policy: str,
+                           column_is_account_number: bool = False) -> tuple:
+    """Find account numbers that mix letters and digits.
+
+    Returns (findings, review): findings are replaced; review are kind
+    "review", left alone and listed for a person to check.
+
+    min_digits/max_digits  length range (letters + digits) for NEW numbers
+    is_known               is_known(text) -> True if the dictionary has it
+    is_id                  is_id(text) -> True if it is (or looks like) one
+                           of our own replacement IDs (ACC001)
+    policy                 one of LETTERED_POLICIES
+    column_is_account_number  the text sits under an account NUMBER header
+                           (see is_account_number_header)
+
+    Rules, in order:
+      1. Only values with at least one letter AND one digit; digits-only
+         numbers are find_accounts' job.
+      2. Known to the dictionary and at least min_digits characters long:
+         replaced anywhere, whatever the policy.
+      3. Our own IDs (ACC001) are never new account numbers, so a second
+         run over scrubbed output changes nothing.
+      4. A NEW value must be min..max characters with at least
+         LETTERED_MIN_DIGITS digits, then needs context as the policy says.
+         A known value written short is replaced only with context.
+
+    No SSN can sit inside one of these values: a formatted SSN never
+    touches a letter, digit or dash, and a value here has no spaces.
+    """
+    keywords, exclude = tuple(keywords), tuple(exclude)
+    findings, review = [], []
+    chain_end = None  # end of the last accepted value, for lists
+
+    for match in LETTERED_CANDIDATE.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        chars = account_chars(raw)
+        if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
+            continue
+        known = is_known(raw)
+        if known and len(chars) >= min_digits:
+            findings.append(Finding(start, end, "account", raw, known=True))
+            chain_end = end
+            continue
+        if not known and (is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits)):
+            chain_end = None
+            continue
+        if policy == "off" and not known:
+            continue
+        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        by_keyword = bool(in_list or keyword_before(
+            text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        if column_is_account_number or (by_keyword and (known or policy == "keyword")):
+            findings.append(Finding(start, end, "account", raw, known=known))
+            chain_end = end
+        elif by_keyword and policy == "review":
+            review.append(Finding(start, end, "review", raw))
+            chain_end = None
+        else:
+            chain_end = None
+
+    return findings, review
 
 
 # ---------------------------------------------------------------------------

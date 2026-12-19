@@ -16,6 +16,8 @@ from typing import Iterable, List, Optional, Set
 
 from scrubber.detectors import (
     ACCOUNT_CANDIDATE,
+    LETTERED_CANDIDATE,
+    account_chars,
     account_key,
     digits_only,
     find_formatted_ssns,
@@ -67,6 +69,9 @@ def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
     still readable. Only forms with at least min_digits digits count: the
     scrubber replaces a known number written that long anywhere, while a
     shorter one ("12345") may rightly remain (a ZIP code).
+
+    Numbers with letters are found as LETTERED_CANDIDATE reads them
+    ("ab-1234567" after "AB1234567" was replaced), case ignored.
     """
     present = set()
     for pattern in (_DIGIT_RUN, _DASHED_RUN, ACCOUNT_CANDIDATE):
@@ -74,6 +79,10 @@ def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
             digits = digits_only(match.group(0))
             if len(digits) >= min_digits and account_key(digits) in keys:
                 present.add(account_key(digits))
+    for match in LETTERED_CANDIDATE.finditer(text):
+        chars = account_chars(match.group(0))
+        if len(chars) >= min_digits and account_key(chars) in keys:
+            present.add(account_key(chars))
     return present
 
 
@@ -95,7 +104,7 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
     text = normalize_separators("\n".join(strings))
     checked = {}  # value as written -> its kind ("ssn" / "account")
     for record in replacements:
-        if record.kind != "ssn" and len(digits_only(record.original)) < min_digits:
+        if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
     left = found_whole(text, checked)

@@ -1,0 +1,236 @@
+"""
+WHAT IS UNDER TEST
+    Account numbers that mix letters and digits (AB1234567):
+    detectors.find_lettered_accounts / is_account_number_header /
+    account_key, the dictionary's handling of such numbers, the scrubber's
+    with_letters setting (off / column / review / keyword), masking, the
+    post-save safety check and a CSV round trip.
+
+HOW IT WORKS
+    Detector tests are pure functions on strings with a fake "known" set.
+    The rest build a TextScrubber from a temporary dictionary. Every
+    account number is made up.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from scrubber.detectors import (
+    account_key,
+    find_lettered_accounts,
+    is_account_number_header,
+)
+from scrubber.dictionary import AccountDictionary
+from scrubber.handlers.csv_handler import scrub_csv
+from scrubber.safety import leftover_reason
+from scrubber.scrub import Replacement, TextScrubber, mask_account
+from scrubber.settings import SettingsError, load_settings
+from tests.conftest import write_dictionary
+
+KEYWORDS = ("account", "acct", "a/c", "routing")
+EXCLUDE = ("phone", "tel", "fax", "zip", "date", "amount", "invoice")
+KNOWN = {"KX4455667"}
+
+
+def lettered(text, policy="review", column=False, known=KNOWN):
+    """Return (replaced texts, review texts)."""
+    findings, review = find_lettered_accounts(
+        text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=lambda t: account_key(t) in known,
+        is_id=lambda t: t.upper().startswith("ACC") and t[3:].isdigit(),
+        policy=policy, column_is_account_number=column)
+    return [f.text for f in findings], [r.text for r in review]
+
+
+# ---------------------------------------------------------------- keys
+# Scenario: the same lettered number written in different ways.
+# Protects: case, dashes and spaces never make two accounts out of one, and
+# a lettered number never equals a digits-only one.
+# A failure means the same account gets two IDs, or two accounts share one.
+def test_account_key_with_letters():
+    assert account_key("ab-0123456") == account_key("AB 0123456") == "AB0123456"
+    assert account_key("AB0123456") != account_key("0123456")
+    assert account_key("0000-12345") == "12345"  # digits-only rule unchanged
+
+
+# Scenario: column headers, the "dead giveaway" for lettered numbers.
+# Protects: only headers naming the NUMBER count; ID, type and holder
+# columns never do.
+# A failure means ACC001 IDs or words like "Checking" get scrubbed.
+@pytest.mark.parametrize("header, expected", [
+    ("Account Number", True), ("Acct No", True), ("Account #", True),
+    ("ACCOUNT NUM", True), ("Routing Number", True),
+    ("Account", False), ("Account ID", False), ("Account ID Number", False),
+    ("Account Type", False), ("Account Holder", False),
+    ("Invoice Number", False), ("Account Phone Number", False),
+])
+def test_account_number_header(header, expected):
+    assert is_account_number_header(header, KEYWORDS, EXCLUDE) is expected
+
+
+# ------------------------------------------------------------- detector
+# Scenario: a dictionary entry with letters, written anywhere.
+# Protects: the user's rule "in the dictionary, even with letters: replace".
+# A failure means a known lettered account stays readable.
+@pytest.mark.parametrize("policy", ["off", "column", "review", "keyword"])
+def test_known_lettered_replaced_anywhere(policy):
+    assert lettered("ref kx-4455667 sent", policy=policy) == (["kx-4455667"], [])
+
+
+# Scenario: each policy, for a new lettered number after a keyword and in
+# an account-number column.
+# Protects: the confidence levels promised in settings.example.ini.
+# A failure means a policy replaces too much or too little.
+@pytest.mark.parametrize("policy, after_keyword, in_column", [
+    ("off", ([], []), ([], [])),
+    ("column", ([], []), (["AB1234567"], [])),
+    ("review", ([], ["AB1234567"]), (["AB1234567"], [])),
+    ("keyword", (["AB1234567"], []), (["AB1234567"], [])),
+])
+def test_policies(policy, after_keyword, in_column):
+    assert lettered("Account: AB1234567", policy=policy) == after_keyword
+    assert lettered("AB1234567", policy=policy, column=True) == in_column
+
+
+# Scenario: values with letters that are not account numbers.
+# Protects: words, short codes, our own IDs, digits-only numbers (handled
+# elsewhere), SSNs, glued codes and exclude words are never taken.
+# A failure means ordinary text is scrubbed or added to the dictionary.
+@pytest.mark.parametrize("text", [
+    "Checking",               # no digits
+    "SAVINGS2",               # too few digits
+    "COVID-19",
+    "Q3FY24",
+    "ACC004",                 # one of our IDs
+    "acc0042",
+    "87654321",               # digits only: find_accounts' job
+    "AB12",                   # too short
+    "ABCDEFGHIJ12345678901",  # too long
+    "ref_AB1234567",          # glued with _
+    "078-05-1120",            # an SSN
+])
+def test_not_lettered_accounts(text):
+    assert lettered(text, policy="keyword", column=True) == ([], [])
+
+
+# Scenario: an exclude word between the keyword and a lettered value.
+# Protects: "Account holder phone: ..." style text.
+# A failure means non-account codes get listed or replaced.
+def test_exclude_word_blocks_keyword():
+    assert lettered("Account invoice AB1234567", policy="keyword") == ([], [])
+
+
+# Scenario: a list of lettered accounts after one keyword.
+# Protects: list chaining works as for digits; in review mode nothing chains.
+# A failure means only the first value of a list is caught.
+def test_lettered_list():
+    text = "Accounts: AB1234567, CD7654321 and EF1111222"
+    assert lettered(text, policy="keyword")[0] == ["AB1234567", "CD7654321", "EF1111222"]
+    assert lettered(text, policy="review") == ([], ["AB1234567"])
+
+
+# Scenario: a known number written short, and a lettered value after an SSN.
+# Protects: short known values need context; SSN spans are never reused.
+# A failure means ZIP-like fragments are replaced or SSNs double-counted.
+def test_known_short_needs_context_and_skip():
+    assert lettered("ref KX445", known={"KX445"}) == ([], [])
+    assert lettered("acct KX445", known={"KX445"}) == (["KX445"], [])
+    assert lettered("ID-078-05-1120", policy="keyword", column=True) == (["ID-078-05-1120"], [])
+
+
+# ----------------------------------------------------------- dictionary
+@pytest.fixture
+def lettered_dictionary(tmp_path):
+    return write_dictionary(tmp_path / "accounts.xlsx",
+                            [("000012345", "ACC001"), ("KX-4455667", "ACC002")])
+
+
+def make(make_settings, path, **changes):
+    return TextScrubber(make_settings(dictionary=path, **changes), AccountDictionary.load(path))
+
+
+# Scenario: a lettered entry in the Excel dictionary, found in free text.
+# Protects: the user's rule, end to end through the real dictionary.
+# A failure means known lettered accounts stay readable.
+def test_dictionary_lettered_entry(make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary, with_letters="off")
+    out, records = s.scrub("Paid from kx4455667 today", "A1")
+    assert out == "Paid from ACC002 today"
+    assert records[0].new_id is False
+
+
+# Scenario: a new lettered number in an "Account Number" column, scrubbed
+# twice.
+# Protects: it gets a new ID stored with its letters, and a second run over
+# the output (which now holds ACC003) changes nothing.
+# A failure means IDs get re-scrubbed or letters are lost from the file.
+def test_new_lettered_added_and_ids_not_rescrubbed(make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary)
+    out, _ = s.scrub("ab-7654321", "B2", column_header="Account Number")
+    assert out == "ACC003"
+    assert s.dictionary.new_rows == [("ab7654321", "ACC003")]
+    assert s.scrub(out, "B2", column_header="Account Number") == ("ACC003", [])
+    assert s.scrub("AB7654321", "B3")[0] == "ACC003"  # now known: anywhere
+
+
+# Scenario: review mode with a lettered value after "account".
+# Protects: it is listed for review and not replaced; with review_numbers
+# off it is simply left alone.
+# A failure means guesses are replaced, or go unseen.
+def test_review_mode_lists(make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary)
+    assert s.scrub("Account AB7654321", "C1") == ("Account AB7654321", [])
+    items, more = s.take_review()
+    assert [(i.original, i.location) for i in items] == [("AB7654321", "C1")]
+    quiet = make(make_settings, lettered_dictionary, review_numbers=False)
+    quiet.scrub("Account AB7654321", "C1")
+    assert quiet.take_review() == ([], 0)
+
+
+# Scenario: last3 mode with no dictionary.
+# Protects: lettered values are masked to their last 3 characters, and IDs
+# shaped like the configured prefix are still never taken.
+# A failure means letters leak in last3 mode.
+def test_last3_mode(make_settings):
+    s = TextScrubber(make_settings(mode="last3", with_letters="keyword"))
+    assert s.scrub("acct AB-1234567, ACC0042", "D1")[0] == "acct **-****567, ACC0042"
+    assert mask_account("AB1234567") == "******567"
+
+
+# Scenario: a lettered number still in the output after it was replaced
+# (written in another case or with a dash).
+# Protects: the post-save check blocks the file.
+# A failure means an unsafe file reaches the output folder.
+def test_safety_check_lettered():
+    record = Replacement("account", "AB1234567", "ACC003", "A1")
+    assert leftover_reason(["ok ACC003"], [record], 6) is None
+    assert leftover_reason(["left ab-1234567"], [record], 6) == \
+        "a replaced account value is still readable"
+
+
+# Scenario: the with_letters setting in settings.ini.
+# Protects: the default, a valid value and a typo.
+# A failure means the setting is ignored or a typo is accepted.
+def test_setting(tmp_path):
+    ini = tmp_path / "s.ini"
+    ini.write_text("", encoding="utf-8")
+    assert load_settings(ini).with_letters == "review"
+    ini.write_text("[accounts]\nwith_letters = Keyword\n", encoding="utf-8")
+    assert load_settings(ini).with_letters == "keyword"
+    ini.write_text("[accounts]\nwith_letters = maybe\n", encoding="utf-8")
+    with pytest.raises(SettingsError):
+        load_settings(ini)
+
+
+# Scenario: a CSV export with an "Account Number" column of lettered
+# numbers next to an "Account ID" and "Account Type" column.
+# Protects: the column rule, end to end through a real file.
+# A failure means the column is missed or IDs/types are scrubbed.
+def test_csv_round_trip(tmp_path, make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary)
+    source, target = tmp_path / "in.csv", tmp_path / "out.csv"
+    source.write_text("Account Number,Account ID,Account Type\n"
+                      "AB7654321,ACC001,Savings2024A\n", encoding="utf-8")
+    scrub_csv(source, target, s)
+    assert target.read_text(encoding="utf-8").splitlines()[1] == "ACC003,ACC001,Savings2024A"

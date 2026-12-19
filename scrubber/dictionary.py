@@ -18,6 +18,9 @@ KEY RULES
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
+    * Numbers with letters (AB-0012345) are matched by their letters and
+      digits, ignoring case, dashes and spaces but NOT leading zeros, and
+      never equal a digits-only number ("AB12345" is not "12345").
     * Existing rows are never changed or reordered; new rows are appended.
     * New numbers are written as text so their leading zeros survive.
     * Problems in the file (missing columns, one number with two IDs, one ID
@@ -53,7 +56,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import openpyxl
 
-from scrubber.detectors import account_key, digits_only
+from scrubber.detectors import account_chars, account_key, digits_only
 
 NUMBER_HEADER = "account number"
 ID_HEADER = "account id"
@@ -73,8 +76,8 @@ class DictionaryLockedError(DictionaryError):
 def normalize_account(raw) -> str:
     """Return the matching key for an account number.
 
-    Keeps digits only and drops leading zeros ("0000-12345" -> "12345").
-    All zeros becomes "0". Accepts text or a number from an Excel cell.
+    See detectors.account_key: "0000-12345" -> "12345", "ab-0123" ->
+    "AB0123". Accepts text or a number from an Excel cell.
     """
     return account_key(_cell_text(raw))
 
@@ -218,9 +221,21 @@ class AccountDictionary:
                    stamp)
 
     # --------------------------------------------------------------- lookup
-    def is_known(self, digits: str) -> bool:
+    def is_known(self, number: str) -> bool:
         """True if this number is in the file or was added this run."""
-        return bool(digits) and normalize_account(digits) in self._ids_by_key
+        return bool(digits_only(number)) and normalize_account(number) in self._ids_by_key
+
+    def is_id(self, text: str) -> bool:
+        """True if text is one of the file's IDs, or shaped like a new one.
+
+        Used so a value like "ACC004" is never taken for an account number
+        with letters (a second run over scrubbed output must change nothing).
+        """
+        text = text.strip()
+        if text in self._ids_by_key.values():
+            return True
+        match = _ID_PATTERN.match(text)
+        return bool(match and match.group(1)) and match.group(1).upper() == self._id_prefix.upper()
 
     def id_for(self, raw: str) -> Tuple[str, bool]:
         """Return (ID, is_new) for an account number as found in a document.
@@ -239,8 +254,8 @@ class AccountDictionary:
             new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._new_keys.add(key)
-        # Store the digits as found, so leading zeros are kept in the file.
-        self._new_rows.append((digits_only(raw), new_id))
+        # Store the letters and digits as found, so leading zeros are kept.
+        self._new_rows.append((account_chars(raw), new_id))
         return new_id, True
 
     def _make_id(self) -> str:
