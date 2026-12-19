@@ -1,8 +1,8 @@
 ---
 pr: 5
 title: Account numbers compared ignoring leading zeros everywhere
-commits: [4205807, 7e9ede5, d198a00]
-areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/safety.py, scrubber/scrub.py, README.md]
+commits: [4205807, 7e9ede5, d198a00, 437b620, dbab43e]
+areas: [scrubber/run.py, scrubber/detectors.py, scrubber/dictionary.py, scrubber/safety.py, scrubber/scrub.py, README.md]
 resolves: []
 ---
 
@@ -11,6 +11,7 @@ resolves: []
   - **Shared key:** `account_key()` gives `000123456`, `123456`, `000-123456` and full-width digits the same key; the dictionary, the review list and the safety check all use it.
   - **Safety check:** after `000123456` (or `123456`, or `0000-123456`) is replaced, any other zero/dash form of 6+ digits left in the saved file fails it. ZIP-length forms, longer different numbers and SSN records are not affected. 20,000 values over a 50,000-number text checks in under 10 s.
   - **End to end:** one account written `12345`, `0000012345`, `0087654321` and bare `87654321` across a CSV and a workbook gets one ID per account and one new dictionary row. In last3 mode a .docx with `Account 0087654321` and bare `87654321` fails instead of shipping.
+- Also fixed: `Heartbeat.stop()` now waits for its thread. CI on macOS / Python 3.9 caught a refresh touching `.alive` after `stop()` (`test_heartbeat_refreshes`); the test then passed 30 runs in a row locally.
 - Before the fix, `leftover_reason` returned None for `ref 123456` after `000123456` was replaced (reproduced by hand).
 
 ## Check before merge to main
