@@ -184,7 +184,7 @@ other columns are ignored):
 the accounts you already know, one per row. Its Account Number column is
 formatted as text so leading zeros stay, and its second sheet explains each
 rule below. Left empty, it works too: every account found gets a new ID
-from `ACC001`.
+from `ACCT1`.
 
 ```bash
 cp accounts.template.xlsx data/accounts.xlsx
