@@ -14,7 +14,13 @@ from __future__ import annotations
 import re
 from typing import Iterable, List, Optional, Set
 
-from scrubber.detectors import digits_only, find_formatted_ssns, normalize_separators
+from scrubber.detectors import (
+    ACCOUNT_CANDIDATE,
+    account_key,
+    digits_only,
+    find_formatted_ssns,
+    normalize_separators,
+)
 from scrubber.scrub import Replacement
 
 
@@ -44,6 +50,33 @@ def found_whole(text: str, values: Iterable[str]) -> Set[str]:
     return values & present
 
 
+# The ways a number can be written whole in the output, for comparing
+# account numbers whatever their leading zeros: a plain run of digits
+# (glued to letters or not, like found_whole), digits joined by single
+# dashes (0000-12345), and anything the account detector reads as one
+# number (1234 5678 9012).
+_DIGIT_RUN = re.compile(r"(?<!\d)\d+(?!\d)")
+_DASHED_RUN = re.compile(r"(?<![\d-])\d+(?:-\d+)+(?![\d-])")
+
+
+def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
+    """The account keys (see detectors.account_key) still written in text.
+
+    Leading zeros vary between formats, so after "000123456" is replaced,
+    "123456" or "0000-123456" left in the output is the same account
+    still readable. Only forms with at least min_digits digits count: the
+    scrubber replaces a known number written that long anywhere, while a
+    shorter one ("12345") may rightly remain (a ZIP code).
+    """
+    present = set()
+    for pattern in (_DIGIT_RUN, _DASHED_RUN, ACCOUNT_CANDIDATE):
+        for match in pattern.finditer(text):
+            digits = digits_only(match.group(0))
+            if len(digits) >= min_digits and account_key(digits) in keys:
+                present.add(account_key(digits))
+    return present
+
+
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
                     min_digits: int) -> Optional[str]:
     """Return why the strings are unsafe, or None if they are clean.
@@ -53,6 +86,9 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         with at least min_digits digits (and every SSN) are checked: a short
         known account number ("12345") is only replaced in account context,
         so the same digits may rightly remain elsewhere (a ZIP code);
+      * a replaced account number can still be found written with more or
+        fewer leading zeros, or with dashes ("123456" or "0000-123456" after
+        "000123456" was replaced), at least min_digits digits long;
       * an SSN-shaped number (123-45-6789) is still present.
     The reason never contains the value itself.
     """
@@ -66,6 +102,9 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
     if left:
         kind = next(kind for value, kind in checked.items() if value in left)
         return f"a replaced {kind} value is still readable"
+    account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
+    if found_account_keys(text, account_keys, min_digits):
+        return "a replaced account value is still readable"
     if find_formatted_ssns(text):
         return "an SSN is still readable"
     return None

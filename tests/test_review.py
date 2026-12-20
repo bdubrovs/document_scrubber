@@ -126,6 +126,18 @@ def test_duplicates_listed_once(scrubber):
     assert [i.location for i in items] == ["body, paragraph 1", "body, paragraph 2"]
 
 
+# Scenario: one number written with and without leading zeros at the same
+# location ("ref 99887766 (0099887766)").
+# Protects: it is listed once, as it is one account number; other
+# locations still list it.
+# A failure means the review list shows one account as two numbers.
+def test_leading_zero_forms_listed_once(scrubber):
+    scrubber.scrub("ref 99887766 (0099887766)", "row 2")
+    scrubber.scrub("ref 0099887766", "row 3")
+    items, _ = scrubber.take_review()
+    assert items == [ReviewItem("99887766", "row 2"), ReviewItem("0099887766", "row 3")]
+
+
 # Scenario: a column headed with an exclude word ("Phone", "Amount").
 # Protects: numbers in such columns are not listed.
 # A failure means whole phone or amount columns flood the list.
@@ -281,7 +293,7 @@ def test_cli_lists_only_unknown_numbers(tmp_path, capsys):
                       ("Ref 55443322.csv", "row 2, column A (note)", "*****766")]
     out = capsys.readouterr().out
     assert "87654321" not in out and "99887766" not in out
-    assert ("87654321", "ACC004") in read_dictionary(tmp_path / "accounts.xlsx")
+    assert ("87654321", "ACCT4") in read_dictionary(tmp_path / "accounts.xlsx")
 
 
 # Scenario: the CSV report from the command line.
