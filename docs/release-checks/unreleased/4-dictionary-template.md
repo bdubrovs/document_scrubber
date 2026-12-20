@@ -1,7 +1,7 @@
 ---
 pr: 4
 title: Account dictionary template to fill in with known accounts
-commits: [2a59f45]
+commits: [2a59f45, f804b9a]
 areas: [accounts.template.xlsx, README.md, settings.example.ini, tests/test_dictionary.py]
 resolves: []
 ---
