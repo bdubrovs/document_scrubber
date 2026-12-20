@@ -11,7 +11,7 @@ DATA FLOW
       -> detectors.py finds SSNs and account numbers
       -> each finding gets its replacement:
            SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
-           account, dictionary -> its dictionary ID (ACC001), new IDs added
+           account, dictionary -> its dictionary ID (ACCT1), new IDs added
            account, last3      -> every digit or letter but the last 3
                                   masked (****789, *******567)
       -> the text is rebuilt from the end backwards (so earlier positions
@@ -31,7 +31,6 @@ KEY RULES
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
@@ -48,7 +47,7 @@ from scrubber.detectors import (
     is_account_number_header,
     normalize_separators,
 )
-from scrubber.dictionary import AccountDictionary
+from scrubber.dictionary import AccountDictionary, looks_like_new_id
 from scrubber.settings import Settings
 
 
@@ -169,11 +168,10 @@ class TextScrubber:
         return self.dictionary is not None and self.dictionary.is_known(number)
 
     def _is_id(self, text: str) -> bool:
-        """True for one of our replacement IDs (ACC001), never an account."""
+        """True for one of our replacement IDs (ACCT1), never an account."""
         if self.dictionary is not None:
             return self.dictionary.is_id(text)
-        prefix = self.settings.new_id_prefix
-        return re.fullmatch(re.escape(prefix) + r"\d+", text.strip(), re.IGNORECASE) is not None
+        return looks_like_new_id(text)
 
     def find(self, text: str, column_header: str = "") -> List[Finding]:
         """Return every finding in text, in order, with no overlaps.

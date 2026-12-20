@@ -257,7 +257,7 @@ def load_dictionary(settings: Settings) -> Optional[AccountDictionary]:
     """Load the dictionary in dictionary mode; None in last3 mode."""
     if settings.mode != "dictionary":
         return None
-    return AccountDictionary.load(settings.dictionary, settings.new_id_prefix, settings.new_id_digits)
+    return AccountDictionary.load(settings.dictionary)
 
 
 @dataclass

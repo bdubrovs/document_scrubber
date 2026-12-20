@@ -21,7 +21,7 @@ from scrubber.detectors import (
     find_lettered_accounts,
     is_account_number_header,
 )
-from scrubber.dictionary import AccountDictionary
+from scrubber.dictionary import AccountDictionary, looks_like_new_id
 from scrubber.handlers.csv_handler import scrub_csv
 from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber, mask_account
@@ -38,7 +38,7 @@ def lettered(text, policy="review", column=False, known=KNOWN):
     findings, review = find_lettered_accounts(
         text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
         is_known=lambda t: account_key(t) in known,
-        is_id=lambda t: t.upper().startswith("ACC") and t[3:].isdigit(),
+        is_id=looks_like_new_id,
         policy=policy, column_is_account_number=column)
     return [f.text for f in findings], [r.text for r in review]
 
@@ -57,7 +57,7 @@ def test_account_key_with_letters():
 # Scenario: column headers, the "dead giveaway" for lettered numbers.
 # Protects: only headers naming the NUMBER count; ID, type and holder
 # columns never do.
-# A failure means ACC001 IDs or words like "Checking" get scrubbed.
+# A failure means ACCT1 IDs or words like "Checking" get scrubbed.
 @pytest.mark.parametrize("header, expected", [
     ("Account Number", True), ("Acct No", True), ("Account #", True),
     ("ACCOUNT NUM", True), ("Routing Number", True),
@@ -102,8 +102,8 @@ def test_policies(policy, after_keyword, in_column):
     "SAVINGS2",               # too few digits
     "COVID-19",
     "Q3FY24",
-    "ACC004",                 # one of our IDs
-    "acc0042",
+    "ACCT4",                  # one of our IDs
+    "acct0042",               # ours too: any case, zero padding
     "87654321",               # digits only: find_accounts' job
     "AB12",                   # too short
     "ABCDEFGHIJ12345678901",  # too long
@@ -143,7 +143,7 @@ def test_known_short_needs_context_and_skip():
 @pytest.fixture
 def lettered_dictionary(tmp_path):
     return write_dictionary(tmp_path / "accounts.xlsx",
-                            [("000012345", "ACC001"), ("KX-4455667", "ACC002")])
+                            [("000012345", "ACCT1"), ("KX-4455667", "ACCT2")])
 
 
 def make(make_settings, path, **changes):
@@ -156,22 +156,39 @@ def make(make_settings, path, **changes):
 def test_dictionary_lettered_entry(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary, with_letters="off")
     out, records = s.scrub("Paid from kx4455667 today", "A1")
-    assert out == "Paid from ACC002 today"
+    assert out == "Paid from ACCT2 today"
     assert records[0].new_id is False
 
 
 # Scenario: a new lettered number in an "Account Number" column, scrubbed
 # twice.
 # Protects: it gets a new ID stored with its letters, and a second run over
-# the output (which now holds ACC003) changes nothing.
+# the output (which now holds ACCT3) changes nothing.
 # A failure means IDs get re-scrubbed or letters are lost from the file.
 def test_new_lettered_added_and_ids_not_rescrubbed(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
     out, _ = s.scrub("ab-7654321", "B2", column_header="Account Number")
-    assert out == "ACC003"
-    assert s.dictionary.new_rows == [("ab7654321", "ACC003")]
-    assert s.scrub(out, "B2", column_header="Account Number") == ("ACC003", [])
-    assert s.scrub("AB7654321", "B3")[0] == "ACC003"  # now known: anywhere
+    assert out == "ACCT3"
+    assert s.dictionary.new_rows == [("ab7654321", "ACCT3")]
+    assert s.scrub(out, "B2", column_header="Account Number") == ("ACCT3", [])
+    assert s.scrub("AB7654321", "B3")[0] == "ACCT3"  # now known: anywhere
+
+
+# Scenario: a dictionary with older-style IDs (ACC001, CUST17), and output
+# from an earlier version that holds them, scrubbed again.
+# Protects: IDs already in the file are never taken for new lettered
+# account numbers, even though they no longer look like ACCT IDs.
+# A failure means re-scrubbing old output turns ACC001 into a new ACCT ID.
+def test_older_style_ids_in_file_not_rescrubbed(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "accounts.xlsx",
+                            [("000012345", "ACC001"), ("000023456", "CUST17")])
+    s = make(make_settings, path, with_letters="keyword")
+    assert s.dictionary.is_id("ACC001") and s.dictionary.is_id("CUST17")
+    assert s.dictionary.is_id("acct0042") and not s.dictionary.is_id("AB1234567")
+    text = "Account ACC001, account CUST17"
+    assert s.scrub(text, "A1") == (text, [])
+    assert s.scrub("ACC001", "B2", column_header="Account Number") == ("ACC001", [])
+    assert s.dictionary.new_rows == []
 
 
 # Scenario: review mode with a lettered value after "account".
@@ -194,7 +211,7 @@ def test_review_mode_lists(make_settings, lettered_dictionary):
 # A failure means letters leak in last3 mode.
 def test_last3_mode(make_settings):
     s = TextScrubber(make_settings(mode="last3", with_letters="keyword"))
-    assert s.scrub("acct AB-1234567, ACC0042", "D1")[0] == "acct **-****567, ACC0042"
+    assert s.scrub("acct AB-1234567, ACCT42", "D1")[0] == "acct **-****567, ACCT42"
     assert mask_account("AB1234567") == "******567"
 
 
@@ -203,8 +220,8 @@ def test_last3_mode(make_settings):
 # Protects: the post-save check blocks the file.
 # A failure means an unsafe file reaches the output folder.
 def test_safety_check_lettered():
-    record = Replacement("account", "AB1234567", "ACC003", "A1")
-    assert leftover_reason(["ok ACC003"], [record], 6) is None
+    record = Replacement("account", "AB1234567", "ACCT3", "A1")
+    assert leftover_reason(["ok ACCT3"], [record], 6) is None
     assert leftover_reason(["left ab-1234567"], [record], 6) == \
         "a replaced account value is still readable"
 
@@ -231,6 +248,6 @@ def test_csv_round_trip(tmp_path, make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
     source, target = tmp_path / "in.csv", tmp_path / "out.csv"
     source.write_text("Account Number,Account ID,Account Type\n"
-                      "AB7654321,ACC001,Savings2024A\n", encoding="utf-8")
+                      "AB7654321,ACCT1,Savings2024A\n", encoding="utf-8")
     scrub_csv(source, target, s)
-    assert target.read_text(encoding="utf-8").splitlines()[1] == "ACC003,ACC001,Savings2024A"
+    assert target.read_text(encoding="utf-8").splitlines()[1] == "ACCT3,ACCT1,Savings2024A"

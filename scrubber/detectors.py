@@ -407,7 +407,7 @@ def is_account_number_header(header: str, keywords: Iterable[str],
     """True for a header like "Account Number", "Acct No" or "Account #".
 
     Stricter than an account column: "Account ID", "Account Type" or
-    "Account Holder" also name an account, but hold IDs (ACC001), words
+    "Account Holder" also name an account, but hold IDs (ACCT1), words
     ("Checking") or names, which must never be taken for numbers with
     letters. A header with "id" in it is never one ("Account ID Number").
     """
@@ -439,7 +439,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
     min_digits/max_digits  length range (letters + digits) for NEW numbers
     is_known               is_known(text) -> True if the dictionary has it
     is_id                  is_id(text) -> True if it is (or looks like) one
-                           of our own replacement IDs (ACC001)
+                           of our own replacement IDs (ACCT1)
     policy                 one of LETTERED_POLICIES
     column_is_account_number  the text sits under an account NUMBER header
                            (see is_account_number_header)
@@ -449,8 +449,9 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
          numbers are find_accounts' job.
       2. Known to the dictionary and at least min_digits characters long:
          replaced anywhere, whatever the policy.
-      3. Our own IDs (ACC001) are never new account numbers, so a second
-         run over scrubbed output changes nothing.
+      3. Our own IDs (ACCT1, and any ID already in the dictionary) are
+         never new account numbers, so a second run over scrubbed output
+         changes nothing.
       4. A NEW value must be min..max characters with at least
          LETTERED_MIN_DIGITS digits, then needs context as the policy says.
          A known value written short is replaced only with context.

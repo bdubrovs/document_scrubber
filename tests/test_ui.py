@@ -270,16 +270,16 @@ def test_upload_and_run(page):
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
-    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACC001", "XXX-XX-XXXX", "ACC004"]
+    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX", "ACCT4"]
     assert csv_result["replacements"][3]["new"] is True
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
     assert csv_result["review"] == [{"location": "row 2, column D (Ref)", "number": "*****432"}]
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert "1 new row" in data["dictionary_note"]
     assert "123-45-6789" not in json.dumps(data)
-    assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACC001")
+    assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
-    assert ("44556677", "ACC004") in read_dictionary(page.dictionary)
+    assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
 
 
 # Scenario: this run's options: last-3-digits mode and show originals.
