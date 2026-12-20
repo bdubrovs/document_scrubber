@@ -1,7 +1,7 @@
 ---
 pr: 6
 title: Settings tab on the browser page
-commits: [219ad23, 96435ce]
+commits: [219ad23, 96435ce, 42375b9]
 areas: [scrubber/settings.py, scrubber/ui.py, scrubber/ui_static/index.html, scrubber/ui_static/app.js, scrubber/ui_static/app.css, README.md]
 resolves: []
 ---
