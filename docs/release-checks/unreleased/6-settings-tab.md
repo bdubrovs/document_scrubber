@@ -21,15 +21,15 @@ resolves: []
   - The merge dropped PR 6's `import re` from `settings.py` (PR 7 had removed it as unused). It is restored here.
 
 ## Check before merge to main
-- [ ] **RC-4-01** · verify: manual · areas: ui, windows
+- [ ] **RC-6-01** · verify: manual · areas: ui, windows
   **What:** saving settings works on Windows.
   **How:** on Windows, run `python -m scrubber.ui`, open Settings, change the mode and the output folder, click Save, then scrub a .csv.
   **Expected:** "Saved 2 changes"; `settings.ini` keeps its comments and CRLF line ends; the run uses the new mode and output folder.
-- [ ] **RC-4-02** · verify: manual · areas: ui, browsers
+- [ ] **RC-6-02** · verify: manual · areas: ui, browsers
   **What:** the form works in a second browser and with the keyboard.
   **How:** in Firefox or Safari, move through the tabs with Tab and the arrow keys, change a setting, press Enter to save.
   **Expected:** the tabs switch, the save works, and an error is read out next to its field.
-- [ ] **RC-4-03** · verify: manual · areas: ui, settings
+- [ ] **RC-6-03** · verify: manual · areas: ui, settings
   **What:** a broken settings file can be fixed from the page.
   **How:** with the page open, type `mode = fast` into `settings.ini` in a text editor, then open the Settings tab.
   **Expected:** the tab opens, shows the bad mode, and Save with a valid mode fixes the file; Scrub works again.
