@@ -6,8 +6,6 @@ areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/scrub.py, scrubb
 resolves: []
 ---
 
-Not opened as a PR yet: 9 is the next free PR number (PRs 7 and 8 are taken). If the PR gets another number, rename this file and its RC IDs to match.
-
 Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `ACCT1`, `ACCT2` ...). PR 7's branch is merged in here, so merge PR 7 into `dev` first.
 
 ## Verified before merge to dev
