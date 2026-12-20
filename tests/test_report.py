@@ -15,8 +15,8 @@ from scrubber.report import FileReport, clean, format_report, safe_error, write_
 from scrubber.scrub import Replacement
 
 RECORDS = [
-    Replacement("account", "000012345", "ACC001", "Sheet1!B4"),
-    Replacement("account", "87654321", "ACC004", "Sheet2!C9", new_id=True),
+    Replacement("account", "000012345", "ACCT1", "Sheet1!B4"),
+    Replacement("account", "87654321", "ACCT4", "Sheet2!C9", new_id=True),
     Replacement("ssn", "078-05-1120", "XXX-XX-XXXX", "Sheet1!E4"),
 ]
 REPORTS = [
@@ -39,8 +39,8 @@ def report(**kwargs):
 # A failure means the user can't see what was changed.
 def test_masked_report_lists_everything():
     text = report(dictionary_note="Dictionary: 1 new row added to d.xlsx")
-    assert "Sheet1!B4  account  ******345   -> ACC001" in text
-    assert "Sheet2!C9  account  *****321    -> ACC004  (new, added to dictionary)" in text
+    assert "Sheet1!B4  account  ******345   -> ACCT1" in text
+    assert "Sheet2!C9  account  *****321    -> ACCT4  (new, added to dictionary)" in text
     assert "Sheet1!E4  SSN      ***-**-1120 -> XXX-XX-XXXX" in text
     assert "  warning: Sheet1!A2: formula changed" in text
     assert "clean.csv\n  (nothing to scrub)" in text
@@ -67,7 +67,7 @@ def test_no_full_originals_by_default():
 def test_show_originals():
     text = report(show_originals=True)
     assert "WARNING: full original numbers are shown" in text
-    assert "000012345   -> ACC001" in text and "078-05-1120 -> XXX-XX-XXXX" in text
+    assert "000012345   -> ACCT1" in text and "078-05-1120 -> XXX-XX-XXXX" in text
 
 
 # Scenario: --quiet.
@@ -75,7 +75,7 @@ def test_show_originals():
 # A failure means quiet mode still prints every change.
 def test_quiet():
     text = report(quiet=True)
-    assert "ACC001" not in text and "statements.xlsx" not in text
+    assert "ACCT1" not in text and "statements.xlsx" not in text
     assert "bad.docx   FAILED" in text and "Summary:" in text
 
 
@@ -100,7 +100,7 @@ def test_csv_report(tmp_path):
     write_report_csv(path, reports, show_originals=False)
     rows = list(csv.reader(path.open(encoding="utf-8")))
     assert rows[0] == ["file", "location", "type", "original", "replacement", "note"]
-    assert rows[1] == ["statements.xlsx", "Sheet1!B4", "account", "******345", "ACC001", ""]
+    assert rows[1] == ["statements.xlsx", "Sheet1!B4", "account", "******345", "ACCT1", ""]
     assert rows[2][5] == "new ID"
     assert ["notes.pdf", "", "", "", "", "SKIPPED: image-only PDF (needs OCR)"] in rows
     assert ["bad.docx", "", "", "", "", "FAILED: BadZipFile: File is not a zip file"] in rows

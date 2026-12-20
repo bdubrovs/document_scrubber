@@ -36,11 +36,23 @@ def test_empty_file_gives_documented_defaults(settings_file, tmp_path):
     assert s.account_keywords == ("account", "acct", "a/c", "routing")
     assert "phone" in s.exclude_keywords
     assert (s.min_digits, s.max_digits) == (6, 17)
-    assert (s.new_id_prefix, s.new_id_digits) == ("ACC", 3)
     assert s.backup_dictionary is True
     assert s.ssn_replacement == "XXX-XX-XXXX"
     assert "ss#" in s.ssn_keywords
     assert s.show_originals is False
+
+
+# Scenario: a settings file written for an older version still sets
+# new_id_prefix / new_id_digits (the user's own settings.ini does).
+# Protects: those retired settings still load, even with values the old
+# checks refused, and change nothing.
+# A failure means an upgrade stops every run with "unknown setting".
+@pytest.mark.parametrize("value", ["ACC", "9AB"])
+def test_retired_id_settings_still_load(settings_file, value):
+    s = load_settings(settings_file(
+        f"[accounts]\nnew_id_prefix = {value}\nnew_id_digits = 3\n"))
+    assert s.mode == "dictionary"
+    assert not hasattr(s, "new_id_prefix") and not hasattr(s, "new_id_digits")
 
 
 # Scenario: the shipped example file is loaded as-is.
@@ -87,7 +99,6 @@ def test_values_from_file_are_used(settings_file, tmp_path):
     ("[accounts]\nmin_digits = 10\nmax_digits = 8\n", "min_digits must not be larger"),
     ("[accounts]\nkeywords = , ,\n", "[accounts] keywords must list at least one word"),
     ("[accounts]\nbackup_dictionary = maybe\n", "must be yes or no"),
-    ("[accounts]\nnew_id_prefix = 9AB\n", "[accounts] new_id_prefix must be"),
     ("[ssn]\nreplacement = 000-00-0000\n", "[ssn] replacement must not contain digits"),
     ("[ssn]\nreplacement =\n", "[ssn] replacement must not be empty"),
     ("not an ini file", "cannot be read"),

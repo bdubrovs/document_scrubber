@@ -11,7 +11,7 @@ DATA FLOW
       -> detectors.py finds SSNs and account numbers
       -> each finding gets its replacement:
            SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
-           account, dictionary -> its dictionary ID (ACC001), new IDs added
+           account, dictionary -> its dictionary ID (ACCT1), new IDs added
            account, last3      -> every digit but the last 3 masked (****789)
       -> the text is rebuilt from the end backwards (so earlier positions
          stay valid), and a Replacement record is returned for each change
@@ -35,6 +35,7 @@ from typing import List, Optional, Tuple
 
 from scrubber.detectors import (
     Finding,
+    account_key,
     contains_keyword,
     digits_only,
     find_accounts,
@@ -123,7 +124,7 @@ class TextScrubber:
     def start_review(self) -> None:
         """Start a fresh "numbers to review" list (one per file)."""
         self._review: List[ReviewItem] = []
-        self._review_seen = set()   # (location, digits): each listed once
+        self._review_seen = set()   # (location, account_key): each listed once
         self._review_more = 0       # how many were over MAX_REVIEW_PER_FILE
 
     def take_review(self) -> Tuple[List[ReviewItem], int]:
@@ -144,7 +145,8 @@ class TextScrubber:
         normalised = normalize_separators(text)
         for item in find_review_numbers(normalised, taken=findings,
                                         exclude=s.exclude_keywords, min_digits=s.min_digits):
-            key = (location, digits_only(item.text))
+            # 000123456 and 123456 are the same number: list it once.
+            key = (location, account_key(item.text))
             if key in self._review_seen:
                 continue  # e.g. Word reads tracked-change paragraphs twice
             self._review_seen.add(key)

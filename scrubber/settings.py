@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import configparser
 import os
-import re
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -70,8 +69,6 @@ class Settings:
     exclude_keywords: tuple      # words that mean "this number is not an account"
     min_digits: int              # shortest new account number
     max_digits: int              # longest new account number
-    new_id_prefix: str           # prefix for IDs when the dictionary is empty
-    new_id_digits: int           # digit width for IDs when the dictionary is empty
     backup_dictionary: bool      # back up the dictionary before adding rows
     ssn_replacement: str         # text that replaces every SSN
     ssn_keywords: tuple          # words that mark a 9-digit number as an SSN
@@ -150,12 +147,13 @@ def _parse_ssn_replacement(raw: str) -> str:
     return value
 
 
-def _parse_id_prefix(raw: str) -> str:
-    """Letters first, then letters, '_' or '-'; no digits (they'd blur into the number)."""
-    value = raw.strip()
-    if not re.fullmatch(r"[A-Za-z][A-Za-z_-]{0,9}", value):
-        raise ValueError("must be 1-10 letters (may include _ or -), starting with a letter")
-    return value
+# Settings that no longer do anything but are still accepted, so settings
+# files written for older versions keep loading. Their values are ignored,
+# not checked. New dictionary IDs are always ACCT1, ACCT2 ... (see dictionary.py),
+# so the ID format can't be set any more.
+_RETIRED: Dict[str, tuple] = {
+    "accounts": ("new_id_prefix", "new_id_digits"),
+}
 
 
 # The schema: every allowed [section] / key, its parser, and its default.
@@ -175,8 +173,6 @@ _SCHEMA: Dict[str, Dict[str, tuple]] = {
         ),
         "min_digits": ("min_digits", _int_between(4, 30), "6"),
         "max_digits": ("max_digits", _int_between(4, 30), "17"),
-        "new_id_prefix": ("new_id_prefix", _parse_id_prefix, "ACC"),
-        "new_id_digits": ("new_id_digits", _int_between(1, 9), "3"),
         "backup_dictionary": ("backup_dictionary", _parse_bool, "yes"),
     },
     "ssn": {
@@ -244,12 +240,13 @@ def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
         raise SettingsError(f"{path}: cannot be read as a settings file ({type(exc).__name__})") from None
 
     # Reject anything the schema doesn't know: a typo would otherwise be
-    # silently ignored and the default used instead.
+    # silently ignored and the default used instead. Retired settings are
+    # the one exception: older files still have them and must keep loading.
     for section in parser.sections():
         if section not in _SCHEMA:
             raise SettingsError(f"{path}: unknown section [{section}]")
         for key in parser[section]:
-            if key not in _SCHEMA[section]:
+            if key not in _SCHEMA[section] and key not in _RETIRED.get(section, ()):
                 raise SettingsError(f"{path}: unknown setting [{section}] {key}")
 
     values = {}
