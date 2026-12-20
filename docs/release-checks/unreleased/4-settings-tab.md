@@ -13,6 +13,13 @@ resolves: []
   - **Server:** the new endpoints need the secret and (for Save) the page's own Origin; Save gets 409 during a run; a file with a bad value still opens in the tab and can be fixed there.
 - Tried by hand in the app's built-in browser (Chromium, macOS): the tab opens, a bad value (shortest number 2) is shown next to its field with focus moved there, a valid save changes exactly those lines in the file, and the Scrub tab picks up the new default mode.
 
+- Updated for PR 7 (new IDs are always `ACCT1`, `ACCT2` ...). PR 7's branch is merged in here, and 809 tests pass with 97.91% coverage.
+  - The "New ID prefix" and "New ID digits" fields are gone from the tab, and the mode option reads "(ACCT1)".
+  - The page refuses those two names as unknown settings.
+  - A `settings.ini` that still has the retired lines opens in the tab. A save changes only the edited line and keeps the retired ones (new test `test_retired_id_settings_kept_by_the_page`).
+  - Tried by hand in the app's built-in browser with such a file: the tab opened without the ID fields, and switching the mode saved exactly that one line.
+  - The merge dropped PR 6's `import re` from `settings.py` (PR 7 had removed it as unused). It is restored here.
+
 ## Check before merge to main
 - [ ] **RC-4-01** · verify: manual · areas: ui, windows
   **What:** saving settings works on Windows.
@@ -26,3 +33,7 @@ resolves: []
   **What:** a broken settings file can be fixed from the page.
   **How:** with the page open, type `mode = fast` into `settings.ini` in a text editor, then open the Settings tab.
   **Expected:** the tab opens, shows the bad mode, and Save with a valid mode fixes the file; Scrub works again.
+
+## Interactions with unreleased PRs
+- **PR 7 (`platform/acct-id-format`):** this PR now includes PR 7's commits and depends on its `_RETIRED` settings. Merge PR 7 into `dev` first; this PR's diff then shrinks back to the Settings tab alone.
+- **PR 4 (`platform/dictionary-template`):** it also includes PR 7. Both PRs touch `README.md`, so check the merge keeps both changes.

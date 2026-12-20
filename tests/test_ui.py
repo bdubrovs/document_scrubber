@@ -909,9 +909,12 @@ def test_settings_tab_load_and_save(page):
 # A failure means the page can save a file that stops every run.
 def test_settings_tab_refuses_bad_values(page):
     before = page.settings.read_bytes()
-    status, data = page.save_settings(accounts={"min_digits": "2", "new_id_prefix": "9"})
+    status, data = page.save_settings(accounts={"min_digits": "2", "keywords": " , "})
     assert status == 400 and "nothing was saved" in data["error"]
-    assert set(data["problems"]) == {"accounts.min_digits", "accounts.new_id_prefix"}
+    assert set(data["problems"]) == {"accounts.min_digits", "accounts.keywords"}
+    # The retired ID-format settings can't be set from the page any more.
+    status, data = page.save_settings(accounts={"new_id_prefix": "ACC"})
+    assert status == 400 and data["problems"] == {"accounts.new_id_prefix": "unknown setting"}
     status, data = page.save_settings(accounts={"min_digits": "20", "max_digits": "10"})
     assert status == 400 and "min_digits must not be larger" in data["error"]
     for body in (b"[]", b'{"values": []}', b'{"values": {"paths": "x"}}'):

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -303,6 +304,8 @@ def read_raw_settings(path: Path) -> Dict[str, Dict[str, str]]:
     Keys missing from the file get their default text. Values are NOT
     checked, so a file with a bad value can still be shown and fixed; an
     unreadable file or an unknown section or key raises SettingsError.
+    Retired keys (_RETIRED) are allowed in the file but never returned, so
+    the page neither shows nor changes them.
     """
     path = full_path(path)
     if not path.is_file():
@@ -317,7 +320,7 @@ def read_raw_settings(path: Path) -> Dict[str, Dict[str, str]]:
         if section not in _SCHEMA:
             raise SettingsError(f"{path}: unknown section [{section}]")
         for key in parser[section]:
-            if key not in _SCHEMA[section]:
+            if key not in _SCHEMA[section] and key not in _RETIRED.get(section, ()):
                 raise SettingsError(f"{path}: unknown setting [{section}] {key}")
     return {section: {key: parser.get(section, key, fallback=default).strip()
                       for key, (_field, _parse, default) in keys.items()}

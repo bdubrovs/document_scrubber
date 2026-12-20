@@ -300,3 +300,18 @@ def test_read_raw_settings(settings_file):
         read_raw_settings(settings_file("[accounts]\nmdoe = x\n"))
     with pytest.raises(SettingsError, match="not found"):
         read_raw_settings(settings_file().parent / "none.ini")
+
+
+# Scenario: the user's own settings.ini still has the retired
+# new_id_prefix / new_id_digits lines (new IDs are always ACCT1, ACCT2 ...).
+# Protects: the page can read and save that file; the retired lines are
+# neither shown nor changed, and the saved file still loads.
+# A failure means the Settings tab shows "unknown setting" for every user
+# with an older settings.ini, or a save drops or breaks their lines.
+def test_retired_id_settings_kept_by_the_page(settings_file):
+    path = settings_file("[accounts]\nnew_id_prefix = ACC\nnew_id_digits = 3\nmode = dictionary\n")
+    raw = read_raw_settings(path)
+    assert "new_id_prefix" not in raw["accounts"] and "new_id_digits" not in raw["accounts"]
+    assert save_settings(path, {"accounts": {"mode": "last3"}}) == ["accounts.mode"]
+    assert path.read_text() == "[accounts]\nnew_id_prefix = ACC\nnew_id_digits = 3\nmode = last3\n"
+    assert load_settings(path).mode == "last3"
