@@ -1,7 +1,7 @@
 ---
 pr: 9
 title: Account numbers with letters (AB1234567)
-commits: [7f95a32]
+commits: [7f95a32, 94a4370]
 areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/scrub.py, scrubber/safety.py, scrubber/settings.py, settings.example.ini, README.md]
 resolves: []
 ---
