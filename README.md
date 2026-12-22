@@ -335,9 +335,11 @@ numbers, that look-alikes (phones, dates, amounts) survive, ID consistency
 across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
-GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows, macOS and Linux with Python 3.9 and 3.12; the results
-show as checks on the pull request. See `.github/workflows/tests.yml`.
+GitHub runs the same suite on every pull request as one check, `tests`, on
+Linux with Python 3.9 and 3.12 (`.github/workflows/tests.yml`). After each
+merge into dev or main it runs on Windows, macOS and Linux with both Pythons
+(`.github/workflows/tests-all-systems.yml`), so a problem on only Windows or
+macOS shows up there, not on the feature pull request.
 
 ## How the code is organised
 

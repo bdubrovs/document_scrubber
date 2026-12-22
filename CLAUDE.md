@@ -68,6 +68,7 @@ source .venv/bin/activate
 ```bash
 python -m pytest
 ```
-All tests pass and coverage is at least 90%. CI runs the same suite on
-Windows, macOS and Linux with Python 3.9 and 3.12, so don't use anything
-newer than Python 3.9 allows.
+All tests pass and coverage is at least 90%. CI runs the same suite with
+Python 3.9 and 3.12, so don't use anything newer than Python 3.9 allows. Pull
+requests are tested on Linux only (one check, `tests`); Windows and macOS run
+after the merge into `dev`, so check those results too.
