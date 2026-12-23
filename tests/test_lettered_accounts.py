@@ -398,3 +398,24 @@ def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
     assert s.scrub("KX 4455667, 12345678", "A1")[0] == "ACCT2, ACCT3"
     assert s.scrub("Account AB1234567, 078-05-1120", "A2")[0] == "Account AB1234567, XXX-XX-XXXX"
+
+
+# Scenario: a dictionary with an older-style ID, whose table refuses to be
+# searched value by value; then a new account is added.
+# Protects: is_id() looks IDs up directly, so its speed doesn't depend on the
+# size of the dictionary, and it knows the IDs from the file.
+# A failure means files full of codes with letters (invoice numbers) get
+# slower and slower as the dictionary grows, or an ID is scrubbed again.
+def test_is_id_does_not_search_the_whole_dictionary(tmp_path):
+    class NoSearch(dict):
+        """A lookup table that fails if its values are searched."""
+
+        def values(self):
+            raise AssertionError("searched every ID")
+
+    dictionary = AccountDictionary.load(
+        write_dictionary(tmp_path / "accounts.xlsx", [("000012345", "CUST-17")]))
+    dictionary._ids_by_key = NoSearch(dictionary._ids_by_key)
+    assert dictionary.is_id("CUST-17") and not dictionary.is_id("INV1000001")
+    new_id, _ = dictionary.id_for("87654321")
+    assert dictionary.is_id(new_id)
