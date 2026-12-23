@@ -94,7 +94,8 @@ python -m scrubber.ui
 
 Your browser opens a page where you can:
 
-1. See the settings in use (dictionary, output folder).
+1. See the settings in use (dictionary, output folder), or change any
+   setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
 3. Choose this run's account-number mode and whether to show original numbers.
 4. Click **Scrub**. Each file's results appear: replacements (masked), warnings,
@@ -267,6 +268,17 @@ settings file is in. Command-line options override the file for one run.
 
 `settings.ini` and the `data/` folder are in `.gitignore`, so your paths and
 real files never go into git.
+
+**Changing settings on the page.** The browser page's **Settings** tab shows
+every setting below with its default and a short explanation. **Save**
+checks each value with the same rules as a run and writes only the lines
+that changed into `settings.ini` (or the `--settings` file), so its comments
+and layout stay. Only settings you changed on the page are saved, so edits
+made to the file elsewhere while the tab is open are kept. A bad value is named next to its field and nothing is
+saved. Saving is refused while a run is in progress; the next run, on the
+page or the command line, uses the new values. If the file already has a
+bad value (say, from a typo in a text editor), the tab still opens and shows
+which setting to fix.
 
 | Section | Setting | Default | Meaning |
 |---|---|---|---|

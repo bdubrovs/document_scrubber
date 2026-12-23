@@ -91,6 +91,11 @@ class Page:
         batch = batch or self.batch
         return self.json("POST", f"/api/upload?name={urllib.parse.quote(name)}&batch={batch}", data)
 
+    def save_settings(self, **sections):
+        """Save settings like the Settings tab's Save button; return (status, data)."""
+        return self.json("POST", "/api/settings/save", json.dumps({"values": sections}).encode(),
+                         headers={"Content-Type": "application/json"})
+
     def run(self, **options):
         """Ask for a run of the current batch with these options."""
         options.setdefault("batch", self.batch)
@@ -141,6 +146,7 @@ def test_listens_on_loopback_only(page):
 @pytest.mark.parametrize("method, path", [
     ("GET", "/"), ("GET", "/app.js"), ("GET", "/api/settings"), ("GET", "/api/download/0"),
     ("POST", "/api/clear"), ("POST", "/api/upload?name=a.csv"), ("POST", "/api/run"),
+    ("GET", "/api/settings/edit"), ("POST", "/api/settings/save"),
 ])
 @pytest.mark.parametrize("bad", ["missing", "wrong"])
 def test_secret_required(page, method, path, bad):
@@ -180,10 +186,14 @@ def test_localhost_allowed(page):
 # Protects: other websites can't submit to the page, even with the secret.
 # A failure means cross-site requests could start runs.
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null"])
-def test_cross_site_post_refused(page, origin):
+@pytest.mark.parametrize("path", ["/api/clear", "/api/settings/save"])
+def test_cross_site_post_refused(page, origin, path):
     headers = {"Origin": origin} if origin else {}
-    status, _, body = page.request("POST", "/api/clear", b"", headers=headers, origin=False)
+    before = page.settings.read_bytes()
+    status, _, body = page.request("POST", path, b'{"values": {"accounts": {"mode": "last3"}}}',
+                                   headers=headers, origin=False)
     assert status == 403 and b"did not come from the scrubber page" in body
+    assert page.settings.read_bytes() == before
 
 
 # Scenario: any response.
@@ -462,6 +472,9 @@ def test_busy(page):
         assert page.upload("a.csv", b"x")[0] == 409
         assert page.json("POST", "/api/clear", b"")[0] == 409
         assert page.run()[0] == 409
+        before = page.settings.read_bytes()
+        assert page.save_settings(accounts={"mode": "last3"})[0] == 409
+        assert page.settings.read_bytes() == before
     finally:
         page.app.busy.release()
 
@@ -852,3 +865,87 @@ def test_stale_batch_keeps_current(page):
     page.upload("current.csv", CSV)
     status, _ = page.upload("stale.csv", CSV, batch=old)
     assert status == 409 and page.app.uploaded == ["current.csv"]
+
+
+# ---------------------------------------------------------------------------
+# Settings tab
+# ---------------------------------------------------------------------------
+
+# Scenario: the Settings tab loads, then saves two changes.
+# Protects: every setting is shown as written in the file with its default;
+# a save writes the file, and the next run and /api/settings use it.
+# A failure means changes made on the page are lost or not used.
+def test_settings_tab_load_and_save(page):
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and data["problems"] == {}
+    assert data["settings_file"] == str(page.settings.resolve())
+    assert data["values"]["paths"]["dictionary"] == str(page.dictionary)
+    assert data["values"]["accounts"]["mode"] == "dictionary"
+    assert data["defaults"]["ssn"]["replacement"] == "XXX-XX-XXXX"
+
+    status, data = page.save_settings(accounts={"mode": "last3"}, ssn={"replacement": "[SSN]"})
+    assert status == 200 and data["changed"] == ["accounts.mode", "ssn.replacement"]
+    assert page.json("GET", "/api/settings")[1]["mode"] == "last3"
+    page.upload("a.csv", CSV)
+    status, result = page.run()
+    replaced = [r["replacement"] for r in result["files"][0]["replacements"]]
+    assert "[SSN]" in replaced and "******345" in replaced
+
+
+# Scenario: a save with bad values.
+# Protects: each bad value comes back named by section.key, and the file
+# is not changed.
+# A failure means the page can save a file that stops every run.
+def test_settings_tab_refuses_bad_values(page):
+    before = page.settings.read_bytes()
+    status, data = page.save_settings(accounts={"min_digits": "2", "keywords": " , "})
+    assert status == 400 and "nothing was saved" in data["error"]
+    assert set(data["problems"]) == {"accounts.min_digits", "accounts.keywords"}
+    # The retired ID-format settings can't be set from the page any more.
+    status, data = page.save_settings(accounts={"new_id_prefix": "ACC"})
+    assert status == 400 and data["problems"] == {"accounts.new_id_prefix": "unknown setting"}
+    status, data = page.save_settings(accounts={"min_digits": "20", "max_digits": "10"})
+    assert status == 400 and "min_digits must not be larger" in data["error"]
+    for body in (b"[]", b'{"values": []}', b'{"values": {"paths": "x"}}'):
+        status, _ = page.json("POST", "/api/settings/save", body)
+        assert status == 400
+    assert page.settings.read_bytes() == before
+
+
+# Scenario: the settings file is broken (a bad value, or an unknown key).
+# Protects: a bad value still loads in the tab, named in "problems", so it
+# can be fixed there, after which runs work again; an unreadable file gives
+# a clear error.
+# A failure means a broken file can only be fixed in a text editor.
+def test_settings_tab_fixes_broken_file(page):
+    page.settings.write_text(page.settings.read_text() + "[accounts]\nmode = fast\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and data["values"]["accounts"]["mode"] == "fast"
+    assert "accounts.mode" in data["problems"]
+    assert page.json("GET", "/api/settings")[0] == 500
+    assert page.save_settings(accounts={"mode": "dictionary"})[0] == 200
+    assert page.json("GET", "/api/settings")[0] == 200
+
+    page.settings.write_text(page.settings.read_text() + "max_digits = 5\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and "min_digits must not be larger" in data["problems"][""]
+
+    page.settings.write_text("[nope]\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 500 and "unknown section" in data["error"]
+
+
+# Scenario: the Settings tab is open, settings.ini is edited in a text
+# editor, then one other setting is saved from the page (which sends only
+# that one).
+# Protects: the edit made outside the page is kept.
+# A failure means a word added to the account keywords is silently removed,
+# and numbers after it are missed from then on.
+def test_settings_save_keeps_outside_edits(page):
+    page.json("GET", "/api/settings/edit")
+    page.settings.write_text(page.settings.read_text() + "[ssn]\nkeywords = ssn, taxpayer\n")
+    status, data = page.save_settings(report={"show_originals": "yes"})
+    assert (status, data["changed"]) == (200, ["report.show_originals"])
+    values = page.json("GET", "/api/settings/edit")[1]["values"]
+    assert values["ssn"]["keywords"] == "ssn, taxpayer"
+    assert values["report"]["show_originals"] == "yes"

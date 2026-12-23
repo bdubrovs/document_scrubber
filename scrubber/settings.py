@@ -3,7 +3,9 @@ Loads and checks the app settings file (settings.ini).
 
 WHERE IT SITS
     cli.py calls load_settings() once at start-up. Every other module receives
-    the resulting Settings object; nothing else reads the file.
+    the resulting Settings object; nothing else reads the file. The page's
+    Settings tab (ui.py) shows and changes the file only through
+    read_raw_settings() and save_settings() here.
 
 DATA FLOW
     settings.ini (or the --settings file)
@@ -20,12 +22,16 @@ KEY RULES
       given on the command line are resolved from the current directory.
     * Missing keys fall back to DEFAULTS, so an old settings.ini keeps working
       when new settings are added.
+    * save_settings() checks new values with the same parsers, changes only
+      the lines it must (comments stay), and swaps the file in only after
+      the new copy reads back exactly as intended.
 """
 
 from __future__ import annotations
 
 import configparser
 import os
+import re
 import shutil
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -288,3 +294,198 @@ def load_settings(path: Path, overrides: Optional[dict] = None) -> Settings:
     if settings.min_digits > settings.max_digits:
         raise SettingsError(f"{path}: [accounts] min_digits must not be larger than max_digits")
     return settings
+
+
+# ---------------------------------------------------------------------------
+# Editing the file (used by the page's Settings tab, scrubber/ui.py).
+# ---------------------------------------------------------------------------
+
+_SECTION_LINE = re.compile(r"^\s*\[([^\]]*)\]\s*$")
+_KEY_LINE = re.compile(r"^(?P<key>[^#;\s\[][^=:]*?)\s*(?P<sep>[=:])(?P<value>.*?)(?P<end>\r?\n)?$")
+_INLINE_COMMENT = re.compile(r"\s+#.*$")
+
+
+def _reader() -> configparser.ConfigParser:
+    """A parser configured exactly as load_settings() reads the file."""
+    return configparser.ConfigParser(interpolation=None, inline_comment_prefixes=("#",))
+
+
+def read_raw_settings(path: Path) -> Dict[str, Dict[str, str]]:
+    """Every setting as the text written in the file ({section: {key: text}}).
+
+    Keys missing from the file get their default text. Values are NOT
+    checked, so a file with a bad value can still be shown and fixed; an
+    unreadable file or an unknown section or key raises SettingsError.
+    Retired keys (_RETIRED) are allowed in the file but never returned, so
+    the page neither shows nor changes them.
+    """
+    path = full_path(path)
+    if not path.is_file():
+        raise SettingsError(f"{path}: settings file not found")
+    parser = _reader()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            parser.read_file(handle)
+    except (configparser.Error, UnicodeDecodeError) as exc:
+        raise SettingsError(f"{path}: cannot be read as a settings file ({type(exc).__name__})") from None
+    for section in parser.sections():
+        if section not in _SCHEMA:
+            raise SettingsError(f"{path}: unknown section [{section}]")
+        for key in parser[section]:
+            if key not in _SCHEMA[section] and key not in _RETIRED.get(section, ()):
+                raise SettingsError(f"{path}: unknown setting [{section}] {key}")
+    return {section: {key: parser.get(section, key, fallback=default).strip()
+                      for key, (_field, _parse, default) in keys.items()}
+            for section, keys in _SCHEMA.items()}
+
+
+def setting_defaults() -> Dict[str, Dict[str, str]]:
+    """The default text of every setting ({section: {key: text}})."""
+    return {section: {key: default for key, (_f, _p, default) in keys.items()}
+            for section, keys in _SCHEMA.items()}
+
+
+def check_setting_values(values: Dict[str, Dict[str, str]]) -> Dict[str, str]:
+    """Check new setting texts; return {"section.key": reason} for each bad one.
+
+    values holds some or all settings as {section: {key: text}}. Unknown
+    names, non-text values, line breaks and control characters are refused,
+    then each value goes through the same parser load_settings() uses.
+    """
+    problems: Dict[str, str] = {}
+    if not isinstance(values, dict):
+        return {"": "settings must be grouped by section"}
+    for section, keys in values.items():
+        if section not in _SCHEMA or not isinstance(keys, dict):
+            problems[str(section)] = "unknown section"
+            continue
+        for key, raw in keys.items():
+            name = f"{section}.{key}"
+            if key not in _SCHEMA[section]:
+                problems[name] = "unknown setting"
+            elif not isinstance(raw, str):
+                problems[name] = "must be text"
+            elif any(not ch.isprintable() for ch in raw):
+                problems[name] = "must be on one line, with no control characters"
+            else:
+                try:
+                    _SCHEMA[section][key][1](raw)
+                except ValueError as exc:
+                    problems[name] = str(exc)
+    return problems
+
+
+def save_settings(path: Path, values: Dict[str, Dict[str, str]]) -> list:
+    """Write new setting texts into the settings file; return what changed.
+
+    values  some or all settings as {section: {key: text}}.
+
+    Only changed values are written, each on its own existing line, so the
+    file's comments, order and untouched settings stay as they were. A key
+    not yet in the file is added to its section (the section is added if
+    needed). The new file is written next to the old one, read back and
+    checked with load_settings(), and only then put in place, so a failed
+    save leaves the old file untouched.
+
+    Returns ["section.key", ...] of the settings that changed. Raises
+    SettingsError naming the first problem; nothing is written then.
+    """
+    path = full_path(path)
+    problems = check_setting_values(values)
+    if problems:
+        name, reason = next(iter(problems.items()))
+        raise SettingsError(f"{name} {reason}")
+    current = read_raw_settings(path)
+    wanted = {(section, key): raw.strip()
+              for section, keys in values.items() for key, raw in keys.items()}
+    changes = {k: v for k, v in wanted.items() if current[k[0]][k[1]] != v}
+
+    if not changes:
+        return []
+
+    with open(path, encoding="utf-8", newline="") as handle:
+        lines = handle.readlines()
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    lines = _apply_changes(lines, changes, newline)
+
+    # Write a copy in the same folder (so relative paths resolve the same),
+    # check it reads back exactly as intended, then swap it in.
+    temp = path.with_name(f".{path.name}.saving-{os.getpid()}")
+    try:
+        with open(temp, "w", encoding="utf-8", newline="") as handle:
+            handle.writelines(lines)
+        try:
+            shutil.copymode(path, temp)
+        except OSError:
+            pass
+        written = read_raw_settings(temp)
+        for (section, key), value in changes.items():
+            if written[section][key] != value:
+                raise SettingsError(f"{section}.{key} can't be saved as written "
+                                    f"(a '#' after a space starts a comment)")
+        load_settings(temp)
+        os.replace(temp, path)
+    except SettingsError as exc:
+        # Name the real file, not the temporary copy.
+        raise SettingsError(str(exc).replace(str(temp), str(path))) from None
+    except OSError as exc:
+        raise SettingsError(f"{path}: could not be saved ({type(exc).__name__})") from None
+    finally:
+        if temp.exists():
+            temp.unlink()
+    return [f"{section}.{key}" for section, key in changes]
+
+
+def _apply_changes(lines: list, changes: Dict[tuple, str], newline: str) -> list:
+    """The file's lines with changed values replaced or added (helper of save_settings)."""
+    pending = dict(changes)
+    out: list = []
+    section: Optional[str] = None
+    last_key_at: Dict[str, int] = {}   # section -> index in out after its last setting
+    skipping = False                   # dropping continuation lines of a replaced value
+    for line in lines:
+        if skipping and line.strip() and line[:1] in (" ", "\t"):
+            continue
+        skipping = False
+        header = _SECTION_LINE.match(line)
+        if header:
+            section = header.group(1).strip()
+            out.append(line)
+            last_key_at[section] = len(out)
+            continue
+        match = _KEY_LINE.match(line)
+        if section is not None and match:
+            key = match.group("key").strip().lower()
+            if (section, key) in pending:
+                value = pending.pop((section, key))
+                comment = _INLINE_COMMENT.search(match.group("value"))
+                tail = comment.group(0) if comment else ""
+                text = f"{match.group('key')} {match.group('sep')} {value}".rstrip() + tail
+                out.append(text + (match.group("end") or ""))
+                skipping = True
+            else:
+                out.append(line)
+            last_key_at[section] = len(out)
+            continue
+        out.append(line)
+
+    if out and not out[-1].endswith("\n"):
+        out[-1] += newline
+    # Settings not yet in the file: after their section's last setting, or
+    # in a new section at the end.
+    for (section, key), value in pending.items():
+        line = f"{key} = {value}".rstrip() + newline
+        if section in last_key_at:
+            index = last_key_at[section]
+            out.insert(index, line)
+            for other, at in last_key_at.items():
+                if at > index:
+                    last_key_at[other] = at + 1
+            last_key_at[section] = index + 1
+        else:
+            if out and out[-1].strip():
+                out.append(newline)
+            out.append(f"[{section}]{newline}")
+            out.append(line)
+            last_key_at[section] = len(out)
+    return out

@@ -19,6 +19,8 @@ from scrubber.settings import (
     ensure_settings_file,
     full_path,
     load_settings,
+    read_raw_settings,
+    save_settings,
 )
 
 
@@ -195,3 +197,121 @@ def test_full_path_absolute_even_if_resolve_is_lazy(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "resolve", lazy_resolve)
     assert not Path("missing.xlsx").resolve().is_absolute()  # the old behaviour
     assert full_path("missing.xlsx") == real_resolve(tmp_path) / "missing.xlsx"
+
+
+# ---------------------------------------------------------------------------
+# Editing the file from the page (read_raw_settings / save_settings)
+# ---------------------------------------------------------------------------
+
+# Scenario: change two settings in a copy of the shipped example file.
+# Protects: only those two lines change; comments, order, inline comments
+# and every other line stay exactly as they were.
+# A failure means saving from the page wipes the user's notes or reorders
+# their file.
+def test_save_changes_only_those_lines(tmp_path):
+    path = tmp_path / "settings.ini"
+    original = EXAMPLE_SETTINGS_FILE.read_text(encoding="utf-8").replace(
+        "show_originals = no", "show_originals = no   # keep masked")
+    path.write_text(original, encoding="utf-8")
+    changed = save_settings(path, {"accounts": {"mode": "last3", "min_digits": "6"},
+                                   "report": {"show_originals": "yes"}})
+    assert changed == ["accounts.mode", "report.show_originals"]
+    after = path.read_text(encoding="utf-8").splitlines()
+    before = original.splitlines()
+    assert len(after) == len(before)
+    differ = [(b, a) for b, a in zip(before, after) if b != a]
+    assert differ == [("mode = dictionary", "mode = last3"),
+                      ("show_originals = no   # keep masked", "show_originals = yes   # keep masked")]
+    s = load_settings(path)
+    assert s.mode == "last3" and s.show_originals is True
+
+
+# Scenario: save settings that the file doesn't list yet.
+# Protects: a missing key is added inside its own section, and a missing
+# section is added at the end; both load afterwards.
+# A failure means a short settings.ini can't be changed from the page.
+def test_save_adds_missing_settings(settings_file):
+    path = settings_file("[paths]\noutput_folder = out\n\n[report]\nshow_originals = no\n")
+    save_settings(path, {"paths": {"dictionary": "d.xlsx"}, "ssn": {"replacement": "[SSN]"},
+                         "report": {"review_numbers": "no"}})
+    text = path.read_text(encoding="utf-8")
+    assert text.index("dictionary = d.xlsx") < text.index("[report]")
+    assert text.index("review_numbers = no") > text.index("[report]")
+    assert text.rstrip().endswith("[ssn]\nreplacement = [SSN]")
+    s = load_settings(path)
+    assert s.dictionary.name == "d.xlsx" and s.ssn_replacement == "[SSN]" and s.review_numbers is False
+
+
+# Scenario: save the values the file already has.
+# Protects: nothing is rewritten when nothing changed.
+# A failure means opening and saving the page touches the file for no reason.
+def test_save_without_changes(settings_file):
+    path = settings_file("[accounts]\nbackup_dictionary = TRUE\n")
+    before = path.read_bytes()
+    assert save_settings(path, {"accounts": {"backup_dictionary": "TRUE", "mode": "dictionary"}}) == []
+    assert path.read_bytes() == before
+
+
+# Scenario: bad values, line breaks, unknown names and a '#' comment.
+# Protects: each is refused with the setting's name, and the file is left
+# exactly as it was.
+# A failure means the page could save a file that stops every run, or
+# slip an extra setting in through a line break.
+@pytest.mark.parametrize("values, expected", [
+    ({"accounts": {"mode": "fast"}}, "accounts.mode must be one of"),
+    ({"accounts": {"min_digits": "20", "max_digits": "10"}}, "min_digits must not be larger"),
+    ({"accounts": {"keywords": "acct\nmode = last3"}}, "accounts.keywords must be on one line"),
+    ({"accounts": {"kewords": "acct"}}, "accounts.kewords unknown setting"),
+    ({"acounts": {"mode": "last3"}}, "acounts unknown section"),
+    ({"ssn": {"replacement": 123}}, "ssn.replacement must be text"),
+    ({"ssn": {"replacement": "gone #secret"}}, "ssn.replacement can't be saved as written"),
+    ({"ssn": {"replacement": "XXX-XX-0000"}}, "ssn.replacement must not contain digits"),
+])
+def test_save_refuses_bad_values(settings_file, values, expected):
+    path = settings_file("# my notes\n[accounts]\nmode = dictionary\n")
+    before = path.read_bytes()
+    with pytest.raises(SettingsError, match=expected):
+        save_settings(path, values)
+    assert path.read_bytes() == before
+    assert [p.name for p in path.parent.iterdir()] == [path.name]  # no temp copy left
+
+
+# Scenario: a file saved on Windows (CRLF line ends), with a value that
+# spans two lines.
+# Protects: line ends are kept, and the old value's second line goes too.
+# A failure means a mixed-line-end file, or a leftover line that becomes
+# part of the new value.
+def test_save_keeps_line_ends_and_drops_continuations(settings_file):
+    path = settings_file("")
+    path.write_bytes(b"[accounts]\r\nkeywords = acct,\r\n  account\r\nmode = last3\r\n")
+    save_settings(path, {"accounts": {"keywords": "customer no"}})
+    assert path.read_bytes() == b"[accounts]\r\nkeywords = customer no\r\nmode = last3\r\n"
+
+
+# Scenario: read a file with a bad value and some settings left out.
+# Protects: the page can still show the file (to fix it), with defaults
+# filling in what's missing; an unknown name is still refused.
+# A failure means a broken file can't be fixed from the page.
+def test_read_raw_settings(settings_file):
+    raw = read_raw_settings(settings_file("[accounts]\nmode = fast  # typo\n"))
+    assert raw["accounts"]["mode"] == "fast"
+    assert raw["ssn"]["replacement"] == "XXX-XX-XXXX"
+    with pytest.raises(SettingsError, match="unknown setting"):
+        read_raw_settings(settings_file("[accounts]\nmdoe = x\n"))
+    with pytest.raises(SettingsError, match="not found"):
+        read_raw_settings(settings_file().parent / "none.ini")
+
+
+# Scenario: the user's own settings.ini still has the retired
+# new_id_prefix / new_id_digits lines (new IDs are always ACCT1, ACCT2 ...).
+# Protects: the page can read and save that file; the retired lines are
+# neither shown nor changed, and the saved file still loads.
+# A failure means the Settings tab shows "unknown setting" for every user
+# with an older settings.ini, or a save drops or breaks their lines.
+def test_retired_id_settings_kept_by_the_page(settings_file):
+    path = settings_file("[accounts]\nnew_id_prefix = ACC\nnew_id_digits = 3\nmode = dictionary\n")
+    raw = read_raw_settings(path)
+    assert "new_id_prefix" not in raw["accounts"] and "new_id_digits" not in raw["accounts"]
+    assert save_settings(path, {"accounts": {"mode": "last3"}}) == ["accounts.mode"]
+    assert path.read_text() == "[accounts]\nnew_id_prefix = ACC\nnew_id_digits = 3\nmode = last3\n"
+    assert load_settings(path).mode == "last3"
