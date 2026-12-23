@@ -6,9 +6,8 @@ HOW IT WORKS
     Reads the files as text and checks rules that keep the page offline and
     safe: nothing loaded from the internet, no inline script (the server's
     Content-Security-Policy would block it anyway), and server text shown
-    only as plain text. How the page behaves in a browser is checked by hand
-    (see docs/release-checks/ for the PR that added the page), since the
-    tests have no browser.
+    only as plain text. How the page behaves in a browser is checked by
+    test_browser.py, which needs a browser and runs in its own CI job.
 """
 
 from __future__ import annotations

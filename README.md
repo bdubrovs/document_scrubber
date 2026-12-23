@@ -399,8 +399,20 @@ numbers, that look-alikes (phones, dates, amounts) survive, ID consistency
 across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
+`tests/test_browser.py` uses the page in real browsers: choosing files,
+downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
+skipped unless you name the browsers. To run it in the Chrome you already have
+(`msedge` works too; `firefox` and `webkit` need
+`python -m playwright install firefox webkit` first):
+
+```bash
+pip install --require-hashes -r requirements-browser.txt
+SCRUBBER_BROWSERS=chrome python -m pytest --no-cov tests/test_browser.py
+```
+
 GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows and macOS with Python 3.12; the results
+main) on Windows and macOS with Python 3.12, and the browser tests on Windows in
+Edge, Firefox and WebKit (the engine behind Safari); the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
 If GitHub never finds a machine for a job, `.github/workflows/retry-tests.yml`
 runs that job again, up to three attempts in total. Real test failures are
@@ -422,7 +434,7 @@ scrubber/
   safety.py       the post-save check every handler runs on its output
   handlers/       one file per document type (csv, excel, word, pdf),
                   plus office_zip.py shared by Word and Excel
-tests/            one test file per module, plus end-to-end tests
+tests/            one test file per module, plus end-to-end and browser tests
   offline_guard/  blocks the network in the programs the end-to-end tests start
 ```
 

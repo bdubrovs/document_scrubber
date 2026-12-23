@@ -554,13 +554,22 @@ START_PAGE = ("import runpy, signal\n"
 class Page:
     """The real page server (`python -m scrubber.ui`, started through START_PAGE), plus the requests its script sends."""
 
-    def __init__(self, corpus: Corpus):
+    def __init__(self, corpus: Corpus, start=("-c", START_PAGE), flags=None):
+        """Start the server and wait for its address.
+
+        start  Python's arguments that start the page (test_browser.py uses
+               plain "-m scrubber.ui" on Windows to try a real Ctrl+C)
+        flags  Windows process flags; None gives it its own process group,
+               so an interrupt won't reach pytest
+        """
+        if flags is None:
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         self.process = subprocess.Popen(
-            [sys.executable, "-c", START_PAGE, "--no-browser",
+            [sys.executable, *start, "--no-browser",
              "--settings", str(corpus.root / "settings.ini")],
             cwd=corpus.root, env=offline_env(corpus.root), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))  # own group: interrupt won't reach pytest
+            creationflags=flags)
         self.lines = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.url = self._wait_for("Scrubber page: ").split("Scrubber page: ", 1)[1].strip()

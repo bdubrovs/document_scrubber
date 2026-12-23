@@ -1,0 +1,208 @@
+"""
+WHAT IS UNDER TEST
+    The local page in real browsers, used the way a person does: choose
+    files, scrub, download, change settings with the keyboard, then stop the
+    page with Ctrl+C. It replaces the manual release checks for the page on
+    Windows and in a second browser.
+
+HOW IT WORKS
+    * Playwright drives the browsers named in SCRUBBER_BROWSERS, separated by
+      commas: chrome or msedge (the installed browser), chromium, firefox or
+      webkit (the engine behind Safari; downloaded by Playwright).
+    * Without SCRUBBER_BROWSERS every test here is skipped, so the normal
+      suite needs neither Playwright nor a browser. With it set, a missing
+      Playwright or browser is a failure, never a silent skip.
+    * The page is the real program in its own process with the network
+      blocked (Page and build_corpus in test_end_to_end.py). Each test gets a
+      blank browser profile. All numbers are made up.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+
+import pytest
+
+from tests.test_end_to_end import START_PAGE, Page, build_corpus, everything_in, leaks
+
+BROWSERS = [b.strip() for b in os.environ.get("SCRUBBER_BROWSERS", "").split(",") if b.strip()]
+pytestmark = pytest.mark.skipif(not BROWSERS, reason="SCRUBBER_BROWSERS names no browser")
+
+# Run in a helper process on Windows: join the page's console window and
+# press Ctrl+C there. The helper ignores it for itself.
+PRESS_CTRL_C = """
+import ctypes, sys, time
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel32.FreeConsole()
+if not kernel32.AttachConsole(int(sys.argv[1])):
+    sys.exit(f"can't join the console: {ctypes.get_last_error()}")
+kernel32.SetConsoleCtrlHandler(None, True)
+if not kernel32.GenerateConsoleCtrlEvent(0, 0):
+    sys.exit(f"can't press Ctrl+C: {ctypes.get_last_error()}")
+time.sleep(1)
+"""
+
+
+def press_ctrl_c(server: Page) -> None:
+    """Press Ctrl+C in the page's own terminal."""
+    if sys.platform == "win32":
+        subprocess.run([sys.executable, "-c", PRESS_CTRL_C, str(server.process.pid)],
+                       check=True, timeout=30)
+    else:
+        server.process.send_signal(signal.SIGINT)
+
+
+@pytest.fixture(scope="module", params=BROWSERS)
+def browser(request):
+    """One running browser per name in SCRUBBER_BROWSERS."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        if request.param in ("chrome", "msedge"):
+            running = playwright.chromium.launch(channel=request.param)
+        else:
+            running = getattr(playwright, request.param).launch()
+        yield running
+        running.close()
+
+
+@pytest.fixture
+def corpus(tmp_path):
+    """The made-up files, with a Windows-style settings file full of comments."""
+    made = build_corpus(tmp_path)
+    (made.root / "settings.ini").write_bytes(
+        b"# my notes\r\n[paths]\r\ndictionary = accounts.xlsx\r\noutput_folder = out\r\n\r\n"
+        b"[accounts]\r\nmode = dictionary  # the usual\r\nwith_letters = review\r\n")
+    return made
+
+
+@pytest.fixture
+def server(corpus):
+    """The real page server, in its own console window on Windows."""
+    if sys.platform == "win32":
+        running = Page(corpus, start=("-m", "scrubber.ui"), flags=subprocess.CREATE_NEW_CONSOLE)
+    else:
+        running = Page(corpus, start=("-c", START_PAGE))
+    yield running
+    running.stop()
+
+
+@pytest.fixture
+def tab(browser, server):
+    """The page open in a blank profile; tab.problems collects script errors."""
+    context = browser.new_context(accept_downloads=True)
+    opened = context.new_page()
+    opened.problems, opened.addresses = [], []
+    opened.on("pageerror", lambda error: opened.problems.append(str(error)))
+    opened.on("console", lambda m: opened.problems.append(f"{m.text} {m.location['url']}")
+              if m.type == "error" else None)
+    opened.on("request", lambda r: opened.addresses.append(r.url))
+    opened.goto(server.url)
+    yield opened
+    context.close()
+
+
+# Scenario: add one file of each type, remove one and add it back, scrub,
+# download every result, then press Ctrl+C in the page's terminal with the
+# browser still open.
+# Protects: the whole job works in this browser; downloads are the saved
+# files and hold no planted number; the page shows masked numbers only, asks
+# nothing of any other address and has no Quit button; Ctrl+C stops it and
+# leaves no uploaded copies or work folders.
+# A failure means the page doesn't work for people using this browser, or
+# leaves sensitive copies behind.
+def test_scrub_download_and_stop(corpus, server, tab):
+    files = sorted(p for p in corpus.inputs.iterdir() if p.is_file())
+    tab.locator("#s-dictionary", has_text="accounts.xlsx").wait_for()
+    assert tab.locator("#scrub").is_disabled()
+    tab.set_input_files("#picker", files)
+    tab.locator("#chosen button").first.click()
+    assert tab.locator("#chosen li").count() == len(files) - 1
+    tab.set_input_files("#picker", files)  # only the removed one is added again
+    assert tab.locator("#chosen li").count() == len(files)
+
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert tab.locator("#results .status.ok").count() == len(files)
+    assert leaks(tab.content(), corpus.sensitive) == []
+    assert "quit" not in tab.locator("body").inner_text().lower()
+
+    links = tab.locator("#results a")
+    assert links.count() == len(files)
+    folder = corpus.root / "downloaded"
+    folder.mkdir()
+    for n in range(links.count()):
+        with tab.expect_download() as waiting:
+            links.nth(n).click()
+        saved = folder / waiting.value.suggested_filename
+        waiting.value.save_as(saved)
+        assert saved.read_bytes() == (corpus.out / saved.name).read_bytes()
+        assert leaks(everything_in(saved), corpus.sensitive) == [], saved.name
+
+    # Browsers ask for an icon by themselves, without the secret, so the
+    # server refuses it. Anything else is a real problem.
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+    here = f"http://{server.host}:{server.port}/"
+    assert [a for a in tab.addresses if not a.startswith((here, "blob:", "data:"))] == []
+
+    press_ctrl_c(server)
+    assert server.process.wait(timeout=60) == 0
+    assert "Scrubber page stopped." in "".join(iter(lambda: server.lines.get(timeout=5), None))
+    assert not list((corpus.root / "tmp").glob("document-scrubber-uploads-*"))
+    assert not list(corpus.out.glob(".scrubbing-*"))
+
+
+# Scenario: open Settings with the arrow key, type a bad value and press
+# Enter, correct it, change the mode, press Enter again, then scrub.
+# Protects: the bad value is refused at its own field, which gets the focus;
+# the save changes only that line and keeps comments and Windows line ends;
+# the next run uses the new value.
+# A failure means settings can't be changed in this browser or from the
+# keyboard, or saving damages settings.ini.
+def test_settings_by_keyboard(corpus, server, tab):
+    before = (corpus.root / "settings.ini").read_bytes()
+    tab.focus("#tab-scrub")
+    tab.keyboard.press("ArrowRight")
+    shortest = tab.locator("#set-accounts-min_digits")
+    shortest.wait_for()
+    shortest.fill("2")
+    tab.press("#set-accounts-max_digits", "Enter")  # saved from another field
+    message = tab.locator("#set-accounts-min_digits-error")
+    message.filter(has_text="between 4 and 30").wait_for()
+    assert tab.evaluate("document.activeElement.id") == "set-accounts-min_digits"
+    assert shortest.get_attribute("aria-invalid") == "true"
+    assert (corpus.root / "settings.ini").read_bytes() == before
+
+    tab.select_option("#set-accounts-mode", "last3")
+    shortest.fill("6")
+    shortest.press("Enter")
+    tab.locator("#edit-status", has_text="Saved 1 change.").wait_for()
+    assert (corpus.root / "settings.ini").read_bytes() == before.replace(
+        b"mode = dictionary  # the usual", b"mode = last3  # the usual")
+
+    tab.focus("#tab-settings")
+    tab.keyboard.press("ArrowLeft")
+    tab.set_input_files("#picker", corpus.inputs / "clients.csv")
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert re.search(r"\*{3,}\d{3}", (corpus.out / "clients.csv").read_text(encoding="utf-8"))
+
+
+# Scenario: the settings file gets a bad value while the page is open.
+# Protects: the Settings tab opens, names the bad value at its field, and
+# saving a good one repairs the file.
+# A failure means a typo in settings.ini can't be fixed from the page.
+def test_broken_settings_file_is_repaired(corpus, server, tab):
+    path = corpus.root / "settings.ini"
+    good = path.read_bytes()
+    path.write_bytes(good.replace(b"with_letters = review", b"with_letters = sometimes"))
+    tab.click("#tab-settings")
+    tab.locator("#set-accounts-with_letters-error", has_text="must be one of").wait_for()
+    tab.select_option("#set-accounts-with_letters", "review")
+    tab.click("#edit-save")
+    tab.locator("#edit-status", has_text="Saved 1 change.").wait_for()
+    assert path.read_bytes() == good
