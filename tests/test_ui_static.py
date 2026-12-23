@@ -77,3 +77,14 @@ def test_script_requests_use_secret():
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
     # Quit refused (409) leaves the page up with the reason, not "stopped".
     assert "if (error.status === 409) {" in js and "error.status = response.status;" in js
+
+
+# Scenario: what the Settings tab sends when Save is clicked.
+# Protects: only fields changed on the page are sent, and the file is read
+# again when the tab opens with nothing unsaved.
+# A failure means saving one setting puts the page's older copy of all the
+# others back over edits made to settings.ini in a text editor.
+def test_settings_tab_sends_only_changes():
+    js = text("app.js")
+    assert "JSON.stringify({ values: changedValues() })" in js
+    assert 'if (name === "settings" && changedCount() === 0) loadEdit(true);' in js

@@ -6,7 +6,9 @@
   file with that ID, ask for a run with the ID -> show the results.
 
   The Settings tab loads every setting as written in the settings file,
-  shows a form built from FIELDS below, and saves only on Save. The server
+  shows a form built from FIELDS below, and saves only on Save. Only the
+  fields changed on the page are sent, so an edit made to the file in a text
+  editor (or another tab) in the meantime is never undone. The server
   checks every value again and reports bad ones by "section.key".
 
   Every request carries the secret from <meta name="token"> in the
@@ -264,7 +266,9 @@ function showTab(name) {
     $(`tab-${tab}`).tabIndex = selected ? 0 : -1;
     $(`panel-${tab}`).hidden = !selected;
   }
-  if (name === "settings" && !editLoaded) loadEdit();
+  // Read the file again each time the tab opens, unless there are unsaved
+  // changes, so the form shows edits made outside the page.
+  if (name === "settings" && changedCount() === 0) loadEdit(true);
 }
 
 function setUpTabs() {
@@ -315,7 +319,6 @@ const FIELDS = [
 ];
 const YES = ["yes", "true", "on", "1"];
 const NO = ["no", "false", "off", "0"];
-let editLoaded = false;
 let editSaved = null;   // {section: {key: text}} as last read from the file
 
 const fieldId = (f) => `set-${f.section}-${f.key}`;
@@ -397,12 +400,23 @@ function editValues() {
   return values;
 }
 
-function changedCount() {
-  if (!editSaved) return 0;
+// Only the settings whose text differs from the file as last read. Save sends
+// just these: sending every field would write this page's older copy over
+// edits made to the file since then.
+function changedValues() {
+  const changed = {};
+  if (!editSaved) return changed;
   const now = editValues();
-  let count = 0;
-  for (const f of FIELDS) if (!f.group && now[f.section][f.key] !== editSaved[f.section][f.key]) count++;
-  return count;
+  for (const f of FIELDS) {
+    if (f.group || now[f.section][f.key] === editSaved[f.section][f.key]) continue;
+    (changed[f.section] = changed[f.section] || {})[f.key] = now[f.section][f.key];
+  }
+  return changed;
+}
+
+// How many settings have unsaved changes on the page.
+function changedCount() {
+  return Object.values(changedValues()).reduce((n, keys) => n + Object.keys(keys).length, 0);
 }
 
 function editChanged() {
@@ -429,14 +443,16 @@ function showProblems(problems) {
   return first;
 }
 
-async function loadEdit() {
+// Read the settings file and rebuild the form. keepEdits: leave the form alone
+// if the user started changing it while the file was being read.
+async function loadEdit(keepEdits = false) {
   $("edit-load-error").hidden = true;
   try {
     const data = await api("/api/settings/edit");
+    if (keepEdits && changedCount() > 0) return;
     $("edit-file").textContent = data.settings_file;
     editSaved = data.values;
     buildEditForm(data.values, data.defaults);
-    editLoaded = true;
     if (Object.keys(data.problems).length) {
       showProblems(data.problems);
       $("edit-status").textContent = "The settings file has problems; fix them below and save.";
@@ -458,7 +474,7 @@ async function saveEdit(event) {
     const result = await api("/api/settings/save", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ values: editValues() }),
+      body: JSON.stringify({ values: changedValues() }),
     });
     showProblems({});
     await loadEdit();

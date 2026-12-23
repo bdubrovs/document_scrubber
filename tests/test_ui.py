@@ -944,3 +944,19 @@ def test_settings_tab_fixes_broken_file(page):
     page.settings.write_text("[nope]\n")
     status, data = page.json("GET", "/api/settings/edit")
     assert status == 500 and "unknown section" in data["error"]
+
+
+# Scenario: the Settings tab is open, settings.ini is edited in a text
+# editor, then one other setting is saved from the page (which sends only
+# that one).
+# Protects: the edit made outside the page is kept.
+# A failure means a word added to the account keywords is silently removed,
+# and numbers after it are missed from then on.
+def test_settings_save_keeps_outside_edits(page):
+    page.json("GET", "/api/settings/edit")
+    page.settings.write_text(page.settings.read_text() + "[ssn]\nkeywords = ssn, taxpayer\n")
+    status, data = page.save_settings(report={"show_originals": "yes"})
+    assert (status, data["changed"]) == (200, ["report.show_originals"])
+    values = page.json("GET", "/api/settings/edit")[1]["values"]
+    assert values["ssn"]["keywords"] == "ssn, taxpayer"
+    assert values["report"]["show_originals"] == "yes"
