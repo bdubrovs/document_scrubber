@@ -32,7 +32,7 @@ resolves: []
   **What:** the form works in a second browser and with the keyboard.
   **How:** in Firefox or Safari, move through the tabs with Tab and the arrow keys, change a setting, press Enter to save.
   **Expected:** the tabs switch, the save works, and an error is read out next to its field.
-- [ ] **RC-6-03** · verify: manual · areas: ui, settings
+- [x] **RC-6-03** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: ui, settings
   **What:** a broken settings file can be fixed from the page.
   **How:** with the page open, type `mode = fast` into `settings.ini` in a text editor, then open the Settings tab.
   **Expected:** the tab opens, shows the bad mode, and Save with a valid mode fixes the file; Scrub works again.

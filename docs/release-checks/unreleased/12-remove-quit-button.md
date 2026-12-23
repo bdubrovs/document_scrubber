@@ -20,7 +20,7 @@ resolves: []
   **What:** Ctrl+C stops the page in a real Windows terminal.
   **How:** on Windows, run `python -m scrubber.ui`, scrub a made-up .csv, then press Ctrl+C in the terminal.
   **Expected:** it prints "Scrubber page stopped."; `%TEMP%` has no `document-scrubber-uploads-*` folder and the output folder has no `.scrubbing-*` folder.
-- [ ] **RC-12-02** · verify: manual · areas: ui, browsers
+- [x] **RC-12-02** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: ui, browsers
   **What:** the page works without the button.
   **How:** open the page, add two files, remove one, click Scrub, download the result.
   **Expected:** there is no Quit button and the heading looks normal; Remove, Scrub and the download work; the browser console shows no errors.

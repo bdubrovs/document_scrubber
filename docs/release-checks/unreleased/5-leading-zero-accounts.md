@@ -19,7 +19,7 @@ resolves: []
   **What:** a real dictionary whose numbers Excel stored without zeros still matches padded statements.
   **How:** with a dictionary row stored as a number (`12345678`), scrub a real statement that writes it `0012345678` and one that writes `12345678`.
   **Expected:** both show the same Account ID; no new dictionary row is added.
-- [ ] **RC-5-02** · verify: manual · areas: last3, safety
+- [x] **RC-5-02** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: last3, safety
   **What:** last3 mode refuses a file that keeps the account in another zero form.
   **How:** in last3 mode, scrub a .docx with `Account 0087654321` in one paragraph and `87654321` alone in another.
   **Expected:** the file is reported FAILED with "a replaced account value is still readable"; nothing is written for it.
