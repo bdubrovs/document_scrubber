@@ -544,6 +544,38 @@ def test_main_quit_removes_uploads(tmp_path, monkeypatch, capsys):
     assert "Scrubber page stopped." in capsys.readouterr().out
 
 
+# Scenario: the real main() with a file uploaded and waiting, then Ctrl+C.
+# Protects: main() stops the server and deletes the uploaded copies.
+# A failure means copies of originals stay on disk after Ctrl+C.
+def test_main_interrupt_removes_uploads(tmp_path, monkeypatch, capsys):
+    settings = tmp_path / "s.ini"
+    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
+                        "[accounts]\nmode = last3\n")
+    real_serve = ui.ThreadingHTTPServer.serve_forever
+    apps = []
+
+    def serve_then_interrupt(server, *args, **kwargs):
+        """Serve for real in a thread, upload a file, then raise like Ctrl+C."""
+        thread = threading.Thread(target=real_serve, args=(server, 0.02), daemon=True)
+        thread.start()
+        try:
+            helper = Page.__new__(Page)
+            helper.port, helper.app, helper.batch = server.app.port, server.app, None
+            assert helper.upload("clients.csv", CSV)[0] == 200
+            assert uploads_in(Path(tempfile.gettempdir()))  # there is something to delete
+            apps.append(server.app)
+        finally:
+            server.shutdown()
+            thread.join(timeout=10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ui.ThreadingHTTPServer, "serve_forever", serve_then_interrupt)
+    assert ui.main(["--settings", str(settings), "--no-browser"]) == 0
+    assert apps and apps[0].stopping and apps[0].uploads is None
+    assert not uploads_in(Path(tempfile.gettempdir()))
+    assert "Scrubber page stopped." in capsys.readouterr().out
+
+
 # Scenario: Ctrl+C while a run holds the server.
 # Protects: stop() waits for the run to finish before deleting uploads.
 # A failure means the run's files are deleted under it.
