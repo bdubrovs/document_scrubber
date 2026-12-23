@@ -431,3 +431,42 @@ def test_save_lock_unusual_folders(dictionary_path, monkeypatch):
     with pytest.raises(DictionaryError, match="can't open the lock file"):
         d.save(backup=False)
     monkeypatch.undo()
+
+
+# Scenario: the shipped accounts.template.xlsx, used as is and filled in.
+# Protects: the template loads as an empty dictionary, and once rows are
+# typed into it (number column is text, so zeros stay) they are used and
+# new rows are appended after them as ACCT IDs; its help sheet shows the
+# ACCT1 style.
+# A failure means users who start from the template get a broken dictionary
+# or are told to type IDs in a style the scrubber no longer makes.
+def test_template_loads_empty_and_filled(tmp_path):
+    import shutil
+
+    import openpyxl
+
+    from scrubber.settings import PROJECT_ROOT
+
+    template = PROJECT_ROOT / "accounts.template.xlsx"
+    copy = tmp_path / "accounts.xlsx"
+    shutil.copyfile(template, copy)
+    assert AccountDictionary.load(copy).id_for("000012345") == ("ACCT1", True)
+
+    workbook = openpyxl.load_workbook(copy)
+    sheet = workbook.worksheets[0]
+    assert sheet.cell(row=2, column=1).number_format == "@"
+    assert sheet.cell(row=1000, column=1).number_format == "@"
+    # The help sheet shows the ID style the scrubber really makes.
+    help_text = " ".join(str(c.value) for row in workbook["How to fill in"].iter_rows()
+                         for c in row if c.value)
+    assert "ACCT1" in help_text and "ACC0" not in help_text
+    sheet["A2"], sheet["B2"] = "000012345", "ACCT1"
+    sheet["A3"], sheet["B3"] = "000023456", "ACCT2"
+    workbook.save(copy)
+
+    d = AccountDictionary.load(copy)
+    assert d.id_for("12345") == ("ACCT1", False)
+    assert d.id_for("000099999") == ("ACCT3", True)
+    d.save(backup=False)
+    filled = [row for row in read_dictionary(copy) if any(row)]
+    assert filled == [("000012345", "ACCT1"), ("000023456", "ACCT2"), ("000099999", "ACCT3")]
