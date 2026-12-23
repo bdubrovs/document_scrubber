@@ -359,6 +359,9 @@ whole session on the page.
 GitHub runs the same suite on every pull request (and on pushes to dev and
 main) on Windows and macOS with Python 3.9 and 3.12; the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
+If GitHub never finds a machine for a job, `.github/workflows/retry-tests.yml`
+runs that job again, up to three attempts in total. Real test failures are
+never retried.
 
 ## How the code is organised
 

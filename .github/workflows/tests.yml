@@ -1,6 +1,7 @@
 # Runs the full test suite on every pull request and on pushes to dev and
 # main, on Windows and macOS, with the oldest supported Python (3.9) and a
 # current one (3.12). The results show as checks on the pull request.
+# If GitHub has no machine free for a job, retry-tests.yml runs it again.
 #
 # The tests use only made-up numbers generated during the run, and block all
 # network access except to this computer, so nothing real is involved. The
