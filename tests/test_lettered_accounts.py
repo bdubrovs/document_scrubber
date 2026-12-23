@@ -352,3 +352,49 @@ def test_dictionary_note_refused(tmp_path, cell):
 def test_dictionary_plain_numbers_load(tmp_path, cell):
     path = write_dictionary(tmp_path / "accounts.xlsx", [(cell, "ACCT1")])
     assert AccountDictionary.load(path).id_for(cell) == ("ACCT1", False)
+
+
+# Scenario: a digits-only account after one with letters, in lists that
+# switch kind more than once, under every policy.
+# Protects: the digits-only numbers are replaced whatever with_letters says
+# about the others, and a second scrub changes nothing.
+# A failure means a labelled account number stays in the output.
+@pytest.mark.parametrize("policy, expected", [
+    ("off", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
+    ("column", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
+    ("review", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
+    ("keyword", "Accounts: ACCT3, ACCT4, ACCT5 and ACCT6"),
+])
+def test_digits_after_lettered_in_list(make_settings, lettered_dictionary, policy, expected):
+    s = make(make_settings, lettered_dictionary, with_letters=policy)
+    out, records = s.scrub("Accounts: AB1234567, 12345678, CD7654321 and 23456789", "A1")
+    assert out == expected
+    assert s.scrub(out, "A1") == (out, [])
+    assert leftover_reason([out], records, 6) is None
+
+
+# Scenario: a digits-only number after a lettered one that is not a list, or
+# not a list of accounts.
+# Protects: an exclude word, a sentence, just a space, or no account word at
+# all leaves the number alone.
+# A failure means phone, order or reference numbers are scrubbed.
+@pytest.mark.parametrize("policy", ["review", "keyword"])
+@pytest.mark.parametrize("text, kept", [
+    ("Account AB1234567, phone 5551234567", "5551234567"),
+    ("Account AB1234567. Order 34567890", "34567890"),
+    ("Account AB1234567 34567890", "34567890"),
+    ("Ref AB1234567, 34567890", "34567890"),
+])
+def test_digits_after_lettered_not_a_list(make_settings, lettered_dictionary, policy, text, kept):
+    s = make(make_settings, lettered_dictionary, with_letters=policy)
+    assert kept in s.scrub(text, "A1")[0]
+
+
+# Scenario: the first account in the list is a known one, written with a
+# space, and a formatted SSN sits in another list.
+# Protects: known numbers start a list too, and SSNs stay SSNs.
+# A failure means the next account is missed, or an SSN gets an account ID.
+def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary)
+    assert s.scrub("KX 4455667, 12345678", "A1")[0] == "ACCT2, ACCT3"
+    assert s.scrub("Account AB1234567, 078-05-1120", "A2")[0] == "Account AB1234567, XXX-XX-XXXX"

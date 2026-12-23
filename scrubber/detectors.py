@@ -309,7 +309,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                   min_digits: int, max_digits: int,
                   is_known: Callable[[str], bool],
                   column_is_account: bool = False,
-                  skip: Iterable[Finding] = ()) -> List[Finding]:
+                  skip: Iterable[Finding] = (),
+                  lettered_ends: Iterable[int] = ()) -> List[Finding]:
     """Find account numbers in text.
 
     keywords / exclude     account keywords and exclude words from settings
@@ -317,6 +318,9 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     is_known               is_known(digits) -> True if the dictionary has it
     column_is_account      the text sits under an account column header
     skip                   spans already taken (SSNs); never matched again
+    lettered_ends          where account numbers with letters end in the same
+                           text, sorted, so a list can go on from one
+                           ("AB1234567, 12345678")
 
     A candidate is accepted when (checked in this order):
       1. the dictionary knows it AND it is written with at least min_digits
@@ -334,6 +338,7 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     quantity equal to a short dictionary number would be replaced.
     """
     keywords, exclude, skip = tuple(keywords), tuple(exclude), tuple(skip)
+    lettered_ends = list(lettered_ends)
     findings = []
     chain_end = None  # end of the last accepted number, for lists
 
@@ -354,7 +359,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         # Rule 2: a dashed date is never a new account number. If it has
         # account context it is skipped but keeps a list going, so in
         # "Accounts: 2026-01-15, 87654321" the second number is still found.
-        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        in_list = (chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+                   or _follows_other_kind(text, start, lettered_ends))
         has_context = bool(column_is_account or in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
         if DASHED_DATE.fullmatch(raw):
@@ -452,17 +458,18 @@ def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
             and digit_count >= LETTERED_MIN_DIGITS)
 
 
-def _follows_digit_account(text: str, start: int, digit_ends: List[int]) -> bool:
-    """True if a digits-only account ends just before start, in a list.
+def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
+    """True if an account of the other kind ends just before start, in a list.
 
-    digit_ends are the end positions of those accounts, sorted. Needs a real
+    The two kinds are digits-only and with letters, each found by its own
+    function. ends are the other kind's end positions, sorted. Needs a real
     separator (", " or "and"): with only a space between them ("12345678
     INV20240115" in a table row) the second value is usually another field.
     """
-    index = bisect.bisect_right(digit_ends, start) - 1
+    index = bisect.bisect_right(ends, start) - 1
     if index < 0:
         return False
-    between = text[digit_ends[index]:start]
+    between = text[ends[index]:start]
     return bool(between.strip()) and LIST_CONNECTOR.fullmatch(between) is not None
 
 
@@ -573,7 +580,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
         if policy == "off" and not known:
             continue
         in_list = (chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
-                   or _follows_digit_account(text, start, digit_ends))
+                   or _follows_other_kind(text, start, digit_ends))
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
         if is_date:

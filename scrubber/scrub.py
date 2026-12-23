@@ -202,6 +202,9 @@ class TextScrubber:
             min_digits=s.min_digits, max_digits=s.max_digits,
             is_known=self._is_known, column_is_account=column_is_account,
             skip=formatted)
+        # 2a. Digits-only numbers that follow one with letters in a list
+        #     ("Accounts: AB1234567, 12345678").
+        accounts = self._extend_lists(text, accounts, formatted)
         # 2b. Account numbers with letters (AB1234567).
         lettered, lettered_review = find_lettered_accounts(
             text, keywords=s.account_keywords, exclude=s.exclude_keywords,
@@ -229,6 +232,39 @@ class TextScrubber:
         # Report the characters exactly as they appear in the original.
         return ([replace(f, text=original[f.start:f.end]) for f in findings],
                 [replace(f, text=original[f.start:f.end]) for f in review])
+
+    def _extend_lists(self, text: str, accounts: List[Finding],
+                      formatted: List[Finding]) -> List[Finding]:
+        """Add the digits-only accounts reached through one with letters.
+
+        accounts   the digits-only accounts found so far
+        formatted  formatted SSNs, never matched again
+
+        In "Accounts: AB1234567, 12345678" the keyword is too far back for
+        the second number, so it counts only because it follows the first.
+        That holds whatever with_letters says about the first one itself, so
+        lettered values are looked up here as if it were "keyword". Repeats
+        while a list switches kind again ("AB1234567, 12345678, CD7654321,
+        23456789"); each round adds at least one account, so it ends.
+        """
+        s = self.settings
+        while True:
+            lettered, _ = find_lettered_accounts(
+                text, keywords=s.account_keywords, exclude=s.exclude_keywords,
+                min_digits=s.min_digits, max_digits=s.max_digits,
+                is_known=self._is_known, is_id=self._is_id, policy="keyword",
+                digit_accounts=accounts)
+            if not lettered:
+                return accounts
+            longer = find_accounts(
+                text, keywords=s.account_keywords, exclude=s.exclude_keywords,
+                min_digits=s.min_digits, max_digits=s.max_digits,
+                is_known=self._is_known, skip=formatted,
+                lettered_ends=sorted(f.end for f in lettered))
+            added = [f for f in longer if not _overlaps_any(f, accounts)]
+            if not added:
+                return accounts
+            accounts = sorted(accounts + added, key=lambda f: f.start)
 
     def replacement_for(self, finding: Finding) -> Tuple[str, bool]:
         """Return (replacement text, made a new ID?) for one finding."""

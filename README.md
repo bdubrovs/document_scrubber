@@ -184,8 +184,9 @@ code, a reference), so these are handled more carefully:
 | `review` (default) | replaced | left alone, but listed under [Numbers to review](#numbers-to-review) |
 | `keyword` | replaced | replaced |
 
-  In a list (`Accounts: 12345678, AB1234567`), every value is treated like the
-  first one after the word: listed with `review`, replaced with `keyword`.
+  In a list (`Accounts: AB1234567, 12345678, CD7654321`), every value counts as
+  being after the word: digits-only numbers are replaced, and ones with letters
+  follow the table.
 
   Only a header naming the *number* counts: "Account ID", "Account Type" or
   "Account Holder" columns hold IDs, words and names, so letters in them are
