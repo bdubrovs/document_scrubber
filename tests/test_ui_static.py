@@ -69,10 +69,17 @@ def test_script_requests_use_secret():
     js = text("app.js")
     assert 'headers = Object.assign({ "X-Scrubber-Token": token }' in js
     assert js.count("fetch(") == 1  # every request goes through api()
-    assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
-                                                      "/api/quit"]
+    assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run"]
     assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
-    # Quit refused (409) leaves the page up with the reason, not "stopped".
-    assert "if (error.status === 409) {" in js and "error.status = response.status;" in js
+
+
+# Scenario: scan each page file for the removed Quit button and its script.
+# Protects: the page offers no control the server doesn't have; Ctrl+C in
+# the terminal is the way to stop.
+# A failure means the page shows a button that does nothing, or its script
+# stops at a missing element and Scrub no longer works.
+@pytest.mark.parametrize("name", FILES)
+def test_no_quit_on_page(name):
+    assert "quit" not in text(name).lower()

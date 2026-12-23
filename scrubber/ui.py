@@ -22,8 +22,8 @@ DATA FLOW
     4. The page shows each file's replacements (masked unless "show
        originals"), warnings, failures and numbers to review, and offers each
        output for download (GET /api/download/<run ID>/<n>).
-    5. Quit (POST /api/quit) or Ctrl+C stops the server, after any run in
-       progress has finished, and removes uploads.
+    5. Ctrl+C in the terminal stops the server, after any run in progress
+       has finished, and removes uploads.
 
 KEY RULES (security)
     * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
@@ -140,7 +140,7 @@ _RESERVED_NAMES = {"con", "prn", "aux", "nul", "conin$", "conout$",
 
 
 class Busy(Exception):
-    """Another run, upload or Quit holds the server; the request is refused."""
+    """Another run or upload holds the server, or it is stopping; the request is refused."""
 
 
 class App:
@@ -157,7 +157,7 @@ class App:
         self.port = port
         self.token = secrets.token_urlsafe(32)
         self.busy = threading.Lock()          # one run, upload or clear at a time
-        self.stopping = False                 # set by Quit; refuses new work
+        self.stopping = False                 # set by stop() (Ctrl+C); refuses new work
         self.batch: Optional[str] = None      # ID of the current set of uploads
         self.uploads: Optional[Path] = None   # folder holding the uploaded copies
         self._heartbeat: Optional[Heartbeat] = None  # keeps that folder marked "in use"
@@ -391,14 +391,14 @@ class Handler(BaseHTTPRequestHandler):
         self._error(404, "not found")
 
     def do_POST(self):  # noqa: N802
-        """Batch, upload, run and quit (after the security checks)."""
+        """Batch, upload and run (after the security checks)."""
         if not self._allowed(post=True):
             return
         if self.headers.get("Transfer-Encoding"):
             return self._error(411, "send a Content-Length")
         path = urllib.parse.urlsplit(self.path).path
         routes = {"/api/clear": self._clear, "/api/upload": self._upload,
-                  "/api/run": self._run, "/api/quit": self._quit}
+                  "/api/run": self._run}
         if path not in routes:
             return self._error(404, "not found")
         self._dispatch(routes[path])
@@ -584,18 +584,6 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(handle, self.wfile, CHUNK)
 
-    def _quit(self):
-        """Stop the server (refused with 409 while a run is in progress)."""
-        self._lock()
-        try:
-            self.app.stopping = True  # no new work from here on
-        finally:
-            self.app.busy.release()
-        self._json(200, {"ok": True})
-        # shutdown() waits for serve_forever() to stop, so call it from
-        # another thread, not this request's.
-        threading.Thread(target=self.server.shutdown, daemon=True).start()
-
 
 class LocalServer(ThreadingHTTPServer):
     """The web server: one thread per request, port not shareable.
@@ -665,8 +653,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = make_server(path)
     app = server.app
     print(f"Scrubber page: {app.url}", flush=True)
-    print("Only this computer can open it. Keep this window open; click Quit on the page "
-          "or press Ctrl+C here to stop.", flush=True)
+    print("Only this computer can open it. Keep this window open; "
+          "press Ctrl+C here to stop.", flush=True)
     if not args.no_browser:
         webbrowser.open(app.url)
     try:

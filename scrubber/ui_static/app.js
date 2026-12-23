@@ -30,11 +30,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, Object.assign({}, options, { headers }));
   let data = {};
   try { data = await response.json(); } catch (e) { /* not JSON */ }
-  if (!response.ok) {
-    const error = new Error(data.error || `request failed (${response.status})`);
-    error.status = response.status;  // quit() tells "refused" from "gone"
-    throw error;
-  }
+  if (!response.ok) throw new Error(data.error || `request failed (${response.status})`);
   return data;
 }
 
@@ -99,7 +95,6 @@ function renderChosen() {
     list.append(item);
   });
   $("scrub").disabled = running || chosen.length === 0;
-  $("quit").disabled = running;  // the server refuses Quit during a run
 }
 
 function setUpDrop() {
@@ -250,28 +245,8 @@ function renderFile(file, run) {
   return section;
 }
 
-// ------------------------------------------------------------------- quit
-async function quit() {
-  try {
-    await api("/api/quit", { method: "POST" });
-  } catch (error) {
-    // Refused (409: a run in another tab) means the server is still
-    // running: say so. Anything else means it is already gone.
-    if (error.status === 409) {
-      $("run-error").textContent = `Not stopped: ${error.message}`;
-      $("run-error").hidden = false;
-      $("results-section").hidden = false;
-      return;
-    }
-  }
-  document.querySelector("main").replaceChildren(
-    el("h1", "Document scrubber stopped"),
-    el("p", "You can close this tab. Run python -m scrubber.ui to start it again."));
-}
-
 // ------------------------------------------------------------------ start
 setUpDrop();
 $("scrub").addEventListener("click", scrub);
-$("quit").addEventListener("click", quit);
 loadSettings();
 renderChosen();

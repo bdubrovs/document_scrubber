@@ -2,7 +2,7 @@
 WHAT IS UNDER TEST
     scrubber/ui.py, the local page's server: its security checks (secret,
     address, origin, loopback only, headers), uploads, runs, downloads,
-    Quit, clean-up, and the page's own files.
+    stopping, clean-up, and the page's own files.
 
 HOW IT WORKS
     Each test starts a real server on 127.0.0.1 in a background thread and
@@ -141,7 +141,6 @@ def test_listens_on_loopback_only(page):
 @pytest.mark.parametrize("method, path", [
     ("GET", "/"), ("GET", "/app.js"), ("GET", "/api/settings"), ("GET", "/api/download/0"),
     ("POST", "/api/clear"), ("POST", "/api/upload?name=a.csv"), ("POST", "/api/run"),
-    ("POST", "/api/quit"),
 ])
 @pytest.mark.parametrize("bad", ["missing", "wrong"])
 def test_secret_required(page, method, path, bad):
@@ -149,7 +148,6 @@ def test_secret_required(page, method, path, bad):
     status, _, body = page.request(method, path, b"x" if method == "POST" else None,
                                    headers=headers, token=False)
     assert status == 403 and b"secret" in body
-    assert page.thread.is_alive()  # Quit without the secret did nothing
 
 
 # Scenario: the secret given in the address instead of the header.
@@ -480,26 +478,18 @@ def test_locked_dictionary(page):
     assert page.app.uploads is None and page.app.outputs == []
 
 
-# Scenario: Quit while a run is in progress, then Quit when idle.
-# Protects: Quit is refused (409) during a run, so a run is never cut off
-# half-way; afterwards the server stops and refuses new work while stopping.
-# A failure means half-finished staging folders or lost results.
-def test_quit_refused_during_run(page):
-    page.app.busy.acquire()
-    try:
-        status, data = page.json("POST", "/api/quit", b"")
-        assert status == 409 and "busy" in data["error"]
-    finally:
-        page.app.busy.release()
-    assert page.thread.is_alive()
-    assert page.json("POST", "/api/quit", b"")[0] == 200
-    page.thread.join(timeout=10)
-    assert not page.thread.is_alive() and page.app.stopping
+# Scenario: the removed Quit request, sent with the right secret and origin.
+# Protects: no request can stop the server; it answers 404 and keeps working.
+# A failure means the page can still be shut down from the browser.
+def test_quit_endpoint_gone(page):
+    status, data = page.json("POST", "/api/quit", b"")
+    assert status == 404 and data["error"] == "not found"
+    assert page.new_batch()[0] == 200  # still accepting work
+    assert page.thread.is_alive() and not page.app.stopping
 
 
-# Scenario: work arrives after Quit was accepted but before the server
-# stopped.
-# Protects: it is refused, so nothing starts that Quit would cut off.
+# Scenario: work arrives after Ctrl+C, while the server is stopping.
+# Protects: it is refused, so nothing starts that the exit would cut off.
 # A failure means a run could start while the program exits.
 def test_stopping_refuses_work(page):
     page.new_batch()
@@ -508,44 +498,41 @@ def test_stopping_refuses_work(page):
     assert status == 409 and "stopping" in data["error"]
 
 
-# Scenario: the real program started with main(): upload a file, then
-# click Quit.
+# Scenario: the real main() with a file uploaded and waiting, then Ctrl+C.
 # Protects: main() stops the server and deletes the uploaded copies.
-# A failure means copies of originals stay on disk after Quit.
-def test_main_quit_removes_uploads(tmp_path, monkeypatch, capsys):
+# A failure means copies of originals stay on disk after Ctrl+C.
+def test_main_interrupt_removes_uploads(tmp_path, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
-    out = tmp_path / "out"
-    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {out}\n"
+    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
                         "[accounts]\nmode = last3\n")
-    servers = []
-    real_make = ui.make_server
+    real_serve = ui.ThreadingHTTPServer.serve_forever
+    apps = []
 
-    def capture(*args, **kwargs):
-        server = real_make(*args, **kwargs)
-        servers.append(server)
-        return server
+    def serve_then_interrupt(server, *args, **kwargs):
+        """Serve for real in a thread, upload a file, then raise like Ctrl+C."""
+        thread = threading.Thread(target=real_serve, args=(server, 0.02), daemon=True)
+        thread.start()
+        try:
+            helper = Page.__new__(Page)
+            helper.port, helper.app, helper.batch = server.app.port, server.app, None
+            assert helper.upload("clients.csv", CSV)[0] == 200
+            assert uploads_in(Path(tempfile.gettempdir()))  # there is something to delete
+            apps.append(server.app)
+        finally:
+            server.shutdown()
+            thread.join(timeout=10)
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(ui, "make_server", capture)
-    thread = threading.Thread(target=ui.main, args=(["--settings", str(settings), "--no-browser"],))
-    thread.start()
-    for _ in range(200):
-        if servers:
-            break
-        threading.Event().wait(0.02)
-    server = servers[0]
-    helper = Page.__new__(Page)
-    helper.port, helper.app, helper.batch = server.app.port, server.app, None
-    assert helper.upload("clients.csv", CSV)[0] == 200
-    assert uploads_in(Path(tempfile.gettempdir()))
-    assert helper.json("POST", "/api/quit", b"")[0] == 200
-    thread.join(timeout=10)
-    assert not thread.is_alive()
+    monkeypatch.setattr(ui.ThreadingHTTPServer, "serve_forever", serve_then_interrupt)
+    assert ui.main(["--settings", str(settings), "--no-browser"]) == 0
+    assert apps and apps[0].stopping and apps[0].uploads is None
     assert not uploads_in(Path(tempfile.gettempdir()))
     assert "Scrubber page stopped." in capsys.readouterr().out
 
 
 # Scenario: Ctrl+C while a run holds the server.
-# Protects: stop() waits for the run to finish before deleting uploads.
+# Protects: stop() waits for the run to finish before deleting uploads, then
+# refuses new work.
 # A failure means the run's files are deleted under it.
 def test_stop_waits_for_run(page, capsys):
     page.upload("a.csv", b"x")
@@ -557,7 +544,7 @@ def test_stop_waits_for_run(page, capsys):
     assert not finished and page.app.uploads.exists()
     page.app.busy.release()
     stopper.join(timeout=10)
-    assert finished and page.app.uploads is None
+    assert finished and page.app.uploads is None and page.app.stopping
     assert "Waiting for the current run to finish" in capsys.readouterr().out
 
 
@@ -729,8 +716,8 @@ def test_upload_folder_marked_alive(page):
 
 
 # Scenario: start the page from the command line, then stop it (Ctrl+C).
-# Protects: it prints the address, opens the browser unless --no-browser,
-# cleans up leftovers and exits 0; a bad settings file exits 2.
+# Protects: it prints the address and how to stop, opens the browser unless
+# --no-browser, cleans up leftovers and exits 0; a bad settings file exits 2.
 # A failure means the page can't be started or stopped normally.
 def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
@@ -755,6 +742,7 @@ def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     assert ui.main(["--settings", str(settings)]) == 0
     out = capsys.readouterr().out
     assert "Scrubber page: http://127.0.0.1:" in out and "stopped" in out
+    assert "press Ctrl+C here to stop" in out
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
     assert not old_upload.exists() and not old_staging.exists()
     assert f"Note: {temp_folder / (ui.UPLOAD_PREFIX + 'recent')}" in out
