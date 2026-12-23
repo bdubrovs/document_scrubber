@@ -40,3 +40,6 @@ resolves: []
 ## Interactions with unreleased PRs
 - **PR 7 (`platform/acct-id-format`):** this PR now includes PR 7's commits and depends on its `_RETIRED` settings. Merge PR 7 into `dev` first; this PR's diff then shrinks back to the Settings tab alone.
 - **PR 4 (`platform/dictionary-template`):** it also includes PR 7. Both PRs touch `README.md`, so check the merge keeps both changes.
+- **PR 12 (Quit button removed):** now in `dev` and merged in here. It conflicted in `scrubber/ui.py`, `scrubber/ui_static/app.js`, `tests/test_ui.py` and `tests/test_ui_static.py`. The Settings tab is kept and everything about Quit is gone.
+  - After the merge, 813 tests pass (macOS, Python 3.12) with 98% coverage.
+  - Tried by hand in the app's built-in browser (Chromium, macOS) with made-up data: a bad value was refused next to its field, a valid save changed only that line, a .csv was scrubbed, and there was no Quit button.

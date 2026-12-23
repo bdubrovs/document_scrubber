@@ -39,7 +39,7 @@ resolves: []
 - **PR 4 (`platform/dictionary-template`):** its test `test_template_loads_empty_and_filled` expects `ACC001` and `ACC003`. After both PRs merge, the expected IDs become `ACCT1` and `ACCT3`. Its README and RC-4-01 text mention `ACC001` too.
 - **PR 6 (`platform/settings-tab`):** the Settings tab lists `new_id_prefix` and `new_id_digits`. This PR removes those fields from `Settings`, so the tab must drop both rows, or the tab breaks. Old files that still hold the keys keep loading (they are now accepted and ignored).
 - **PR 5 (`platform/leading-zero-accounts`)** is merged into `dev` and merged into this branch. Its new tests now expect `ACCT` IDs.
-- **The alphanumeric-accounts work (not yet a PR; its local draft also uses release-check number 7):** it changes `scrubber/dictionary.py`. The alphanumeric work's new `is_id()` uses `_ID_PATTERN` and `self._id_prefix`, and this PR removes both. After the merge, it should use `_ACCT_ID.match(text)` (plus its check against the file's own IDs) instead.
+- **The alphanumeric-accounts work (not yet a PR; its release checks are numbered 9):** it changes `scrubber/dictionary.py`. The alphanumeric work's new `is_id()` uses `_ID_PATTERN` and `self._id_prefix`, and this PR removes both. After the merge, it should use `_ACCT_ID.match(text)` (plus its check against the file's own IDs) instead.
 
 ## Known gaps and accepted risks
 - **Retired settings are silent:** a `settings.ini` that sets `new_id_prefix` gets no warning that the value is ignored. The README says so. This choice keeps older files loading with no change.

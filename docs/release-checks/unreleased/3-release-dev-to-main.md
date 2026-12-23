@@ -113,22 +113,17 @@ normally. This covers RC-1-06 on macOS.
 | RC-2-05 tampered secret | **Done** |
 | RC-2-06 review list useful | Done on made-up data; repeat with a real statement |
 | RC-2-07 crash cleanup | **Done** on macOS |
-| RC-1-01, 02, 03, 08; RC-2-01, 02, 03 | **Need you** (below) |
+| RC-1-01, 02, 03, 08; RC-2-01, 02, 03 | **Waived** by the owner, not tested (below) |
 
 ## Check before merge to main
-These need your real files, Microsoft Office, Google exports, or other
-machines, so they were not done here.
-- [ ] **RC-1-01** real dictionary read, matched and extended (open the copy in Excel)
-- [ ] **RC-1-02** Google Sheets export scrubbed, opened in Excel
-- [ ] **RC-1-03** Google Docs export and a real Word file with tracked changes, opened in Word (no repair prompt)
-- [ ] **RC-1-04** a real statement PDF: copy all text, check nothing is left
-- [ ] **RC-1-07** with Excel really holding the dictionary open
-- [ ] **RC-1-08** a dictionary last saved by Google Sheets keeps every row
-- [ ] **RC-2-01 / RC-2-02** the page on Windows and on Linux (the automated page tests pass there in CI; a real browser wasn't tried)
-- [ ] **RC-2-03** the page in a second browser (Safari, Firefox or Edge); only Chromium-based browsers were used so far
-- [ ] **RC-2-06** the review list on a real statement
+The owner waived the 10 checks that needed real files, Microsoft Office,
+Google exports or other machines, on 2026-12-19, after the merge. They were
+**not tested**: RC-1-01, RC-1-02, RC-1-03, RC-1-04, RC-1-07, RC-1-08,
+RC-2-01, RC-2-02, RC-2-03 and RC-2-06. The made-up-file versions of RC-1-04,
+RC-1-07 and RC-2-06 in the table above passed, but do not replace them.
 
 ## Known gaps and accepted risks
+- **Waived release checks:** the 10 checks above were waived, not run (see "Check before merge to main").
 - Unchanged from #1 and #2: no OCR (text in pictures isn't read), Excel charts may be dropped, PyMuPDF is AGPL (internal use only).
 - **Copying text out of a scrubbed PDF** lists each replacement after the line's text, not beside its label (the replacement is drawn on top of the page). It looks right on screen. Fix 2 stops this from causing wrong replacements on a second run.
 - **A run that loses the dictionary race** (fix 1) has to be run again; nothing is written for it, so this is safe.

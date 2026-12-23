@@ -32,13 +32,13 @@ an output folder.
 
 ## Setup (once)
 
-Needs Python 3.9 or newer. Installing the libraries is the only step that
+Needs Python 3.12. Installing the libraries is the only step that
 needs an internet connection.
 
 ```bash
 cd document_scrubber
-python3 -m venv .venv
-source .venv/bin/activate
+python3.12 -m venv .venv         # Windows: py -3.12 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install --require-hashes -r requirements.txt
 ```
 
@@ -102,7 +102,8 @@ Your browser opens a page where you can:
    numbers to review, and a **Download scrubbed copy** link. The scrubbed
    copies are also saved in the output folder, exactly as the command line
    saves them, and new account numbers are added to the dictionary.
-5. Click **Quit** when you're done (or press Ctrl+C in the terminal).
+5. When you're done, press Ctrl+C in the terminal window you started it
+   from. Closing the browser tab doesn't stop it.
 
 Options: `--settings FILE` uses another settings file; `--no-browser` only
 prints the address (open it yourself, for example in another browser).
@@ -179,6 +180,20 @@ other columns are ignored):
 | 000012345 | ACCT1 |
 | 000023456 | ACCT2 |
 | 000034567 | ACCT3 |
+
+**Starting one:** copy [accounts.template.xlsx](accounts.template.xlsx) to
+`data/accounts.xlsx` (or wherever `[paths] dictionary` points) and type in
+the accounts you already know, one per row. Its Account Number column is
+formatted as text so leading zeros stay, and its second sheet explains each
+rule below. Left empty, it works too: every account found gets a new ID
+from `ACCT1`.
+
+```bash
+mkdir -p data && cp -n accounts.template.xlsx data/accounts.xlsx
+```
+
+This creates the `data/` folder if needed and never overwrites a dictionary
+that is already there (`-n`).
 
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
@@ -355,8 +370,11 @@ across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
 GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows, macOS and Linux with Python 3.9 and 3.12; the results
+main) on Windows and macOS with Python 3.12; the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
+If GitHub never finds a machine for a job, `.github/workflows/retry-tests.yml`
+runs that job again, up to three attempts in total. Real test failures are
+never retried.
 
 ## How the code is organised
 
