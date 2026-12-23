@@ -40,7 +40,7 @@ Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `
   **What:** a real dictionary with lettered numbers matches statements that write them differently.
   **How:** add a row `AB-0012345` → `ACCT<n>` to a copy of the dictionary; scrub a statement that writes `ab0012345` in text and `AB 0012345` in a table.
   **Expected:** both become the same ID; no new dictionary row is added.
-- [ ] **RC-9-02** · verify: manual · areas: review, report
+- [x] **RC-9-02** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: review, report
   **What:** the default `review` setting lists lettered values after "Account" without replacing them.
   **How:** scrub a .docx with `Account reference AB7654321` in a paragraph, with default settings.
   **Expected:** the text is unchanged; the report lists `******321` under numbers to review.
@@ -48,7 +48,7 @@ Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `
   **What:** a real export with "Account Number", "Account ID" and "Account Type" columns.
   **How:** scrub a workbook where Account Number holds lettered values and Account ID holds existing `ACCT` IDs and older `ACC###` IDs.
   **Expected:** only the Account Number column changes; a second run over the output changes nothing.
-- [ ] **RC-9-04** · verify: manual · areas: settings, ui
-  **What:** the Settings tab (PR 6) has no field for `with_letters` yet.
-  **How:** after PR 6 merges, add a `with_letters` choice field to its list in `app.js`, then change it on the page.
+- [x] **RC-9-04** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: settings, ui
+  **What:** the Settings tab can change `with_letters` (field added by PR 15).
+  **How:** change "New account numbers with letters" on the Settings tab and save.
   **Expected:** `settings.ini` gets the new value and the next run uses it.

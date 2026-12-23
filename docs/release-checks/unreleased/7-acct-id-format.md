@@ -30,7 +30,7 @@ resolves: []
   - The known account keeps its `ACC###` ID.
   - The new accounts get `ACCT1` and `ACCT2` (or follow the highest `ACCT` number already in the copy), with no leading zeros.
   - Opened in Excel, the new rows sit below the old ones, with leading zeros intact.
-- [ ] **RC-7-02** · verify: manual · areas: dictionary, rescrub
+- [x] **RC-7-02** · verify: done 2026-12-23 on macOS with made-up data (see 14-release-dev-to-main.md) · areas: dictionary, rescrub
   **What:** scrubbed output with ACCT IDs is left alone when scrubbed again.
   **How:** scrub the RC-7-01 output folder a second time with the same dictionary.
   **Expected:** no new dictionary rows, and `ACCT1` / `ACCT2` stay unchanged in the files.

@@ -160,6 +160,10 @@ class AccountDictionary:
         self._id_col = id_col              # 1-based column of "Account ID"
         self._last_row = last_row          # last row holding data; append after it
         self._ids_by_key = ids_by_key      # normalised number -> ID
+        # The same IDs as a set. is_id() is asked about every code with
+        # letters in every file; searching the table's values each time made
+        # a run slower the bigger the dictionary was.
+        self._ids = set(ids_by_key.values())
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
         self._new_keys = set()                      # normalised numbers added this run
@@ -263,7 +267,7 @@ class AccountDictionary:
         second run over scrubbed output must change nothing.
         """
         text = text.strip()
-        return text in self._ids_by_key.values() or looks_like_new_id(text)
+        return text in self._ids or looks_like_new_id(text)
 
     def id_for(self, raw: str) -> Tuple[str, bool]:
         """Return (ID, is_new) for an account number as found in a document.
@@ -280,6 +284,7 @@ class AccountDictionary:
         # file (any case or padding), and other IDs can't look like ACCT<n>.
         new_id = self._make_id()
         self._ids_by_key[key] = new_id
+        self._ids.add(new_id)
         self._new_keys.add(key)
         # Store the letters and digits as found, so leading zeros are kept.
         self._new_rows.append((account_chars(raw), new_id))
