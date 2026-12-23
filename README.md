@@ -32,13 +32,13 @@ an output folder.
 
 ## Setup (once)
 
-Needs Python 3.9 or newer. Installing the libraries is the only step that
+Needs Python 3.12. Installing the libraries is the only step that
 needs an internet connection.
 
 ```bash
 cd document_scrubber
-python3 -m venv .venv
-source .venv/bin/activate
+python3.12 -m venv .venv         # Windows: py -3.12 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install --require-hashes -r requirements.txt
 ```
 
@@ -357,7 +357,7 @@ across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
 GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows and macOS with Python 3.9 and 3.12; the results
+main) on Windows and macOS with Python 3.12; the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
 If GitHub never finds a machine for a job, `.github/workflows/retry-tests.yml`
 runs that job again, up to three attempts in total. Real test failures are

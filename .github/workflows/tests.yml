@@ -1,6 +1,6 @@
 # Runs the full test suite on every pull request and on pushes to dev and
-# main, on Windows and macOS, with the oldest supported Python (3.9) and a
-# current one (3.12). The results show as checks on the pull request.
+# main, on Windows and macOS, with Python 3.12 (the only version the scrubber
+# supports). The results show as checks on the pull request.
 # If GitHub has no machine free for a job, retry-tests.yml runs it again.
 #
 # The tests use only made-up numbers generated during the run, and block all
@@ -26,10 +26,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
-      fail-fast: false  # show every combination's result, not just the first failure
+      fail-fast: false  # show both systems' results, not just the first failure
       matrix:
         os: [windows-latest, macos-latest]
-        python: ["3.9", "3.12"]
+        python: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
