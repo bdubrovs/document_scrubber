@@ -69,5 +69,5 @@ source .venv/bin/activate
 python -m pytest
 ```
 All tests pass and coverage is at least 90%. CI runs the same suite on
-Windows, macOS and Linux with Python 3.9 and 3.12, so don't use anything
-newer than Python 3.9 allows.
+Windows and macOS with Python 3.12, the only supported version, so don't use
+anything newer than Python 3.12 allows. Linux is tested only if you run it there.
