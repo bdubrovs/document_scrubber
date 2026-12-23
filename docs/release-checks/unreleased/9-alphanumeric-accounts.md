@@ -1,7 +1,7 @@
 ---
 pr: 9
 title: Account numbers with letters (AB1234567)
-commits: [7f95a32, 94a4370]
+commits: [7f95a32, 94a4370, 7c110cc]
 areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/scrub.py, scrubber/safety.py, scrubber/settings.py, settings.example.ini, README.md]
 resolves: []
 ---
@@ -27,6 +27,12 @@ Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `
   - `kx4455667` in a note became `ACCT0005`.
   - IDs in the Account ID column were left alone.
   - A second scrub of the output changed nothing.
+- Fixed after the PR review (7c110cc). 872 tests pass with 98.20% coverage.
+  - **Spaces:** a dictionary entry `KX-4455667` also replaces `KX 4455667` and `kx 4455 667`; the post-save check reads them the same way.
+  - **Notes in the dictionary:** an Account Number cell such as `12345678 (closed)` stops the run and names the row.
+  - **Lists:** in `Accounts: 12345678, AB1234567 and CD7654321`, every value with letters is listed (`review`) or replaced (`keyword`).
+  - **Dates:** `15-Jan-2024`, `15JAN2024` or `2024-01-15T10:30` are never new account numbers.
+  - **Longer codes:** `CAB1234567` and `AB1234567X` no longer block a file in which `AB1234567` was replaced. Also tried by hand with an Excel file.
 
 ## Check before merge to main
 - [ ] **RC-9-01** · verify: manual · areas: dictionary, excel
