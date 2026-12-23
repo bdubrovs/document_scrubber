@@ -22,6 +22,9 @@ HOW IT WORKS
       except to this computer, exactly like conftest.py does in-process.
     * The page test talks to the real page server over 127.0.0.1 with the
       same requests the page's script sends.
+    * The page is stopped with a real interrupt, as Ctrl+C does. Windows
+      can't send Ctrl+C to one child process, so there the test sends
+      Ctrl+Break, which START_PAGE makes Python treat the same way.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ import queue
 import random
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -53,7 +57,7 @@ from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = Path(__file__).resolve().parent / "offline_guard"
 SEED = 20261218
-KNOWN_IDS = {"000012345": "ACC001", "000023456": "ACC002", "000034567": "ACC003"}
+KNOWN_IDS = {"000012345": "ACCT1", "000023456": "ACCT2", "000034567": "ACCT3"}
 
 
 # --------------------------------------------------------------- the corpus
@@ -357,7 +361,7 @@ def test_cli_scrubs_everything_offline(corpus):
 # Scenario: the same new account numbers appear across all four file types.
 # Protects: each new number gets exactly one dictionary ID, used in every
 # file; existing rows stay as they were; a backup is made; IDs continue the
-# dictionary's own pattern without gaps.
+# ACCT numbering without gaps.
 # A failure means files from one run disagree about which client is which.
 def test_ids_are_consistent_across_files(corpus):
     assert run_cli(corpus, "in").returncode == 0
@@ -365,7 +369,7 @@ def test_ids_are_consistent_across_files(corpus):
     assert rows[:3] == SAMPLE_ROWS
     ids = dictionary_ids(corpus.root / "accounts.xlsx")
     assert sorted(str(n) for n, _ in rows[3:]) == sorted(corpus.accounts)
-    assert sorted(i for _, i in rows[3:]) == [f"ACC{n:03d}" for n in range(4, len(rows) + 1)]
+    assert sorted((i for _, i in rows[3:]), key=lambda i: int(i[4:])) == [f"ACCT{n}" for n in range(4, len(rows) + 1)]
     assert len(list(corpus.root.glob("accounts.backup-*.xlsx"))) == 1
 
     with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
@@ -538,16 +542,34 @@ def test_two_runs_at_once_never_disagree(tmp_path):
 
 
 # ------------------------------------------------------------- the page
-class Page:
-    """The real page server started as `python -m scrubber.ui`, plus the
-    requests its script sends."""
+# Starts the page exactly as `python -m scrubber.ui` does (runpy is what -m
+# uses), after making the interrupt raise KeyboardInterrupt like Ctrl+C:
+# on Windows for Ctrl+Break; elsewhere for SIGINT, which a child would
+# otherwise ignore if the tests themselves run in the background.
+START_PAGE = ("import runpy, signal\n"
+              "signal.signal(getattr(signal, 'SIGBREAK', signal.SIGINT), signal.default_int_handler)\n"
+              "runpy.run_module('scrubber.ui', run_name='__main__', alter_sys=True)\n")
 
-    def __init__(self, corpus: Corpus):
+
+class Page:
+    """The real page server (`python -m scrubber.ui`, started through START_PAGE), plus the requests its script sends."""
+
+    def __init__(self, corpus: Corpus, start=("-c", START_PAGE), flags=None):
+        """Start the server and wait for its address.
+
+        start  Python's arguments that start the page (test_browser.py uses
+               plain "-m scrubber.ui" on Windows to try a real Ctrl+C)
+        flags  Windows process flags; None gives it its own process group,
+               so an interrupt won't reach pytest
+        """
+        if flags is None:
+            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         self.process = subprocess.Popen(
-            [sys.executable, "-m", "scrubber.ui", "--no-browser",
+            [sys.executable, *start, "--no-browser",
              "--settings", str(corpus.root / "settings.ini")],
             cwd=corpus.root, env=offline_env(corpus.root), stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            creationflags=flags)
         self.lines = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
         self.url = self._wait_for("Scrubber page: ").split("Scrubber page: ", 1)[1].strip()
@@ -590,6 +612,10 @@ class Page:
         status, body = self.request("POST", path, json.dumps(data).encode())
         return status, json.loads(body)
 
+    def interrupt(self) -> None:
+        """Interrupt the server like Ctrl+C in its terminal (Ctrl+Break on Windows)."""
+        self.process.send_signal(getattr(signal, "CTRL_BREAK_EVENT", signal.SIGINT))
+
     def stop(self):
         """Make sure the server process is gone."""
         if self.process.poll() is None:
@@ -621,11 +647,12 @@ def _scrub_through_page(page: Page, files, mode="dictionary"):
 
 
 # Scenario: a whole session on the real page server: open the page, upload
-# one file of each type, scrub, download every result, run again, quit.
+# one file of each type, scrub, download every result, run again,
+# interrupt it (Ctrl+C).
 # Protects: the page gives the same scrubbed files the command line saves;
 # downloads hold no planted value; results show masked numbers only; old
-# download links stop working after a newer run; Quit stops the process
-# cleanly and leaves no uploaded copies or staging folders behind.
+# download links stop working after a newer run; the interrupt stops the
+# process cleanly and leaves no uploaded copies or staging folders behind.
 # A failure means the page loses, leaks or keeps sensitive data.
 def test_page_session_end_to_end(corpus, page):
     status, html = page.request("GET", f"/?t={page.token}", token="")
@@ -658,8 +685,7 @@ def test_page_session_end_to_end(corpus, page):
     status, _ = page.request("GET", f"/api/download/{first_run}/0")
     assert status == 404
 
-    status, _ = page.post_json("/api/quit", {})
-    assert status == 200
+    page.interrupt()
     assert page.process.wait(timeout=60) == 0
     output = "".join(iter(lambda: page.lines.get(timeout=5), None))
     assert "Scrubber page stopped." in output
@@ -678,5 +704,5 @@ def test_page_refuses_outsiders(corpus, page):
     assert page.request("GET", "/api/settings", token=page.token[:-1] + "x")[0] == 403
     assert page.request("GET", "/api/settings", host=f"evil.example:{page.port}")[0] == 403
     assert page.request("POST", "/api/clear", b"{}", origin=False)[0] == 403
-    status, _ = page.request("POST", "/api/quit", b"{}", token="")
+    status, _ = page.request("POST", "/api/run", b"{}", token="")
     assert status == 403 and page.process.poll() is None

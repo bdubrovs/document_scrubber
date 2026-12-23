@@ -75,7 +75,7 @@ def test_account_lists_chain():
     "Account REF-87654321",                 # part of a code
     "Account " + "x" * 45 + " 87654321",    # keyword too far away
     "accountant 87654321",                  # keyword inside a word
-    "Account: ACC001. Order 87654321",      # sentence break after a replacement
+    "Account: ACCT1. Order 87654321",      # sentence break after a replacement
     "Account was closed by the bank 87654321",  # too many words in between
 ])
 def test_not_new_accounts(text):

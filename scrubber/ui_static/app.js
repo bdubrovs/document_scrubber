@@ -5,6 +5,12 @@
   server's limits, start a batch (the server returns its ID), upload each
   file with that ID, ask for a run with the ID -> show the results.
 
+  The Settings tab loads every setting as written in the settings file,
+  shows a form built from FIELDS below, and saves only on Save. Only the
+  fields changed on the page are sent, so an edit made to the file in a text
+  editor (or another tab) in the meantime is never undone. The server
+  checks every value again and reports bad ones by "section.key".
+
   Every request carries the secret from <meta name="token"> in the
   X-Scrubber-Token header. Everything from the server is shown as plain
   text (textContent, never parsed as HTML), so a file name can't inject HTML.
@@ -32,7 +38,7 @@ async function api(path, options = {}) {
   try { data = await response.json(); } catch (e) { /* not JSON */ }
   if (!response.ok) {
     const error = new Error(data.error || `request failed (${response.status})`);
-    error.status = response.status;  // quit() tells "refused" from "gone"
+    error.problems = data.problems;  // settings save: {"section.key": reason}
     throw error;
   }
   return data;
@@ -61,6 +67,7 @@ function limitProblem(files) {
 async function loadSettings() {
   try {
     const s = await api("/api/settings");
+    $("settings-error").hidden = true;
     $("s-dictionary").textContent = s.dictionary;
     $("s-output").textContent = s.output_folder;
     $("s-file").textContent = s.settings_file;
@@ -70,7 +77,7 @@ async function loadSettings() {
     $("supported").textContent = `Supported: ${s.supported.join(", ")}. Up to ${limits.files} files, ` +
       `${megabytes(limits.file_bytes)} each, ${megabytes(limits.run_bytes)} in all.`;
   } catch (error) {
-    $("settings-error").textContent = error.message;
+    $("settings-error").textContent = `${error.message}. Fix it in the Settings tab.`;
     $("settings-error").hidden = false;
   }
 }
@@ -99,7 +106,6 @@ function renderChosen() {
     list.append(item);
   });
   $("scrub").disabled = running || chosen.length === 0;
-  $("quit").disabled = running;  // the server refuses Quit during a run
 }
 
 function setUpDrop() {
@@ -250,28 +256,258 @@ function renderFile(file, run) {
   return section;
 }
 
-// ------------------------------------------------------------------- quit
-async function quit() {
-  try {
-    await api("/api/quit", { method: "POST" });
-  } catch (error) {
-    // Refused (409: a run in another tab) means the server is still
-    // running: say so. Anything else means it is already gone.
-    if (error.status === 409) {
-      $("run-error").textContent = `Not stopped: ${error.message}`;
-      $("run-error").hidden = false;
-      $("results-section").hidden = false;
-      return;
-    }
+// ------------------------------------------------------------------- tabs
+function showTab(name) {
+  for (const tab of ["scrub", "settings"]) {
+    const selected = tab === name;
+    $(`tab-${tab}`).setAttribute("aria-selected", String(selected));
+    $(`tab-${tab}`).tabIndex = selected ? 0 : -1;
+    $(`panel-${tab}`).hidden = !selected;
   }
-  document.querySelector("main").replaceChildren(
-    el("h1", "Document scrubber stopped"),
-    el("p", "You can close this tab. Run python -m scrubber.ui to start it again."));
+  // Read the file again each time the tab opens, unless there are unsaved
+  // changes, so the form shows edits made outside the page.
+  if (name === "settings" && changedCount() === 0) loadEdit(true);
+}
+
+function setUpTabs() {
+  const tabs = [$("tab-scrub"), $("tab-settings")];
+  tabs.forEach((tab, index) => {
+    tab.addEventListener("click", () => showTab(tab.id.slice(4)));
+    // Left and right arrows move between tabs, as in other tab lists.
+    tab.addEventListener("keydown", (event) => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const next = tabs[(index + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      next.focus();
+      showTab(next.id.slice(4));
+    });
+  });
+}
+
+// --------------------------------------------------------- settings editor
+// Every setting the form shows, in order. kind: text, list (comma-separated
+// words), number (min/max), choice (options), yesno (a checkbox).
+const FIELDS = [
+  { group: "Files and folders" },
+  { section: "paths", key: "dictionary", label: "Account dictionary", kind: "text",
+    help: "Excel file with Account Number and Account ID columns." },
+  { section: "paths", key: "output_folder", label: "Output folder", kind: "text",
+    help: "Where scrubbed copies are saved. Originals are never changed." },
+  { group: "Account numbers" },
+  { section: "accounts", key: "mode", label: "Replace account numbers with", kind: "choice",
+    options: [["dictionary", "IDs from the dictionary (ACCT1)"], ["last3", "Only their last 3 digits (*****789)"]],
+    help: "The default for each run; you can still change it on the Scrub tab." },
+  { section: "accounts", key: "keywords", label: "Account words", kind: "list",
+    help: "Words that mark a nearby number as an account number, separated by commas." },
+  { section: "accounts", key: "exclude_keywords", label: "Not-an-account words", kind: "list",
+    help: "Words that mean a nearby number is not an account number. May be empty." },
+  { section: "accounts", key: "min_digits", label: "Shortest new account number", kind: "number", min: 4, max: 30,
+    help: "Digits, 4 to 30. Numbers already in the dictionary are always found." },
+  { section: "accounts", key: "max_digits", label: "Longest new account number", kind: "number", min: 4, max: 30,
+    help: "Digits, 4 to 30; not less than the shortest." },
+  { section: "accounts", key: "with_letters", label: "New account numbers with letters (AB1234567)", kind: "choice",
+    options: [["off", "Never replace"], ["column", "Replace in account number columns"],
+              ["review", "Replace in account number columns; list others for review"],
+              ["keyword", "Replace in columns, after an account word and in lists"]],
+    help: "Ones already in the dictionary are always replaced." },
+  { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before adding new accounts", kind: "yesno" },
+  { group: "SSNs" },
+  { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
+    help: "Must not contain digits." },
+  { section: "ssn", key: "keywords", label: "SSN words", kind: "list",
+    help: "Words that mark a plain 9-digit number as an SSN, separated by commas." },
+  { group: "Results" },
+  { section: "report", key: "show_originals", label: "Show full original numbers in results", kind: "yesno",
+    help: "Masked otherwise. The default for each run; you can still change it on the Scrub tab." },
+  { section: "report", key: "review_numbers", label: "List long numbers left unchanged, for review", kind: "yesno" },
+];
+const YES = ["yes", "true", "on", "1"];
+const NO = ["no", "false", "off", "0"];
+let editSaved = null;   // {section: {key: text}} as last read from the file
+
+const fieldId = (f) => `set-${f.section}-${f.key}`;
+
+function buildEditForm(values, defaults) {
+  const box = $("edit-fields");
+  box.replaceChildren();
+  let group = null;
+  for (const f of FIELDS) {
+    if (f.group) {
+      group = el("fieldset", null, "group");
+      group.append(el("legend", f.group));
+      box.append(group);
+      continue;
+    }
+    const raw = values[f.section][f.key];
+    const row = el("div", null, "field");
+    const id = fieldId(f);
+    let input;
+    if (f.kind === "yesno") {
+      input = el("input");
+      input.type = "checkbox";
+      input.checked = YES.includes(raw.toLowerCase());
+      const label = el("label", null, "check");
+      label.append(input, " ", f.label);
+      label.htmlFor = id;
+      row.append(label);
+    } else {
+      const label = el("label", f.label);
+      label.htmlFor = id;
+      if (f.kind === "choice") {
+        input = el("select");
+        if (!f.options.some(([v]) => v === raw.toLowerCase())) input.append(new Option(raw, raw));
+        for (const [value, text] of f.options) input.append(new Option(text, value));
+        input.value = f.options.some(([v]) => v === raw.toLowerCase()) ? raw.toLowerCase() : raw;
+      } else {
+        input = el("input");
+        input.type = f.kind === "number" ? "number" : "text";
+        if (f.kind === "number") { input.min = f.min; input.max = f.max; input.step = 1; }
+        input.value = raw;
+        input.spellcheck = false;
+        input.autocomplete = "off";
+      }
+      row.append(label, input);
+    }
+    input.id = id;
+    const def = defaults[f.section][f.key];
+    const hint = el("p", (f.help ? f.help + " " : "") + `Default: ${def === "" ? "(empty)" : def}.`, "hint");
+    hint.id = `${id}-hint`;
+    const problem = el("p", null, "error field-error");
+    problem.id = `${id}-error`;
+    problem.hidden = true;
+    input.setAttribute("aria-describedby", `${hint.id} ${problem.id}`);
+    input.addEventListener("input", editChanged);
+    input.addEventListener("change", editChanged);
+    row.append(hint, problem);
+    group.append(row);
+  }
+}
+
+// The form's values as setting texts. A yes/no keeps the file's own word
+// (true, on, 1...) when its state didn't change, so it isn't counted as a change.
+function editValues() {
+  const values = {};
+  for (const f of FIELDS) {
+    if (f.group) continue;
+    const input = $(fieldId(f));
+    const before = editSaved[f.section][f.key];
+    let text;
+    if (f.kind === "yesno") {
+      const was = before.toLowerCase();
+      if (input.checked) text = YES.includes(was) ? before : "yes";
+      else text = NO.includes(was) ? before : "no";
+    } else {
+      text = input.value.trim();
+    }
+    (values[f.section] = values[f.section] || {})[f.key] = text;
+  }
+  return values;
+}
+
+// Only the settings whose text differs from the file as last read. Save sends
+// just these: sending every field would write this page's older copy over
+// edits made to the file since then.
+function changedValues() {
+  const changed = {};
+  if (!editSaved) return changed;
+  const now = editValues();
+  for (const f of FIELDS) {
+    if (f.group || now[f.section][f.key] === editSaved[f.section][f.key]) continue;
+    (changed[f.section] = changed[f.section] || {})[f.key] = now[f.section][f.key];
+  }
+  return changed;
+}
+
+// How many settings have unsaved changes on the page.
+function changedCount() {
+  return Object.values(changedValues()).reduce((n, keys) => n + Object.keys(keys).length, 0);
+}
+
+function editChanged() {
+  const count = changedCount();
+  $("edit-save").disabled = count === 0;
+  $("edit-discard").disabled = count === 0;
+  $("edit-status").textContent = count ? `${plural(count, "unsaved change")}.` : "";
+}
+
+function showProblems(problems) {
+  let first = null;
+  for (const f of FIELDS) {
+    if (f.group) continue;
+    const box = $(`${fieldId(f)}-error`);
+    const reason = problems[`${f.section}.${f.key}`];
+    box.textContent = reason ? `${f.label} ${reason}.` : "";
+    box.hidden = !reason;
+    $(fieldId(f)).setAttribute("aria-invalid", reason ? "true" : "false");
+    if (reason && !first) first = $(fieldId(f));
+  }
+  const general = problems[""];
+  $("edit-error").textContent = general || "";
+  $("edit-error").hidden = !general;
+  return first;
+}
+
+// Read the settings file and rebuild the form. keepEdits: leave the form alone
+// if the user started changing it while the file was being read.
+async function loadEdit(keepEdits = false) {
+  $("edit-load-error").hidden = true;
+  try {
+    const data = await api("/api/settings/edit");
+    if (keepEdits && changedCount() > 0) return;
+    $("edit-file").textContent = data.settings_file;
+    editSaved = data.values;
+    buildEditForm(data.values, data.defaults);
+    if (Object.keys(data.problems).length) {
+      showProblems(data.problems);
+      $("edit-status").textContent = "The settings file has problems; fix them below and save.";
+    } else {
+      editChanged();
+    }
+  } catch (error) {
+    $("edit-load-error").textContent = error.message;
+    $("edit-load-error").hidden = false;
+  }
+}
+
+async function saveEdit(event) {
+  event.preventDefault();
+  if (!editSaved) return;
+  $("edit-save").disabled = true;
+  $("edit-status").textContent = "Saving…";
+  try {
+    const result = await api("/api/settings/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values: changedValues() }),
+    });
+    showProblems({});
+    await loadEdit();
+    $("edit-status").textContent = result.changed.length
+      ? `Saved ${plural(result.changed.length, "change")}. The next run uses them.` : "Nothing to save.";
+    loadSettings();  // the Scrub tab shows the new paths and defaults
+  } catch (error) {
+    $("edit-status").textContent = "";
+    if (error.problems) {
+      const first = showProblems(error.problems);
+      $("edit-error").textContent = error.message;
+      $("edit-error").hidden = false;
+      if (first) first.focus();
+    } else {
+      $("edit-error").textContent = error.message;
+      $("edit-error").hidden = false;
+    }
+    editChanged();
+  }
+}
+
+function setUpEdit() {
+  $("edit-form").addEventListener("submit", saveEdit);
+  $("edit-discard").addEventListener("click", () => { showProblems({}); loadEdit(); });
 }
 
 // ------------------------------------------------------------------ start
 setUpDrop();
+setUpTabs();
+setUpEdit();
 $("scrub").addEventListener("click", scrub);
-$("quit").addEventListener("click", quit);
 loadSettings();
 renderChosen();

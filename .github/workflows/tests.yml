@@ -1,6 +1,8 @@
 # Runs the full test suite on every pull request and on pushes to dev and
-# main, on Windows, macOS and Linux, with the oldest supported Python (3.9)
-# and a current one (3.12). The results show as checks on the pull request.
+# main, on Windows and macOS, with Python 3.12 (the only version the scrubber
+# supports). The results show as checks on the pull request.
+# A second job uses the page in real browsers on Windows (tests/test_browser.py).
+# If GitHub has no machine free for a job, retry-tests.yml runs it again.
 #
 # The tests use only made-up numbers generated during the run, and block all
 # network access except to this computer, so nothing real is involved. The
@@ -25,12 +27,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
-      fail-fast: false  # show every OS's result, not just the first failure
+      fail-fast: false  # show both systems' results, not just the first failure
       matrix:
-        # Ubuntu is pinned to 24.04: the newest Ubuntu runner no longer
-        # offers Python 3.9, the oldest version the scrubber supports.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-        python: ["3.9", "3.12"]
+        os: [windows-latest, macos-latest]
+        python: ["3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -46,3 +46,32 @@ jobs:
       # pytest.ini sets the options, including the 90% coverage floor.
       - name: Run the tests
         run: python -m pytest
+
+  # The page in Edge, Firefox and WebKit (the engine behind Safari), stopped
+  # with a real Ctrl+C. Playwright downloads its Firefox and WebKit here; the
+  # scrubber itself still runs with the network blocked. The main job above
+  # skips these tests.
+  browsers:
+    name: browsers on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned libraries
+        run: python -m pip install --require-hashes -r requirements-browser.txt
+
+      - name: Download Firefox and WebKit
+        run: python -m playwright install firefox webkit
+
+      # --no-cov: the main job measures coverage.
+      - name: Use the page in each browser
+        env:
+          SCRUBBER_BROWSERS: msedge,firefox,webkit
+        run: python -m pytest --no-cov tests/test_browser.py

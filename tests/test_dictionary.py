@@ -33,7 +33,7 @@ from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 def test_existing_ids_reused(dictionary_path, raw):
     d = AccountDictionary.load(dictionary_path)
     assert d.is_known(raw.replace(" ", "").replace("-", ""))
-    assert d.id_for(raw) == ("ACC001", False)
+    assert d.id_for(raw) == ("ACCT1", False)
     assert d.new_rows == []
 
 
@@ -41,10 +41,10 @@ def test_existing_ids_reused(dictionary_path, raw):
 # Protects: 12345 in the file still matches 000012345 in a document.
 # A failure means dictionaries typed into Excel don't match anything.
 def test_numeric_cells_match(tmp_path):
-    path = write_dictionary(tmp_path / "d.xlsx", [(12345, "ACC001"), (23456.0, "ACC002")])
+    path = write_dictionary(tmp_path / "d.xlsx", [(12345, "ACCT1"), (23456.0, "ACCT2")])
     d = AccountDictionary.load(path)
-    assert d.id_for("000012345") == ("ACC001", False)
-    assert d.id_for("23456") == ("ACC002", False)
+    assert d.id_for("000012345") == ("ACCT1", False)
+    assert d.id_for("23456") == ("ACCT2", False)
 
 
 # Scenario: two new numbers, one of them seen twice.
@@ -52,11 +52,11 @@ def test_numeric_cells_match(tmp_path):
 # A failure means duplicate or colliding IDs.
 def test_new_ids_continue_sequence(dictionary_path):
     d = AccountDictionary.load(dictionary_path)
-    assert d.id_for("000099999") == ("ACC004", True)
-    assert d.id_for("0000-99999") == ("ACC004", True)  # still flagged as new this run
-    assert d.id_for("555666777") == ("ACC005", True)
+    assert d.id_for("000099999") == ("ACCT4", True)
+    assert d.id_for("0000-99999") == ("ACCT4", True)  # still flagged as new this run
+    assert d.id_for("555666777") == ("ACCT5", True)
     assert d.is_known("99999")
-    assert d.new_rows == [("000099999", "ACC004"), ("555666777", "ACC005")]
+    assert d.new_rows == [("000099999", "ACCT4"), ("555666777", "ACCT5")]
 
 
 # Scenario: save after adding rows.
@@ -69,9 +69,9 @@ def test_save_appends_and_backs_up(dictionary_path):
     backup = d.save(backup=True)
     assert backup is not None and backup.exists()
     assert read_dictionary(backup) == SAMPLE_ROWS
-    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("000099999", "ACC004")]
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("000099999", "ACCT4")]
     # Reloading sees the new row as known.
-    assert AccountDictionary.load(dictionary_path).id_for("99999") == ("ACC004", False)
+    assert AccountDictionary.load(dictionary_path).id_for("99999") == ("ACCT4", False)
 
 
 # Scenario: save twice in the same second, and with backups off.
@@ -103,51 +103,95 @@ def test_save_without_changes_does_nothing(dictionary_path):
 # Protects: new rows go right after the last real row; blanks are ignored.
 # A failure means new rows are lost far below the data or overwrite data.
 def test_blank_rows_ignored(tmp_path):
-    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACC001"), (None, None), ("2222222", "ACC002")])
+    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACCT1"), (None, None), ("2222222", "ACCT2")])
     d = AccountDictionary.load(path)
     d.id_for("3333333")
     d.save(backup=False)
-    assert read_dictionary(path)[-1] == ("3333333", "ACC003")
+    assert read_dictionary(path)[-1] == ("3333333", "ACCT3")
 
 
 # Scenario: an empty dictionary (headers only).
-# Protects: new IDs use the settings prefix and width.
-# A failure means a crash on an empty dictionary.
-def test_empty_dictionary_uses_settings_prefix(tmp_path):
+# Protects: the first new ID is ACCT1.
+# A failure means a crash on an empty dictionary, or IDs in another format.
+def test_empty_dictionary_starts_at_acct0001(tmp_path):
     path = write_dictionary(tmp_path / "d.xlsx", [])
-    d = AccountDictionary.load(path, new_id_prefix="CUST", new_id_digits=5)
-    assert d.id_for("12345678") == ("CUST00001", True)
-
-
-# Scenario: the only ID in the file has no digits ("SPECIAL").
-# Protects: new IDs fall back to the settings prefix and width.
-# A failure means a crash or odd IDs when the dictionary has no pattern.
-def test_ids_without_digits_fall_back_to_settings(tmp_path):
-    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "SPECIAL")])
-    d = AccountDictionary.load(path, new_id_prefix="ACC", new_id_digits=3)
-    assert d.id_for("2222222") == ("ACC001", True)
-
-
-# Scenario: IDs out of order (ACC003 above ACC002).
-# Protects: new IDs continue after the HIGHEST number with that prefix.
-# A failure means a new ID duplicates an existing one.
-def test_new_id_skips_ids_with_other_prefix(tmp_path):
-    # Last patterned ID is ACC002; X003 exists with another prefix.
-    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACC003"), ("2222222", "ACC002")])
     d = AccountDictionary.load(path)
-    assert d.id_for("3333333") == ("ACC004", True)
+    assert d.id_for("12345678") == ("ACCT1", True)
+    assert d.id_for("87654321") == ("ACCT2", True)
+
+
+# Scenario: the user's dictionary uses other ID names (ACC001, CUST-17,
+# SPECIAL), with no ACCT IDs at all.
+# Protects: new IDs are still ACCT<n>, starting at ACCT1; the other
+# names are kept and their numbers don't move the count.
+# A failure means new rows copy the user's own naming (ACC002, CUST-18)
+# instead of the required ACCT<n> format.
+def test_other_id_names_never_copied(tmp_path):
+    rows = [("1111111", "ACC001"), ("2222222", "CUST-17"), ("3333333", "SPECIAL")]
+    path = write_dictionary(tmp_path / "d.xlsx", rows)
+    d = AccountDictionary.load(path)
+    assert d.id_for("1111111") == ("ACC001", False)
+    assert d.id_for("4444444") == ("ACCT1", True)
+    assert d.id_for("5555555") == ("ACCT2", True)
+    d.save(backup=False)
+    assert read_dictionary(path) == rows + [("4444444", "ACCT1"), ("5555555", "ACCT2")]
+
+
+# Scenario: ACCT IDs mixed with other names, the last row not an ACCT ID.
+# Protects: numbering continues after the highest ACCT number wherever it
+# sits, not after the last row's ID.
+# A failure means a new ID repeats an existing ACCT ID or copies CUST-90.
+def test_numbering_follows_highest_acct_id(tmp_path):
+    rows = [("1111111", "ACCT7"), ("2222222", "ACCT3"), ("3333333", "CUST-90")]
+    path = write_dictionary(tmp_path / "d.xlsx", rows)
+    assert AccountDictionary.load(path).id_for("4444444") == ("ACCT8", True)
+
+
+# Scenario: ACCT IDs typed by hand in odd case or with zero padding
+# (acct12, ACCT007, ACCT0005).
+# Protects: they count toward the numbering by their number, so a new ID
+# never repeats a number already used (no ACCT7 next to ACCT007), and new
+# IDs themselves carry no padding.
+# A failure means two IDs that read as the same account.
+@pytest.mark.parametrize("existing, expected", [
+    ("acct12", "ACCT13"),
+    ("ACCT007", "ACCT8"),
+    ("ACCT0005", "ACCT6"),
+    ("Acct0099", "ACCT100"),
+])
+def test_hand_typed_acct_ids_counted(tmp_path, existing, expected):
+    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", existing)])
+    assert AccountDictionary.load(path).id_for("2222222") == (expected, True)
+
+
+# Scenario: new IDs crossing from one digit to two (ACCT9 -> ACCT10).
+# Protects: IDs are the plain number, never zero-padded.
+# A failure means ACCT09 / ACCT0010, or a reused ID.
+def test_new_ids_are_plain_numbers(tmp_path):
+    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACCT8")])
+    d = AccountDictionary.load(path)
+    assert [d.id_for(n)[0] for n in ("2222222", "3333333", "4444444")] == ["ACCT9", "ACCT10", "ACCT11"]
+
+
+# Scenario: IDs out of order (ACCT3 above ACCT2).
+# Protects: new IDs continue after the HIGHEST ACCT number.
+# A failure means a new ID duplicates an existing one.
+def test_new_id_after_highest_when_out_of_order(tmp_path):
+    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACCT3"), ("2222222", "ACCT2")])
+    d = AccountDictionary.load(path)
+    assert d.id_for("3333333") == ("ACCT4", True)
 
 
 # Scenario: a dictionary with mistakes.
 # Protects: problems stop the run with the rows named and the number masked.
 # A failure means a broken dictionary silently gives wrong IDs.
 @pytest.mark.parametrize("rows, headers, message", [
-    ([("1111111", "ACC001"), ("01111111", "ACC002")], None, "rows 2 and 3 give the account ending 111 two different IDs"),
-    ([("1111111", "ACC001"), ("2222222", "ACC001")], None, "rows 2 and 3 both use ID ACC001"),
+    ([("1111111", "ACCT1"), ("01111111", "ACCT2")], None, "rows 2 and 3 give the account ending 111 two different IDs"),
+    ([("1111111", "ACCT1"), ("2222222", "ACCT1")], None, "rows 2 and 3 both use ID ACCT1"),
     ([("1111111", None)], None, "row 2 has only one of number and ID"),
-    ([(None, "ACC001")], None, "row 2 has only one of number and ID"),
-    ([("n/a", "ACC001")], None, "row 2 Account Number has no digits"),
-    ([("1111111", "ACC001")], ("Number", "ID"), "needs columns 'Account Number' and 'Account ID'"),
+    ([(None, "ACCT1")], None, "row 2 has only one of number and ID"),
+    ([("n/a", "ACCT1")], None, "row 2 Account Number has no digits"),
+    ([("1111111", "ACCT1")], ("Number", "ID"), "needs columns 'Account Number' and 'Account ID'"),
 ])
 def test_bad_dictionaries_rejected(tmp_path, rows, headers, message):
     path = write_dictionary(tmp_path / "d.xlsx", rows, headers or ("Account Number", "Account ID"))
@@ -161,21 +205,21 @@ def test_bad_dictionaries_rejected(tmp_path, rows, headers, message):
 # Protects: harmless duplicates are accepted.
 # A failure means users must clean harmless duplicates by hand.
 def test_exact_duplicate_rows_allowed(tmp_path):
-    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACC001"), (1111111, "ACC001")])
-    assert AccountDictionary.load(path).id_for("1111111") == ("ACC001", False)
+    path = write_dictionary(tmp_path / "d.xlsx", [("1111111", "ACCT1"), (1111111, "ACCT1")])
+    assert AccountDictionary.load(path).id_for("1111111") == ("ACCT1", False)
 
 
 # Scenario: header columns in a different order, with odd spacing/case.
 # Protects: columns are found by name, not position.
 # A failure means a reordered dictionary is read backwards.
 def test_columns_found_by_name(tmp_path):
-    path = write_dictionary(tmp_path / "d.xlsx", [("Notes", "ACC009", "4444444")],
+    path = write_dictionary(tmp_path / "d.xlsx", [("Notes", "ACCT9", "4444444")],
                             headers=("Comment", " ACCOUNT ID ", "account number"))
     d = AccountDictionary.load(path)
-    assert d.id_for("4444444") == ("ACC009", False)
+    assert d.id_for("4444444") == ("ACCT9", False)
     d.id_for("5555555")
     d.save(backup=False)
-    assert read_dictionary(path)[-1] == (None, "ACC010", "5555555")
+    assert read_dictionary(path)[-1] == (None, "ACCT10", "5555555")
 
 
 # Scenario: the dictionary file doesn't exist.
@@ -265,9 +309,9 @@ def test_wrong_stored_size_keeps_all_rows(tmp_path):
             zout.writestr(info, data)
     d = AccountDictionary.load(fixed)
     assert d.is_known("000034567")
-    assert d.id_for("99999999") == ("ACC004", True)
+    assert d.id_for("99999999") == ("ACCT4", True)
     d.save(backup=False)
-    assert read_dictionary(fixed) == SAMPLE_ROWS + [("99999999", "ACC004")]
+    assert read_dictionary(fixed) == SAMPLE_ROWS + [("99999999", "ACCT4")]
 
 
 # Scenario: someone edits and saves the dictionary while a run is going.
@@ -278,11 +322,11 @@ def test_refuses_save_after_outside_edit(tmp_path):
     path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
     d = AccountDictionary.load(path)
     d.id_for("99999999")
-    write_dictionary(path, SAMPLE_ROWS + [("000045678", "ACC009")])
+    write_dictionary(path, SAMPLE_ROWS + [("000045678", "ACCT9")])
     os.utime(path, ns=(1, 1))
     with pytest.raises(DictionaryError, match="changed while the run"):
         d.save(backup=False)
-    assert ("000045678", "ACC009") in read_dictionary(path)
+    assert ("000045678", "ACCT9") in read_dictionary(path)
 
 
 # Scenario: another run is saving the dictionary at the same moment.
@@ -299,7 +343,7 @@ def test_save_refused_while_another_run_saves(dictionary_path):
             d.save(backup=False)
     assert read_dictionary(dictionary_path) == SAMPLE_ROWS
     d.save(backup=False)  # lock free again: saves as normal
-    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACC004")]
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACCT4")]
 
 
 # Scenario: two runs read the dictionary, then both save, one after the
@@ -309,12 +353,12 @@ def test_save_refused_while_another_run_saves(dictionary_path):
 # A failure means the later run overwrites the earlier run's rows.
 def test_second_of_two_runs_refuses(dictionary_path):
     first, second = (AccountDictionary.load(dictionary_path) for _ in range(2))
-    assert first.id_for("99999999") == ("ACC004", True)
-    assert second.id_for("88888888") == ("ACC004", True)
+    assert first.id_for("99999999") == ("ACCT4", True)
+    assert second.id_for("88888888") == ("ACCT4", True)
     first.save(backup=False)
     with pytest.raises(DictionaryError, match="changed while the run"):
         second.save(backup=False)
-    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACC004")]
+    assert read_dictionary(dictionary_path) == SAMPLE_ROWS + [("99999999", "ACCT4")]
 
 
 # Scenario: a save fails half-way, or the lock file can't be made.
@@ -387,3 +431,42 @@ def test_save_lock_unusual_folders(dictionary_path, monkeypatch):
     with pytest.raises(DictionaryError, match="can't open the lock file"):
         d.save(backup=False)
     monkeypatch.undo()
+
+
+# Scenario: the shipped accounts.template.xlsx, used as is and filled in.
+# Protects: the template loads as an empty dictionary, and once rows are
+# typed into it (number column is text, so zeros stay) they are used and
+# new rows are appended after them as ACCT IDs; its help sheet shows the
+# ACCT1 style.
+# A failure means users who start from the template get a broken dictionary
+# or are told to type IDs in a style the scrubber no longer makes.
+def test_template_loads_empty_and_filled(tmp_path):
+    import shutil
+
+    import openpyxl
+
+    from scrubber.settings import PROJECT_ROOT
+
+    template = PROJECT_ROOT / "accounts.template.xlsx"
+    copy = tmp_path / "accounts.xlsx"
+    shutil.copyfile(template, copy)
+    assert AccountDictionary.load(copy).id_for("000012345") == ("ACCT1", True)
+
+    workbook = openpyxl.load_workbook(copy)
+    sheet = workbook.worksheets[0]
+    assert sheet.cell(row=2, column=1).number_format == "@"
+    assert sheet.cell(row=1000, column=1).number_format == "@"
+    # The help sheet shows the ID style the scrubber really makes.
+    help_text = " ".join(str(c.value) for row in workbook["How to fill in"].iter_rows()
+                         for c in row if c.value)
+    assert "ACCT1" in help_text and "ACC0" not in help_text
+    sheet["A2"], sheet["B2"] = "000012345", "ACCT1"
+    sheet["A3"], sheet["B3"] = "000023456", "ACCT2"
+    workbook.save(copy)
+
+    d = AccountDictionary.load(copy)
+    assert d.id_for("12345") == ("ACCT1", False)
+    assert d.id_for("000099999") == ("ACCT3", True)
+    d.save(backup=False)
+    filled = [row for row in read_dictionary(copy) if any(row)]
+    assert filled == [("000012345", "ACCT1"), ("000023456", "ACCT2"), ("000099999", "ACCT3")]

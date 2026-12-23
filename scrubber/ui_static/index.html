@@ -15,21 +15,27 @@
 </head>
 <body>
   <main>
-    <header class="top">
+    <header>
       <h1>Document scrubber</h1>
-      <button type="button" id="quit" class="quiet">Quit</button>
     </header>
     <p class="lede">Removes SSNs and account numbers from CSV, Excel, Word and PDF files.
       Runs only on this computer; your original files are never changed.</p>
 
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" id="tab-scrub" aria-controls="panel-scrub" aria-selected="true">Scrub</button>
+      <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
+    </nav>
+
+    <div id="panel-scrub" role="tabpanel" aria-labelledby="tab-scrub">
     <section aria-labelledby="settings-heading" class="card">
-      <h2 id="settings-heading">Settings</h2>
+      <h2 id="settings-heading">Settings in use</h2>
       <dl id="settings" class="settings">
         <dt>Dictionary</dt><dd id="s-dictionary">…</dd>
         <dt>Output folder</dt><dd id="s-output">…</dd>
         <dt>Settings file</dt><dd id="s-file">…</dd>
       </dl>
       <p id="settings-error" class="error" hidden></p>
+      <p class="hint">To change these, open the Settings tab.</p>
     </section>
 
     <section aria-labelledby="files-heading" class="card">
@@ -47,7 +53,7 @@
       <h2 id="options-heading">This run</h2>
       <fieldset>
         <legend>Account numbers</legend>
-        <label><input type="radio" name="mode" value="dictionary"> Replace with dictionary IDs (ACC001)</label>
+        <label><input type="radio" name="mode" value="dictionary"> Replace with dictionary IDs (ACCT1)</label>
         <label><input type="radio" name="mode" value="last3"> Keep only the last 3 digits</label>
       </fieldset>
       <label class="check"><input type="checkbox" id="show"> Show original numbers in the results</label>
@@ -63,6 +69,25 @@
       <p id="run-error" class="error" hidden></p>
       <div id="results"></div>
     </section>
+    </div>
+
+    <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+      <section class="card" aria-labelledby="edit-heading">
+        <h2 id="edit-heading">Settings</h2>
+        <p class="hint">Saved to <span id="edit-file">…</span>. Changes apply to the next run, here
+          and on the command line. Relative paths start from that file's folder.</p>
+        <p id="edit-load-error" class="error" hidden></p>
+        <form id="edit-form" novalidate>
+          <div id="edit-fields"></div>
+          <div class="actions">
+            <button type="submit" id="edit-save" class="primary" disabled>Save</button>
+            <button type="button" id="edit-discard" disabled>Discard changes</button>
+            <span id="edit-status" role="status" aria-live="polite"></span>
+          </div>
+          <p id="edit-error" class="error" role="alert" hidden></p>
+        </form>
+      </section>
+    </div>
   </main>
   <script src="/app.js?t={{TOKEN}}"></script>
 </body>

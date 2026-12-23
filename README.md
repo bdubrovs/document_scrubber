@@ -6,7 +6,7 @@ to the internet. Your original files are never changed; scrubbed copies go to
 an output folder.
 
 - SSNs become `XXX-XX-XXXX`.
-- Account numbers become their ID from your Excel dictionary (`ACC001`).
+- Account numbers become their ID from your Excel dictionary (`ACCT1`).
   New account numbers get the next ID, which is added to the dictionary. You
   can choose to keep only the last 3 digits (`*****789`) instead.
 - Every change is listed on screen, with the original numbers masked.
@@ -32,13 +32,13 @@ an output folder.
 
 ## Setup (once)
 
-Needs Python 3.9 or newer. Installing the libraries is the only step that
+Needs Python 3.12. Installing the libraries is the only step that
 needs an internet connection.
 
 ```bash
 cd document_scrubber
-python3 -m venv .venv
-source .venv/bin/activate
+python3.12 -m venv .venv         # Windows: py -3.12 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install --require-hashes -r requirements.txt
 ```
 
@@ -94,14 +94,16 @@ python -m scrubber.ui
 
 Your browser opens a page where you can:
 
-1. See the settings in use (dictionary, output folder).
+1. See the settings in use (dictionary, output folder), or change any
+   setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
 3. Choose this run's account-number mode and whether to show original numbers.
 4. Click **Scrub**. Each file's results appear: replacements (masked), warnings,
    numbers to review, and a **Download scrubbed copy** link. The scrubbed
    copies are also saved in the output folder, exactly as the command line
    saves them, and new account numbers are added to the dictionary.
-5. Click **Quit** when you're done (or press Ctrl+C in the terminal).
+5. When you're done, press Ctrl+C in the terminal window you started it
+   from. Closing the browser tab doesn't stop it.
 
 Options: `--settings FILE` uses another settings file; `--no-browser` only
 prints the address (open it yourself, for example in another browser).
@@ -164,6 +166,34 @@ Download them first, then scrub the downloaded file:
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
+**Account numbers with letters** (`AB1234567`, `12-AB-34567`)
+
+Letters and digits together are often something else (an invoice, a product
+code, a reference), so these are handled more carefully:
+- Any one already in your dictionary, written with at least 6 letters and
+  digits: always, wherever it appears. Case, dashes and spaces don't matter
+  (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
+  the same account as `1234567`.
+- A new one needs 6–17 letters and digits, at least 4 of them digits (so
+  `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
+  the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
+  such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
+
+| `with_letters` | In a column headed "Account Number", "Acct No" or "Account #" | After a word like "account" |
+|---|---|---|
+| `off` | left alone | left alone |
+| `column` | replaced | left alone |
+| `review` (default) | replaced | left alone, but listed under [Numbers to review](#numbers-to-review) |
+| `keyword` | replaced | replaced |
+
+  In a list (`Accounts: AB1234567, 12345678, CD7654321`), every value counts as
+  being after the word: digits-only numbers are replaced, and ones with letters
+  follow the table.
+
+  Only a header naming the *number* counts: "Account ID", "Account Type" or
+  "Account Holder" columns hold IDs, words and names, so letters in them are
+  never taken for account numbers.
+
 **Left alone:** phone numbers, dates, money amounts (`$12345678`,
 `1,234,567.89`), and numbers with no account word nearby. Long ones of those
 are listed for you to check (see [Numbers to review](#numbers-to-review)).
@@ -175,16 +205,39 @@ other columns are ignored):
 
 | Account Number | Account ID |
 |---|---|
-| 000012345 | ACC001 |
-| 000023456 | ACC002 |
-| 000034567 | ACC003 |
+| 000012345 | ACCT1 |
+| 000023456 | ACCT2 |
+| 000034567 | ACCT3 |
+
+**Starting one:** copy [accounts.template.xlsx](accounts.template.xlsx) to
+`data/accounts.xlsx` (or wherever `[paths] dictionary` points) and type in
+the accounts you already know, one per row. Its Account Number column is
+formatted as text so leading zeros stay, and its second sheet explains each
+rule below. Left empty, it works too: every account found gets a new ID
+from `ACCT1`.
+
+```bash
+mkdir -p data && cp -n accounts.template.xlsx data/accounts.xlsx
+```
+
+This creates the `data/` folder if needed and never overwrites a dictionary
+that is already there (`-n`).
 
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
-- **New numbers** get the next ID in the same pattern (`ACC004`) and are added
-  as new rows at the bottom, stored as text so their leading zeros stay.
-  Existing rows are never changed.
+  Every other comparison works the same way. After `000123456` is replaced,
+  the re-check of the saved file fails it if the same account is still
+  readable written another way (`123456`, `0000123456`, `000-123456`; 6+
+  digits). The review list shows one number written two ways in one place
+  only once.
+- **New numbers** always get an ID of `ACCT` plus a plain number with no
+  leading zeros (`ACCT1`, `ACCT2` ... `ACCT10`), counting on from the highest
+  `ACCT` number already in the file (`ACCT4` after `ACCT3`). Zero-padded
+  `ACCT` IDs you typed count by their number (`ACCT0005` is 5). IDs in
+  another format (`ACC001`, `CUST-7`) are kept as they are and don't affect
+  the numbering. New numbers are added as new rows at the bottom, stored
+  as text so their leading zeros stay. Existing rows are never changed.
 - The same new number found in several files gets **one** ID. Every file
   is read once before any is written, so once a number is labelled as an
   account anywhere, every copy of it in every file is replaced, even
@@ -202,7 +255,8 @@ other columns are ignored):
   again. This uses a small hidden file next to the dictionary
   (`.accounts.xlsx.scrubber-lock`); leave it there.
 - If the file has a problem (missing columns, one number with two IDs, one ID
-  for two numbers, a row with only a number or only an ID), the tool stops
+  for two numbers, a row with only a number or only an ID, a note next to a
+  number such as `12345678 (closed)`), the tool stops
   and names the rows before changing anything.
 
 ## Settings
@@ -215,6 +269,17 @@ settings file is in. Command-line options override the file for one run.
 `settings.ini` and the `data/` folder are in `.gitignore`, so your paths and
 real files never go into git.
 
+**Changing settings on the page.** The browser page's **Settings** tab shows
+every setting below with its default and a short explanation. **Save**
+checks each value with the same rules as a run and writes only the lines
+that changed into `settings.ini` (or the `--settings` file), so its comments
+and layout stay. Only settings you changed on the page are saved, so edits
+made to the file elsewhere while the tab is open are kept. A bad value is named next to its field and nothing is
+saved. Saving is refused while a run is in progress; the next run, on the
+page or the command line, uses the new values. If the file already has a
+bad value (say, from a typo in a text editor), the tab still opens and shows
+which setting to fix.
+
 | Section | Setting | Default | Meaning |
 |---|---|---|---|
 | `[paths]` | `dictionary` | `data/accounts.xlsx` | Account dictionary |
@@ -223,12 +288,16 @@ real files never go into git.
 | | `keywords` | `account, acct, a/c, routing` | Words marking an account number |
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
 | | `min_digits` / `max_digits` | `6` / `17` | Length range for new account numbers |
-| | `new_id_prefix` / `new_id_digits` | `ACC` / `3` | ID format, only for an empty dictionary |
+| | `with_letters` | `review` | New account numbers with letters: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
 | | `backup_dictionary` | `yes` | Back up before adding rows |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the report |
 | | `review_numbers` | `yes` | List long numbers left unchanged, for review |
+
+The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
+new IDs are always `ACCT1`, `ACCT2` and so on. A settings file that still
+has them loads fine; their values are ignored.
 
 A misspelled setting or bad value stops the run and names the setting.
 
@@ -238,13 +307,13 @@ A misspelled setting or bad value stops the run and names the setting.
 Scrubbing 3 files with settings.ini (dictionary: data/accounts.xlsx)
 
 statements.xlsx
-  Sheet1!B4  account  ******345   -> ACC001
-  Sheet2!C9  account  *****891    -> ACC004  (new, added to dictionary)
+  Sheet1!B4  account  ******345   -> ACCT1
+  Sheet2!C9  account  *****891    -> ACCT4  (new, added to dictionary)
   Sheet1!E4  SSN      ***-**-6789 -> XXX-XX-XXXX
 
 letter.docx
   body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
-  body, table 1, row 2, cell 2  account  ******345   -> ACC001
+  body, table 1, row 2, cell 2  account  ******345   -> ACCT1
 
   Long numbers left unchanged (check whether any are account numbers):
     body, paragraph 7  *****432
@@ -330,9 +399,24 @@ numbers, that look-alikes (phones, dates, amounts) survive, ID consistency
 across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
+`tests/test_browser.py` uses the page in real browsers: choosing files,
+downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
+skipped unless you name the browsers. To run it in the Chrome you already have
+(`msedge` works too; `firefox` and `webkit` need
+`python -m playwright install firefox webkit` first):
+
+```bash
+pip install --require-hashes -r requirements-browser.txt
+SCRUBBER_BROWSERS=chrome python -m pytest --no-cov tests/test_browser.py
+```
+
 GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows, macOS and Linux with Python 3.9 and 3.12; the results
+main) on Windows and macOS with Python 3.12, and the browser tests on Windows in
+Edge, Firefox and WebKit (the engine behind Safari); the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
+If GitHub never finds a machine for a job, `.github/workflows/retry-tests.yml`
+runs that job again, up to three attempts in total. Real test failures are
+never retried.
 
 ## How the code is organised
 
@@ -350,7 +434,7 @@ scrubber/
   safety.py       the post-save check every handler runs on its output
   handlers/       one file per document type (csv, excel, word, pdf),
                   plus office_zip.py shared by Word and Excel
-tests/            one test file per module, plus end-to-end tests
+tests/            one test file per module, plus end-to-end and browser tests
   offline_guard/  blocks the network in the programs the end-to-end tests start
 ```
 

@@ -6,9 +6,8 @@ HOW IT WORKS
     Reads the files as text and checks rules that keep the page offline and
     safe: nothing loaded from the internet, no inline script (the server's
     Content-Security-Policy would block it anyway), and server text shown
-    only as plain text. How the page behaves in a browser is checked by hand
-    (see docs/release-checks/ for the PR that added the page), since the
-    tests have no browser.
+    only as plain text. How the page behaves in a browser is checked by
+    test_browser.py, which needs a browser and runs in its own CI job.
 """
 
 from __future__ import annotations
@@ -17,6 +16,9 @@ import re
 from pathlib import Path
 
 import pytest
+
+from scrubber.detectors import LETTERED_POLICIES
+from scrubber.settings import VALID_MODES, setting_defaults
 
 STATIC = Path(__file__).resolve().parent.parent / "scrubber" / "ui_static"
 FILES = ["index.html", "app.css", "app.js"]
@@ -69,10 +71,47 @@ def test_script_requests_use_secret():
     js = text("app.js")
     assert 'headers = Object.assign({ "X-Scrubber-Token": token }' in js
     assert js.count("fetch(") == 1  # every request goes through api()
-    assert re.findall(r'api\("(/api/[a-z]+)', js) == ["/api/settings", "/api/clear", "/api/run",
-                                                      "/api/quit"]
+    assert re.findall(r'api\("(/api/[a-z/]+)', js) == ["/api/settings", "/api/clear", "/api/run",
+                                                        "/api/settings/edit", "/api/settings/save"]
     assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
-    # Quit refused (409) leaves the page up with the reason, not "stopped".
-    assert "if (error.status === 409) {" in js and "error.status = response.status;" in js
+
+
+# Scenario: what the Settings tab sends when Save is clicked.
+# Protects: only fields changed on the page are sent, and the file is read
+# again when the tab opens with nothing unsaved.
+# A failure means saving one setting puts the page's older copy of all the
+# others back over edits made to settings.ini in a text editor.
+def test_settings_tab_sends_only_changes():
+    js = text("app.js")
+    assert "JSON.stringify({ values: changedValues() })" in js
+    assert 'if (name === "settings" && changedCount() === 0) loadEdit(true);' in js
+
+
+# Scenario: scan each page file for the removed Quit button and its script.
+# Protects: the page offers no control the server doesn't have; Ctrl+C in
+# the terminal is the way to stop.
+# A failure means the page shows a button that does nothing, or its script
+# stops at a missing element and Scrub no longer works.
+@pytest.mark.parametrize("name", FILES)
+def test_no_quit_on_page(name):
+    assert "quit" not in text(name).lower()
+
+
+# Scenario: compare the Settings tab's list of fields with every setting the
+# program knows, and each choice field's options with the allowed values.
+# Protects: a setting added to settings.py is also added to the page, with
+# every value it can have.
+# A failure means a setting can't be changed on the page, and a bad value for
+# it in the file is reported there with no field to fix it in.
+def test_settings_tab_has_every_setting():
+    js = text("app.js")
+    fields = js[js.index("const FIELDS = ["):js.index("const YES")]
+    shown = re.findall(r'section: "(\w+)", key: "(\w+)"', fields)
+    known = [(section, key) for section, keys in setting_defaults().items() for key in keys]
+    assert sorted(shown) == sorted(known)
+    for key, allowed in (("mode", VALID_MODES), ("with_letters", LETTERED_POLICIES)):
+        entry = fields[fields.index(f'key: "{key}"'):]
+        options = entry[entry.index("options: ["):entry.index("]],")]
+        assert tuple(re.findall(r'\["(\w+)", "', options)) == allowed, key

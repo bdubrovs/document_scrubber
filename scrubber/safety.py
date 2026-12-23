@@ -14,7 +14,17 @@ from __future__ import annotations
 import re
 from typing import Iterable, List, Optional, Set
 
-from scrubber.detectors import digits_only, find_formatted_ssns, normalize_separators
+from scrubber.detectors import (
+    ACCOUNT_CANDIDATE,
+    LETTERED_CANDIDATE,
+    account_chars,
+    account_key,
+    digits_only,
+    find_formatted_ssns,
+    find_spaced_known,
+    has_letters,
+    normalize_separators,
+)
 from scrubber.scrub import Replacement
 
 
@@ -23,10 +33,13 @@ def found_whole(text: str, values: Iterable[str]) -> Set[str]:
 
     "Whole" means no digit right before or right after it, so "12345678"
     is not found inside "912345678". This gives exactly the same answer as
-    searching for each value with (?<!\\d)VALUE(?!\\d), but in a few passes
+    searching for each value on its own, but in a few passes
     over the text instead of one pass per value: a big spreadsheet has
     thousands of replaced values and a long text, and one search each
     took minutes.
+
+    A value with letters (AB1234567) must also have no letter touching it:
+    CAB1234567 and AB1234567X are other codes, not the same account.
 
     How: values are grouped by shape (their separators, with each run of
     digits standing for "any digits"; 123-45-6789 has the shape
@@ -37,11 +50,52 @@ def found_whole(text: str, values: Iterable[str]) -> Set[str]:
     run can only end where the shape's next character is not a digit.
     """
     values = set(values)
-    shapes = {re.sub(r"\d+", lambda _: r"\d+", re.escape(value)) for value in values}
+    # Each shape with the characters that may not touch it: digits, or
+    # letters and digits when the value has letters.
+    shapes = {(re.sub(r"\d+", lambda _: r"\d+", re.escape(value)),
+               r"[^\W_]" if has_letters(value) else r"\d") for value in values}
     present = set()
-    for shape in shapes:
-        present.update(re.findall(rf"(?<!\d)(?=({shape})(?!\d))", text))
+    for shape, edge in shapes:
+        present.update(re.findall(rf"(?<!{edge})(?=({shape})(?!{edge}))", text))
     return values & present
+
+
+# The ways a number can be written whole in the output, for comparing
+# account numbers whatever their leading zeros: a plain run of digits
+# (glued to letters or not, like found_whole), digits joined by single
+# dashes (0000-12345), and anything the account detector reads as one
+# number (1234 5678 9012).
+_DIGIT_RUN = re.compile(r"(?<!\d)\d+(?!\d)")
+_DASHED_RUN = re.compile(r"(?<![\d-])\d+(?:-\d+)+(?![\d-])")
+
+
+def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
+    """The account keys (see detectors.account_key) still written in text.
+
+    Leading zeros vary between formats, so after "000123456" is replaced,
+    "123456" or "0000-123456" left in the output is the same account
+    still readable. Only forms with at least min_digits digits count: the
+    scrubber replaces a known number written that long anywhere, while a
+    shorter one ("12345") may rightly remain (a ZIP code).
+
+    Numbers with letters are found as LETTERED_CANDIDATE reads them
+    ("ab-1234567" after "AB1234567" was replaced), case ignored, and also
+    written with spaces ("AB 1234567"), as find_spaced_known reads them.
+    """
+    present = set()
+    for pattern in (_DIGIT_RUN, _DASHED_RUN, ACCOUNT_CANDIDATE):
+        for match in pattern.finditer(text):
+            digits = digits_only(match.group(0))
+            if len(digits) >= min_digits and account_key(digits) in keys:
+                present.add(account_key(digits))
+    for match in LETTERED_CANDIDATE.finditer(text):
+        chars = account_chars(match.group(0))
+        if len(chars) >= min_digits and account_key(chars) in keys:
+            present.add(account_key(chars))
+    if any(has_letters(key) for key in keys):  # the slower search, only if needed
+        present.update(account_key(f.text) for f in find_spaced_known(
+            text, lambda chars: account_key(chars) in keys, min_digits))
+    return present
 
 
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
@@ -53,19 +107,25 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         with at least min_digits digits (and every SSN) are checked: a short
         known account number ("12345") is only replaced in account context,
         so the same digits may rightly remain elsewhere (a ZIP code);
+      * a replaced account number can still be found written with more or
+        fewer leading zeros, or with dashes ("123456" or "0000-123456" after
+        "000123456" was replaced), at least min_digits digits long;
       * an SSN-shaped number (123-45-6789) is still present.
     The reason never contains the value itself.
     """
     text = normalize_separators("\n".join(strings))
     checked = {}  # value as written -> its kind ("ssn" / "account")
     for record in replacements:
-        if record.kind != "ssn" and len(digits_only(record.original)) < min_digits:
+        if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
     left = found_whole(text, checked)
     if left:
         kind = next(kind for value, kind in checked.items() if value in left)
         return f"a replaced {kind} value is still readable"
+    account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
+    if found_account_keys(text, account_keys, min_digits):
+        return "a replaced account value is still readable"
     if find_formatted_ssns(text):
         return "an SSN is still readable"
     return None

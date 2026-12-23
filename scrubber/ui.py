@@ -22,8 +22,12 @@ DATA FLOW
     4. The page shows each file's replacements (masked unless "show
        originals"), warnings, failures and numbers to review, and offers each
        output for download (GET /api/download/<run ID>/<n>).
-    5. Quit (POST /api/quit) or Ctrl+C stops the server, after any run in
-       progress has finished, and removes uploads.
+    5. The Settings tab reads every setting as written in the settings file
+       (GET /api/settings/edit) and saves changes (POST /api/settings/save),
+       checked by settings.save_settings() with the same rules as a run.
+       Runs re-read the file, so a saved change applies to the next run.
+    6. Ctrl+C in the terminal stops the server, after any run in progress
+       has finished, and removes uploads.
 
 KEY RULES (security)
     * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
@@ -46,7 +50,8 @@ KEY RULES (security)
       escape), hidden and Excel-lock names are refused, Windows-forbidden
       characters and device names (CON, NUL, ...) are made safe, and names
       that would be the same file are numbered.
-    * Only one run (or upload) at a time; a second gets 409 "busy". A batch
+    * Only one run, upload or settings save at a time; a second gets 409
+      "busy", so settings never change in the middle of a run. A batch
       started in another tab makes the first tab's batch stale (409), so
       two tabs can never mix their files.
     * Downloads are limited to the outputs of the latest run, named by that
@@ -92,9 +97,13 @@ from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
     SettingsError,
+    check_setting_values,
     ensure_settings_file,
     full_path,
     load_settings,
+    read_raw_settings,
+    save_settings,
+    setting_defaults,
 )
 
 HOST = "127.0.0.1"
@@ -140,7 +149,7 @@ _RESERVED_NAMES = {"con", "prn", "aux", "nul", "conin$", "conout$",
 
 
 class Busy(Exception):
-    """Another run, upload or Quit holds the server; the request is refused."""
+    """Another run or upload holds the server, or it is stopping; the request is refused."""
 
 
 class App:
@@ -157,7 +166,7 @@ class App:
         self.port = port
         self.token = secrets.token_urlsafe(32)
         self.busy = threading.Lock()          # one run, upload or clear at a time
-        self.stopping = False                 # set by Quit; refuses new work
+        self.stopping = False                 # set by stop() (Ctrl+C); refuses new work
         self.batch: Optional[str] = None      # ID of the current set of uploads
         self.uploads: Optional[Path] = None   # folder holding the uploaded copies
         self._heartbeat: Optional[Heartbeat] = None  # keeps that folder marked "in use"
@@ -386,19 +395,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._dispatch(lambda: self._static(path))
         if path == "/api/settings":
             return self._dispatch(self._settings)
+        if path == "/api/settings/edit":
+            return self._dispatch(self._settings_edit)
         if path.startswith("/api/download/"):
             return self._dispatch(lambda: self._download(path[len("/api/download/"):]))
         self._error(404, "not found")
 
     def do_POST(self):  # noqa: N802
-        """Batch, upload, run and quit (after the security checks)."""
+        """Batch, upload, run and settings save (after the security checks)."""
         if not self._allowed(post=True):
             return
         if self.headers.get("Transfer-Encoding"):
             return self._error(411, "send a Content-Length")
         path = urllib.parse.urlsplit(self.path).path
         routes = {"/api/clear": self._clear, "/api/upload": self._upload,
-                  "/api/run": self._run, "/api/quit": self._quit}
+                  "/api/run": self._run, "/api/settings/save": self._settings_save}
         if path not in routes:
             return self._error(404, "not found")
         self._dispatch(routes[path])
@@ -422,6 +433,50 @@ class Handler(BaseHTTPRequestHandler):
             "show_originals": s.show_originals, "review_numbers": s.review_numbers,
             "supported": supported_extensions(),
             "limits": {"file_bytes": MAX_FILE_BYTES, "run_bytes": MAX_RUN_BYTES, "files": MAX_FILES}})
+
+    def _settings_edit(self):
+        """Every setting as written in the file, for the Settings tab.
+
+        Values are not checked here, so a file with a bad value still loads
+        and can be fixed on the page; "problems" names the bad ones.
+        """
+        try:
+            values = read_raw_settings(self.app.settings_path)
+        except SettingsError as exc:
+            return self._error(500, f"settings problem: {clean(exc)}")
+        problems = check_setting_values(values)
+        if not problems:
+            try:
+                self.app.settings()
+            except SettingsError as exc:
+                problems = {"": clean(exc)}
+        self._json(200, {"settings_file": clean(str(full_path(self.app.settings_path))),
+                         "values": values, "defaults": setting_defaults(),
+                         "problems": {k: clean(v) for k, v in problems.items()}})
+
+    def _settings_save(self):
+        """Save changed settings. Body: {"values": {section: {key: text}}}.
+
+        Refused while a run is in progress. Each bad value is reported in
+        "problems" ({"section.key": reason}) and nothing is written then.
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        values = data.get("values")
+        problems = check_setting_values(values)
+        if problems:
+            return self._json(400, {"error": "some settings need fixing; nothing was saved",
+                                    "problems": {k: clean(v) for k, v in problems.items()}})
+        self._lock()
+        try:
+            try:
+                changed = save_settings(self.app.settings_path, values)
+            except SettingsError as exc:
+                return self._error(400, f"not saved: {clean(exc)}")
+        finally:
+            self.app.busy.release()
+        self._json(200, {"changed": changed})
 
     def _read_json(self) -> Optional[Dict]:
         """The request's small JSON object body, or None after sending an error."""
@@ -584,18 +639,6 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(handle, self.wfile, CHUNK)
 
-    def _quit(self):
-        """Stop the server (refused with 409 while a run is in progress)."""
-        self._lock()
-        try:
-            self.app.stopping = True  # no new work from here on
-        finally:
-            self.app.busy.release()
-        self._json(200, {"ok": True})
-        # shutdown() waits for serve_forever() to stop, so call it from
-        # another thread, not this request's.
-        threading.Thread(target=self.server.shutdown, daemon=True).start()
-
 
 class LocalServer(ThreadingHTTPServer):
     """The web server: one thread per request, port not shareable.
@@ -665,8 +708,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = make_server(path)
     app = server.app
     print(f"Scrubber page: {app.url}", flush=True)
-    print("Only this computer can open it. Keep this window open; click Quit on the page "
-          "or press Ctrl+C here to stop.", flush=True)
+    print("Only this computer can open it. Keep this window open; "
+          "press Ctrl+C here to stop.", flush=True)
     if not args.no_browser:
         webbrowser.open(app.url)
     try:

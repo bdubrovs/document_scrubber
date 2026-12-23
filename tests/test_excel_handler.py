@@ -51,9 +51,9 @@ def test_numeric_and_text_cells(tmp_path, scrubber):
     ws.append(["Bob", "000023456", "123-45-6789", "fine", 100, datetime(2023, 5, 1)])
     out, result = run(tmp_path, scrubber, wb)
     ws = out["Clients"]
-    assert [c.value for c in ws[2]][:5] == ["Ann", "ACC001", "XXX-XX-XXXX", "acct ACC004", 12345678.5]
+    assert [c.value for c in ws[2]][:5] == ["Ann", "ACCT1", "XXX-XX-XXXX", "acct ACCT4", 12345678.5]
     assert ws["F2"].value == datetime(2024, 1, 15)
-    assert [c.value for c in ws[3]][:4] == ["Bob", "ACC002", "XXX-XX-XXXX", "fine"]
+    assert [c.value for c in ws[3]][:4] == ["Bob", "ACCT2", "XXX-XX-XXXX", "fine"]
     assert ws["B2"].number_format == "@"
     assert {r.location for r in result.replacements} == {
         "Clients!B2", "Clients!C2", "Clients!D2", "Clients!B3", "Clients!C3"}
@@ -71,7 +71,7 @@ def test_all_sheets(tmp_path, scrubber):
     other.append([87654321])
     out, _ = run(tmp_path, scrubber, wb)
     assert out.worksheets[0]["A2"].value == 76543210  # no account header there
-    assert out["Second"]["A2"].value == "ACC004"
+    assert out["Second"]["A2"].value == "ACCT4"
 
 
 # Scenario: an account number unlabelled on sheet 1 and labelled on sheet 2,
@@ -91,6 +91,22 @@ def test_unlabelled_copy_fails_safe(tmp_path, scrubber):
     assert not (tmp_path / "out.xlsx").exists()
 
 
+# Scenario: as above, but the unlabelled copy is written without the
+# leading zeros the labelled one has (Excel drops them from number cells).
+# Protects: the post-save check treats 123456 and 000123456 as one account.
+# A failure means the same account ships readable in another format.
+def test_unlabelled_copy_without_zeros_fails_safe(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    wb.active.append(["Plain"])
+    wb.active.append([123456])
+    other = wb.create_sheet("Second")
+    other.append(["Acct"])
+    other.append(["000123456"])
+    with pytest.raises(ValueError, match="still readable"):
+        run(tmp_path, scrubber, wb)
+    assert not (tmp_path / "out.xlsx").exists()
+
+
 # Scenario: bold font, column width and a fill on scrubbed cells.
 # Protects: formatting is kept.
 # A failure means scrubbed workbooks lose their look.
@@ -103,7 +119,7 @@ def test_formatting_kept(tmp_path, scrubber):
     ws.column_dimensions["A"].width = 33
     out, _ = run(tmp_path, scrubber, wb)
     ws = out.active
-    assert ws["A2"].value == "ACC001" and ws["A2"].font.bold
+    assert ws["A2"].value == "ACCT1" and ws["A2"].font.bold
     assert ws.column_dimensions["A"].width == 33
 
 
@@ -180,9 +196,9 @@ def test_parts_outside_cells(tmp_path, scrubber):
     for original in ("98765432", "123-45-6789", "234-56-7890", "000012345",
                      "345-67-8901", "456-78-9012", "567-89-0123"):
         assert original not in raw, original
-    assert out.worksheets[0].title == "Acct ACC004"
-    assert "Acct ACC004!A1 (link)" in {r.location for r in result.replacements}
-    assert "sheet renamed to 'Acct ACC004'; check formulas that refer to it" in result.warnings
+    assert out.worksheets[0].title == "Acct ACCT4"
+    assert "Acct ACCT4!A1 (link)" in {r.location for r in result.replacements}
+    assert "sheet renamed to 'Acct ACCT4'; check formulas that refer to it" in result.warnings
 
 
 # Scenario: last3 mode masks a sheet name with "*", which Excel forbids, and

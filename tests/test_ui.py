@@ -2,7 +2,7 @@
 WHAT IS UNDER TEST
     scrubber/ui.py, the local page's server: its security checks (secret,
     address, origin, loopback only, headers), uploads, runs, downloads,
-    Quit, clean-up, and the page's own files.
+    stopping, clean-up, and the page's own files.
 
 HOW IT WORKS
     Each test starts a real server on 127.0.0.1 in a background thread and
@@ -91,6 +91,11 @@ class Page:
         batch = batch or self.batch
         return self.json("POST", f"/api/upload?name={urllib.parse.quote(name)}&batch={batch}", data)
 
+    def save_settings(self, **sections):
+        """Save settings like the Settings tab's Save button; return (status, data)."""
+        return self.json("POST", "/api/settings/save", json.dumps({"values": sections}).encode(),
+                         headers={"Content-Type": "application/json"})
+
     def run(self, **options):
         """Ask for a run of the current batch with these options."""
         options.setdefault("batch", self.batch)
@@ -141,7 +146,7 @@ def test_listens_on_loopback_only(page):
 @pytest.mark.parametrize("method, path", [
     ("GET", "/"), ("GET", "/app.js"), ("GET", "/api/settings"), ("GET", "/api/download/0"),
     ("POST", "/api/clear"), ("POST", "/api/upload?name=a.csv"), ("POST", "/api/run"),
-    ("POST", "/api/quit"),
+    ("GET", "/api/settings/edit"), ("POST", "/api/settings/save"),
 ])
 @pytest.mark.parametrize("bad", ["missing", "wrong"])
 def test_secret_required(page, method, path, bad):
@@ -149,7 +154,6 @@ def test_secret_required(page, method, path, bad):
     status, _, body = page.request(method, path, b"x" if method == "POST" else None,
                                    headers=headers, token=False)
     assert status == 403 and b"secret" in body
-    assert page.thread.is_alive()  # Quit without the secret did nothing
 
 
 # Scenario: the secret given in the address instead of the header.
@@ -182,10 +186,14 @@ def test_localhost_allowed(page):
 # Protects: other websites can't submit to the page, even with the secret.
 # A failure means cross-site requests could start runs.
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null"])
-def test_cross_site_post_refused(page, origin):
+@pytest.mark.parametrize("path", ["/api/clear", "/api/settings/save"])
+def test_cross_site_post_refused(page, origin, path):
     headers = {"Origin": origin} if origin else {}
-    status, _, body = page.request("POST", "/api/clear", b"", headers=headers, origin=False)
+    before = page.settings.read_bytes()
+    status, _, body = page.request("POST", path, b'{"values": {"accounts": {"mode": "last3"}}}',
+                                   headers=headers, origin=False)
     assert status == 403 and b"did not come from the scrubber page" in body
+    assert page.settings.read_bytes() == before
 
 
 # Scenario: any response.
@@ -270,16 +278,16 @@ def test_upload_and_run(page):
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
-    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACC001", "XXX-XX-XXXX", "ACC004"]
+    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX", "ACCT4"]
     assert csv_result["replacements"][3]["new"] is True
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
     assert csv_result["review"] == [{"location": "row 2, column D (Ref)", "number": "*****432"}]
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert "1 new row" in data["dictionary_note"]
     assert "123-45-6789" not in json.dumps(data)
-    assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACC001")
+    assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
-    assert ("44556677", "ACC004") in read_dictionary(page.dictionary)
+    assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
 
 
 # Scenario: this run's options: last-3-digits mode and show originals.
@@ -464,6 +472,9 @@ def test_busy(page):
         assert page.upload("a.csv", b"x")[0] == 409
         assert page.json("POST", "/api/clear", b"")[0] == 409
         assert page.run()[0] == 409
+        before = page.settings.read_bytes()
+        assert page.save_settings(accounts={"mode": "last3"})[0] == 409
+        assert page.settings.read_bytes() == before
     finally:
         page.app.busy.release()
 
@@ -480,26 +491,18 @@ def test_locked_dictionary(page):
     assert page.app.uploads is None and page.app.outputs == []
 
 
-# Scenario: Quit while a run is in progress, then Quit when idle.
-# Protects: Quit is refused (409) during a run, so a run is never cut off
-# half-way; afterwards the server stops and refuses new work while stopping.
-# A failure means half-finished staging folders or lost results.
-def test_quit_refused_during_run(page):
-    page.app.busy.acquire()
-    try:
-        status, data = page.json("POST", "/api/quit", b"")
-        assert status == 409 and "busy" in data["error"]
-    finally:
-        page.app.busy.release()
-    assert page.thread.is_alive()
-    assert page.json("POST", "/api/quit", b"")[0] == 200
-    page.thread.join(timeout=10)
-    assert not page.thread.is_alive() and page.app.stopping
+# Scenario: the removed Quit request, sent with the right secret and origin.
+# Protects: no request can stop the server; it answers 404 and keeps working.
+# A failure means the page can still be shut down from the browser.
+def test_quit_endpoint_gone(page):
+    status, data = page.json("POST", "/api/quit", b"")
+    assert status == 404 and data["error"] == "not found"
+    assert page.new_batch()[0] == 200  # still accepting work
+    assert page.thread.is_alive() and not page.app.stopping
 
 
-# Scenario: work arrives after Quit was accepted but before the server
-# stopped.
-# Protects: it is refused, so nothing starts that Quit would cut off.
+# Scenario: work arrives after Ctrl+C, while the server is stopping.
+# Protects: it is refused, so nothing starts that the exit would cut off.
 # A failure means a run could start while the program exits.
 def test_stopping_refuses_work(page):
     page.new_batch()
@@ -508,44 +511,41 @@ def test_stopping_refuses_work(page):
     assert status == 409 and "stopping" in data["error"]
 
 
-# Scenario: the real program started with main(): upload a file, then
-# click Quit.
+# Scenario: the real main() with a file uploaded and waiting, then Ctrl+C.
 # Protects: main() stops the server and deletes the uploaded copies.
-# A failure means copies of originals stay on disk after Quit.
-def test_main_quit_removes_uploads(tmp_path, monkeypatch, capsys):
+# A failure means copies of originals stay on disk after Ctrl+C.
+def test_main_interrupt_removes_uploads(tmp_path, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
-    out = tmp_path / "out"
-    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {out}\n"
+    settings.write_text(f"[paths]\ndictionary = {tmp_path / 'd.xlsx'}\noutput_folder = {tmp_path / 'out'}\n"
                         "[accounts]\nmode = last3\n")
-    servers = []
-    real_make = ui.make_server
+    real_serve = ui.ThreadingHTTPServer.serve_forever
+    apps = []
 
-    def capture(*args, **kwargs):
-        server = real_make(*args, **kwargs)
-        servers.append(server)
-        return server
+    def serve_then_interrupt(server, *args, **kwargs):
+        """Serve for real in a thread, upload a file, then raise like Ctrl+C."""
+        thread = threading.Thread(target=real_serve, args=(server, 0.02), daemon=True)
+        thread.start()
+        try:
+            helper = Page.__new__(Page)
+            helper.port, helper.app, helper.batch = server.app.port, server.app, None
+            assert helper.upload("clients.csv", CSV)[0] == 200
+            assert uploads_in(Path(tempfile.gettempdir()))  # there is something to delete
+            apps.append(server.app)
+        finally:
+            server.shutdown()
+            thread.join(timeout=10)
+        raise KeyboardInterrupt
 
-    monkeypatch.setattr(ui, "make_server", capture)
-    thread = threading.Thread(target=ui.main, args=(["--settings", str(settings), "--no-browser"],))
-    thread.start()
-    for _ in range(200):
-        if servers:
-            break
-        threading.Event().wait(0.02)
-    server = servers[0]
-    helper = Page.__new__(Page)
-    helper.port, helper.app, helper.batch = server.app.port, server.app, None
-    assert helper.upload("clients.csv", CSV)[0] == 200
-    assert uploads_in(Path(tempfile.gettempdir()))
-    assert helper.json("POST", "/api/quit", b"")[0] == 200
-    thread.join(timeout=10)
-    assert not thread.is_alive()
+    monkeypatch.setattr(ui.ThreadingHTTPServer, "serve_forever", serve_then_interrupt)
+    assert ui.main(["--settings", str(settings), "--no-browser"]) == 0
+    assert apps and apps[0].stopping and apps[0].uploads is None
     assert not uploads_in(Path(tempfile.gettempdir()))
     assert "Scrubber page stopped." in capsys.readouterr().out
 
 
 # Scenario: Ctrl+C while a run holds the server.
-# Protects: stop() waits for the run to finish before deleting uploads.
+# Protects: stop() waits for the run to finish before deleting uploads, then
+# refuses new work.
 # A failure means the run's files are deleted under it.
 def test_stop_waits_for_run(page, capsys):
     page.upload("a.csv", b"x")
@@ -557,7 +557,7 @@ def test_stop_waits_for_run(page, capsys):
     assert not finished and page.app.uploads.exists()
     page.app.busy.release()
     stopper.join(timeout=10)
-    assert finished and page.app.uploads is None
+    assert finished and page.app.uploads is None and page.app.stopping
     assert "Waiting for the current run to finish" in capsys.readouterr().out
 
 
@@ -729,8 +729,8 @@ def test_upload_folder_marked_alive(page):
 
 
 # Scenario: start the page from the command line, then stop it (Ctrl+C).
-# Protects: it prints the address, opens the browser unless --no-browser,
-# cleans up leftovers and exits 0; a bad settings file exits 2.
+# Protects: it prints the address and how to stop, opens the browser unless
+# --no-browser, cleans up leftovers and exits 0; a bad settings file exits 2.
 # A failure means the page can't be started or stopped normally.
 def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
@@ -755,6 +755,7 @@ def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     assert ui.main(["--settings", str(settings)]) == 0
     out = capsys.readouterr().out
     assert "Scrubber page: http://127.0.0.1:" in out and "stopped" in out
+    assert "press Ctrl+C here to stop" in out
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
     assert not old_upload.exists() and not old_staging.exists()
     assert f"Note: {temp_folder / (ui.UPLOAD_PREFIX + 'recent')}" in out
@@ -864,3 +865,87 @@ def test_stale_batch_keeps_current(page):
     page.upload("current.csv", CSV)
     status, _ = page.upload("stale.csv", CSV, batch=old)
     assert status == 409 and page.app.uploaded == ["current.csv"]
+
+
+# ---------------------------------------------------------------------------
+# Settings tab
+# ---------------------------------------------------------------------------
+
+# Scenario: the Settings tab loads, then saves two changes.
+# Protects: every setting is shown as written in the file with its default;
+# a save writes the file, and the next run and /api/settings use it.
+# A failure means changes made on the page are lost or not used.
+def test_settings_tab_load_and_save(page):
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and data["problems"] == {}
+    assert data["settings_file"] == str(page.settings.resolve())
+    assert data["values"]["paths"]["dictionary"] == str(page.dictionary)
+    assert data["values"]["accounts"]["mode"] == "dictionary"
+    assert data["defaults"]["ssn"]["replacement"] == "XXX-XX-XXXX"
+
+    status, data = page.save_settings(accounts={"mode": "last3"}, ssn={"replacement": "[SSN]"})
+    assert status == 200 and data["changed"] == ["accounts.mode", "ssn.replacement"]
+    assert page.json("GET", "/api/settings")[1]["mode"] == "last3"
+    page.upload("a.csv", CSV)
+    status, result = page.run()
+    replaced = [r["replacement"] for r in result["files"][0]["replacements"]]
+    assert "[SSN]" in replaced and "******345" in replaced
+
+
+# Scenario: a save with bad values.
+# Protects: each bad value comes back named by section.key, and the file
+# is not changed.
+# A failure means the page can save a file that stops every run.
+def test_settings_tab_refuses_bad_values(page):
+    before = page.settings.read_bytes()
+    status, data = page.save_settings(accounts={"min_digits": "2", "keywords": " , "})
+    assert status == 400 and "nothing was saved" in data["error"]
+    assert set(data["problems"]) == {"accounts.min_digits", "accounts.keywords"}
+    # The retired ID-format settings can't be set from the page any more.
+    status, data = page.save_settings(accounts={"new_id_prefix": "ACC"})
+    assert status == 400 and data["problems"] == {"accounts.new_id_prefix": "unknown setting"}
+    status, data = page.save_settings(accounts={"min_digits": "20", "max_digits": "10"})
+    assert status == 400 and "min_digits must not be larger" in data["error"]
+    for body in (b"[]", b'{"values": []}', b'{"values": {"paths": "x"}}'):
+        status, _ = page.json("POST", "/api/settings/save", body)
+        assert status == 400
+    assert page.settings.read_bytes() == before
+
+
+# Scenario: the settings file is broken (a bad value, or an unknown key).
+# Protects: a bad value still loads in the tab, named in "problems", so it
+# can be fixed there, after which runs work again; an unreadable file gives
+# a clear error.
+# A failure means a broken file can only be fixed in a text editor.
+def test_settings_tab_fixes_broken_file(page):
+    page.settings.write_text(page.settings.read_text() + "[accounts]\nmode = fast\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and data["values"]["accounts"]["mode"] == "fast"
+    assert "accounts.mode" in data["problems"]
+    assert page.json("GET", "/api/settings")[0] == 500
+    assert page.save_settings(accounts={"mode": "dictionary"})[0] == 200
+    assert page.json("GET", "/api/settings")[0] == 200
+
+    page.settings.write_text(page.settings.read_text() + "max_digits = 5\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 200 and "min_digits must not be larger" in data["problems"][""]
+
+    page.settings.write_text("[nope]\n")
+    status, data = page.json("GET", "/api/settings/edit")
+    assert status == 500 and "unknown section" in data["error"]
+
+
+# Scenario: the Settings tab is open, settings.ini is edited in a text
+# editor, then one other setting is saved from the page (which sends only
+# that one).
+# Protects: the edit made outside the page is kept.
+# A failure means a word added to the account keywords is silently removed,
+# and numbers after it are missed from then on.
+def test_settings_save_keeps_outside_edits(page):
+    page.json("GET", "/api/settings/edit")
+    page.settings.write_text(page.settings.read_text() + "[ssn]\nkeywords = ssn, taxpayer\n")
+    status, data = page.save_settings(report={"show_originals": "yes"})
+    assert (status, data["changed"]) == (200, ["report.show_originals"])
+    values = page.json("GET", "/api/settings/edit")[1]["values"]
+    assert values["ssn"]["keywords"] == "ssn, taxpayer"
+    assert values["report"]["show_originals"] == "yes"
