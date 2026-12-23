@@ -1,7 +1,6 @@
 # Runs the full test suite on every pull request and on pushes to dev and
-# main, on Windows (the only system the scrubber is used on), with the oldest
-# supported Python (3.9) and a current one (3.12). The results show as checks
-# on the pull request.
+# main, on Windows and macOS, with the oldest supported Python (3.9) and a
+# current one (3.12). The results show as checks on the pull request.
 #
 # The tests use only made-up numbers generated during the run, and block all
 # network access except to this computer, so nothing real is involved. The
@@ -26,9 +25,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
-      fail-fast: false  # show both Pythons' results, not just the first failure
+      fail-fast: false  # show every combination's result, not just the first failure
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, macos-latest]
         python: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

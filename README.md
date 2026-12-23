@@ -357,7 +357,7 @@ across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
 GitHub runs the same suite on every pull request (and on pushes to dev and
-main) on Windows with Python 3.9 and 3.12; the results
+main) on Windows and macOS with Python 3.9 and 3.12; the results
 show as checks on the pull request. See `.github/workflows/tests.yml`.
 
 ## How the code is organised
