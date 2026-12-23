@@ -1,7 +1,7 @@
 ---
 pr: 9
 title: Account numbers with letters (AB1234567)
-commits: [7f95a32, 94a4370, 7c110cc]
+commits: [7f95a32, 94a4370, 7c110cc, 53df1c7]
 areas: [scrubber/detectors.py, scrubber/dictionary.py, scrubber/scrub.py, scrubber/safety.py, scrubber/settings.py, settings.example.ini, README.md]
 resolves: []
 ---
@@ -33,6 +33,7 @@ Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `
   - **Lists:** in `Accounts: 12345678, AB1234567 and CD7654321`, every value with letters is listed (`review`) or replaced (`keyword`).
   - **Dates:** `15-Jan-2024`, `15JAN2024` or `2024-01-15T10:30` are never new account numbers.
   - **Longer codes:** `CAB1234567` and `AB1234567X` no longer block a file in which `AB1234567` was replaced. Also tried by hand with an Excel file.
+- Mixed lists (53df1c7): in `Accounts: AB1234567, 12345678`, the digits-only number is now replaced under every `with_letters` value. Not when an exclude word, a sentence break or only a space comes between them. 885 tests pass with 98.21% coverage.
 
 ## Check before merge to main
 - [ ] **RC-9-01** · verify: manual · areas: dictionary, excel
