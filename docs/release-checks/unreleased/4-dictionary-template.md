@@ -14,6 +14,7 @@ resolves: []
   - Its "How to fill in" sheet shows the `ACCT1` style and never the old `ACC001` style.
 - Updated for PR 7 (new IDs are always `ACCT1`, `ACCT2` ...). PR 7's branch is merged in here, and the template's help text, the README line and this test now use `ACCT` IDs. 786 tests pass, with 98.11% coverage.
 - The template holds no account data: it has the header row only, plus a "How to fill in" sheet that the scrubber ignores (it reads only the first sheet).
+- The README's copy command creates `data/` when it's missing and leaves an existing dictionary alone (`cp -n`); both cases were run by hand on macOS.
 - No code changed. `scrubber/dictionary.py` reads the template exactly as it reads any dictionary.
 
 ## Check before merge to main

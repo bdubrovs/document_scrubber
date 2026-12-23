@@ -187,8 +187,11 @@ rule below. Left empty, it works too: every account found gets a new ID
 from `ACCT1`.
 
 ```bash
-cp accounts.template.xlsx data/accounts.xlsx
+mkdir -p data && cp -n accounts.template.xlsx data/accounts.xlsx
 ```
+
+This creates the `data/` folder if needed and never overwrites a dictionary
+that is already there (`-n`).
 
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
