@@ -18,6 +18,12 @@ KEY RULES
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
+    * Numbers with letters (AB-0012345) are matched by their letters and
+      digits, ignoring case, dashes and spaces but NOT leading zeros, and
+      never equal a digits-only number ("AB12345" is not "12345").
+    * A number cell with a note in it ("12345678 (closed)") stops the run.
+      Read as a number with letters it would match nothing, and the account
+      would silently stay in every document.
     * New IDs are always ACCT plus a plain number with no leading zeros
       (ACCT1, ACCT2 ... ACCT10), whatever the file's other IDs look like.
       Numbering continues after the highest ACCT number already in the
@@ -60,7 +66,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 import openpyxl
 
-from scrubber.detectors import account_key, digits_only
+from scrubber.detectors import account_chars, account_key, digits_only, has_letters, normalize_separators
 
 NUMBER_HEADER = "account number"
 ID_HEADER = "account id"
@@ -70,6 +76,34 @@ ID_PREFIX = "ACCT"
 
 # An ACCT ID in any case and zero padding: "ACCT0012" -> "0012".
 _ACCT_ID = re.compile(rf"^{ID_PREFIX}(\d+)$", re.IGNORECASE)
+
+
+def has_note(number_text: str) -> bool:
+    """True if a number cell with letters holds more than an account number.
+
+    "12345678 (closed)", "12345678 old", "Checking 12345678" and
+    "12345678/AB" do; "AB 1234567" and "12-AB-34567" don't. A note is: any
+    character besides letters, digits, dashes and spaces; a word of more
+    than 3 letters; or a separate word after the number. Cells with no
+    letters are never checked: only their digits count, as always.
+    """
+    text = normalize_separators(number_text).strip()
+    if not has_letters(text):
+        return False
+    if not re.fullmatch(r"[^\W_]+(?:[- ]+[^\W_]+)*", text):
+        return True
+    if any(word.isalpha() and len(word) > 3 for word in re.split(r"[- ]+", text)):
+        return True
+    words = text.split()
+    return len(words) > 1 and words[-1].isalpha()
+
+
+def looks_like_new_id(text: str) -> bool:
+    """True if text has the shape of an ID this program makes (ACCT12).
+
+    Any case and zero padding, so a hand-typed acct0012 counts too.
+    """
+    return _ACCT_ID.match(text.strip()) is not None
 
 
 class DictionaryError(Exception):
@@ -83,8 +117,8 @@ class DictionaryLockedError(DictionaryError):
 def normalize_account(raw) -> str:
     """Return the matching key for an account number.
 
-    Keeps digits only and drops leading zeros ("0000-12345" -> "12345").
-    All zeros becomes "0". Accepts text or a number from an Excel cell.
+    See detectors.account_key: "0000-12345" -> "12345", "ab-0123" ->
+    "AB0123". Accepts text or a number from an Excel cell.
     """
     return account_key(_cell_text(raw))
 
@@ -189,6 +223,11 @@ class AccountDictionary:
                 raise DictionaryError(f"{path.name}: row {row_number} has only one of number and ID")
             if not digits_only(number_text):
                 raise DictionaryError(f"{path.name}: row {row_number} Account Number has no digits")
+            if has_note(number_text):
+                raise DictionaryError(
+                    f"{path.name}: row {row_number} Account Number holds a word or symbol besides "
+                    f"the number; move notes to another column, and write letters that belong to "
+                    f"the number without spaces (AB1234567)")
 
             key = normalize_account(number_text)
             # Same number listed twice: fine if the ID matches, an error if not.
@@ -212,9 +251,19 @@ class AccountDictionary:
         return cls(path, number_col, id_col, last_row, ids_by_key, highest_acct + 1, stamp)
 
     # --------------------------------------------------------------- lookup
-    def is_known(self, digits: str) -> bool:
+    def is_known(self, number: str) -> bool:
         """True if this number is in the file or was added this run."""
-        return bool(digits) and normalize_account(digits) in self._ids_by_key
+        return bool(digits_only(number)) and normalize_account(number) in self._ids_by_key
+
+    def is_id(self, text: str) -> bool:
+        """True if text is one of the file's IDs, or shaped like a new one.
+
+        Used so an ID ("ACCT4", or an older style typed into the file such as
+        "ACC004") is never taken for an account number with letters: a
+        second run over scrubbed output must change nothing.
+        """
+        text = text.strip()
+        return text in self._ids_by_key.values() or looks_like_new_id(text)
 
     def id_for(self, raw: str) -> Tuple[str, bool]:
         """Return (ID, is_new) for an account number as found in a document.
@@ -232,8 +281,8 @@ class AccountDictionary:
         new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._new_keys.add(key)
-        # Store the digits as found, so leading zeros are kept in the file.
-        self._new_rows.append((digits_only(raw), new_id))
+        # Store the letters and digits as found, so leading zeros are kept.
+        self._new_rows.append((account_chars(raw), new_id))
         return new_id, True
 
     def _make_id(self) -> str:

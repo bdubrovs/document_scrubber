@@ -165,6 +165,34 @@ Download them first, then scrub the downloaded file:
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
+**Account numbers with letters** (`AB1234567`, `12-AB-34567`)
+
+Letters and digits together are often something else (an invoice, a product
+code, a reference), so these are handled more carefully:
+- Any one already in your dictionary, written with at least 6 letters and
+  digits: always, wherever it appears. Case, dashes and spaces don't matter
+  (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
+  the same account as `1234567`.
+- A new one needs 6–17 letters and digits, at least 4 of them digits (so
+  `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
+  the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
+  such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
+
+| `with_letters` | In a column headed "Account Number", "Acct No" or "Account #" | After a word like "account" |
+|---|---|---|
+| `off` | left alone | left alone |
+| `column` | replaced | left alone |
+| `review` (default) | replaced | left alone, but listed under [Numbers to review](#numbers-to-review) |
+| `keyword` | replaced | replaced |
+
+  In a list (`Accounts: AB1234567, 12345678, CD7654321`), every value counts as
+  being after the word: digits-only numbers are replaced, and ones with letters
+  follow the table.
+
+  Only a header naming the *number* counts: "Account ID", "Account Type" or
+  "Account Holder" columns hold IDs, words and names, so letters in them are
+  never taken for account numbers.
+
 **Left alone:** phone numbers, dates, money amounts (`$12345678`,
 `1,234,567.89`), and numbers with no account word nearby. Long ones of those
 are listed for you to check (see [Numbers to review](#numbers-to-review)).
@@ -226,7 +254,8 @@ that is already there (`-n`).
   again. This uses a small hidden file next to the dictionary
   (`.accounts.xlsx.scrubber-lock`); leave it there.
 - If the file has a problem (missing columns, one number with two IDs, one ID
-  for two numbers, a row with only a number or only an ID), the tool stops
+  for two numbers, a row with only a number or only an ID, a note next to a
+  number such as `12345678 (closed)`), the tool stops
   and names the rows before changing anything.
 
 ## Settings
@@ -247,6 +276,7 @@ real files never go into git.
 | | `keywords` | `account, acct, a/c, routing` | Words marking an account number |
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
 | | `min_digits` / `max_digits` | `6` / `17` | Length range for new account numbers |
+| | `with_letters` | `review` | New account numbers with letters: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
 | | `backup_dictionary` | `yes` | Back up before adding rows |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |

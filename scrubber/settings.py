@@ -31,6 +31,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
+from scrubber.detectors import LETTERED_POLICIES
+
 # The project folder (the one holding settings.example.ini).
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SETTINGS_FILE = PROJECT_ROOT / "settings.ini"
@@ -69,6 +71,7 @@ class Settings:
     ssn_keywords: tuple          # words that mark a 9-digit number as an SSN
     show_originals: bool         # print full original numbers in the report
     review_numbers: bool = True  # list long numbers left unchanged, for review
+    with_letters: str = "review"  # new account numbers with letters: see LETTERED_POLICIES
 
 
 # ---------------------------------------------------------------------------
@@ -130,6 +133,14 @@ def _parse_mode(raw: str) -> str:
     return value
 
 
+def _parse_with_letters(raw: str) -> str:
+    """How new account numbers with letters are found (LETTERED_POLICIES)."""
+    value = raw.strip().lower()
+    if value not in LETTERED_POLICIES:
+        raise ValueError(f"must be one of: {', '.join(LETTERED_POLICIES)}")
+    return value
+
+
 def _parse_ssn_replacement(raw: str) -> str:
     """The SSN replacement must have no digits.
 
@@ -168,6 +179,7 @@ _SCHEMA: Dict[str, Dict[str, tuple]] = {
         ),
         "min_digits": ("min_digits", _int_between(4, 30), "6"),
         "max_digits": ("max_digits", _int_between(4, 30), "17"),
+        "with_letters": ("with_letters", _parse_with_letters, "review"),
         "backup_dictionary": ("backup_dictionary", _parse_bool, "yes"),
     },
     "ssn": {
