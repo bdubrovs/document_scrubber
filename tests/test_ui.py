@@ -761,8 +761,8 @@ def test_upload_folder_marked_alive(page):
 
 
 # Scenario: start the page from the command line, then stop it (Ctrl+C).
-# Protects: it prints the address, opens the browser unless --no-browser,
-# cleans up leftovers and exits 0; a bad settings file exits 2.
+# Protects: it prints the address and how to stop, opens the browser unless
+# --no-browser, cleans up leftovers and exits 0; a bad settings file exits 2.
 # A failure means the page can't be started or stopped normally.
 def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     settings = tmp_path / "s.ini"
@@ -787,6 +787,7 @@ def test_main(tmp_path, temp_folder, monkeypatch, capsys):
     assert ui.main(["--settings", str(settings)]) == 0
     out = capsys.readouterr().out
     assert "Scrubber page: http://127.0.0.1:" in out and "stopped" in out
+    assert "press Ctrl+C here to stop" in out
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:")
     assert not old_upload.exists() and not old_staging.exists()
     assert f"Note: {temp_folder / (ui.UPLOAD_PREFIX + 'recent')}" in out

@@ -101,7 +101,8 @@ Your browser opens a page where you can:
    numbers to review, and a **Download scrubbed copy** link. The scrubbed
    copies are also saved in the output folder, exactly as the command line
    saves them, and new account numbers are added to the dictionary.
-5. Click **Quit** when you're done (or press Ctrl+C in the terminal).
+5. When you're done, press Ctrl+C in the terminal window you started it
+   from. Closing the browser tab doesn't stop it.
 
 Options: `--settings FILE` uses another settings file; `--no-browser` only
 prints the address (open it yourself, for example in another browser).

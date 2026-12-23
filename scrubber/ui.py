@@ -665,8 +665,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     server = make_server(path)
     app = server.app
     print(f"Scrubber page: {app.url}", flush=True)
-    print("Only this computer can open it. Keep this window open; click Quit on the page "
-          "or press Ctrl+C here to stop.", flush=True)
+    print("Only this computer can open it. Keep this window open; "
+          "press Ctrl+C here to stop.", flush=True)
     if not args.no_browser:
         webbrowser.open(app.url)
     try:
