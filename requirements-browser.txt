@@ -1,0 +1,15 @@
+# Only for the browser tests (tests/test_browser.py), pinned with sha256 hashes.
+# The normal suite doesn't need these.
+# Install:  pip install --require-hashes -r requirements-browser.txt
+#
+#   playwright   drives the browsers
+#   greenlet     needed by playwright
+-r requirements-dev.txt
+playwright==1.66.1 \
+    --hash=sha256:2d92ed205953b6b32005e1a75a1dd73c3a29963ae319bd110e0222bf91c787a5 \
+    --hash=sha256:b39d82771387f78de4e8af24663dfe2f521951c0438e2d99288e0a4d4c7585a3 \
+    --hash=sha256:da81808829484d9986f571d8cf85781d12e9d747e44a77c2bc2abd5ae13e31db \
+    --hash=sha256:eaa9ede6f1b3f2c8382717284e5380d0cca778bce853f2226f797a69fc48d1e1
+greenlet==3.5.6 \
+    --hash=sha256:7ac4abb3877c43af320392c664774eef6fa2cc063c79a55fc02d844a3cbe7395 \
+    --hash=sha256:a5876d0a60355af98d535c47f6cd6eb0f8a432396dab26845d380b92f8412422
