@@ -100,7 +100,7 @@ def test_found_whole_is_fast_on_big_inputs():
 def test_leftover_reason():
     replaced = [record("account", "87654321"), record("ssn", "078-05-1120"),
                 record("account", "12345")]
-    assert leftover_reason(["ACC004 XXX-XX-XXXX ZIP 12345"], replaced, 6) is None
+    assert leftover_reason(["ACCT4 XXX-XX-XXXX ZIP 12345"], replaced, 6) is None
     assert leftover_reason(["still 87654321"], replaced, 6) == "a replaced account value is still readable"
     assert leftover_reason(["078-05-1120 87654321"], replaced, 6) == \
         "a replaced account value is still readable"
@@ -144,7 +144,7 @@ def test_leftover_with_other_leading_zeros(original, left):
 # Protects: ignoring leading zeros doesn't refuse good files.
 # A failure means clean output is deleted as unsafe.
 @pytest.mark.parametrize("text", [
-    "ZIP 12345", "ref 1234560", "ref 91234560", "ACC004 ******456",
+    "ZIP 12345", "ref 1234560", "ref 91234560", "ACCT4 ******456",
 ])
 def test_no_leftover_for_other_numbers(text):
     replaced = [record("account", "000012345"), record("account", "000123456"),

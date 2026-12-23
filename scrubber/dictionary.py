@@ -9,8 +9,8 @@ WHERE IT SITS
 DATA FLOW
     accounts.xlsx (first sheet, header row 1: "Account Number", "Account ID")
       -> load(): every row checked, numbers normalised, lookup table built
-      -> id_for(): known number -> its ID; new number -> next ID (ACC004),
-         remembered in memory only
+      -> id_for(): known number -> its ID; new number -> next ACCT ID
+         (ACCT4), remembered in memory only
       -> save(): backup copy, then new rows appended and the file replaced
          in one step
 
@@ -18,6 +18,13 @@ KEY RULES
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
+    * New IDs are always ACCT plus a plain number with no leading zeros
+      (ACCT1, ACCT2 ... ACCT10), whatever the file's other IDs look like.
+      Numbering continues after the highest ACCT number already in the
+      file (any case, any zero padding: acct12 and ACCT0012 both count as
+      12), so an ID never repeats a number already used. IDs in other
+      formats (ACC001, CUST-7) are kept as they are and don't affect the
+      numbering.
     * Existing rows are never changed or reordered; new rows are appended.
     * New numbers are written as text so their leading zeros survive.
     * Problems in the file (missing columns, one number with two IDs, one ID
@@ -58,8 +65,11 @@ from scrubber.detectors import account_key, digits_only
 NUMBER_HEADER = "account number"
 ID_HEADER = "account id"
 
-# An ID is a prefix followed by digits: "ACC001" -> ("ACC", "001").
-_ID_PATTERN = re.compile(r"^(.*?)(\d+)$")
+# Every ID this program adds is ID_PREFIX plus a plain number: ACCT1.
+ID_PREFIX = "ACCT"
+
+# An ACCT ID in any case and zero padding: "ACCT0012" -> "0012".
+_ACCT_ID = re.compile(rf"^{ID_PREFIX}(\d+)$", re.IGNORECASE)
 
 
 class DictionaryError(Exception):
@@ -109,15 +119,13 @@ class AccountDictionary:
     """
 
     def __init__(self, path: Path, number_col: int, id_col: int, last_row: int,
-                 ids_by_key: Dict[str, str], id_prefix: str, id_width: int, next_number: int,
+                 ids_by_key: Dict[str, str], next_number: int,
                  stamp: Optional[Tuple[int, int]] = None):
         self.path = path
         self._number_col = number_col      # 1-based column of "Account Number"
         self._id_col = id_col              # 1-based column of "Account ID"
         self._last_row = last_row          # last row holding data; append after it
         self._ids_by_key = ids_by_key      # normalised number -> ID
-        self._id_prefix = id_prefix
-        self._id_width = id_width
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
         self._new_keys = set()                      # normalised numbers added this run
@@ -128,11 +136,10 @@ class AccountDictionary:
 
     # ----------------------------------------------------------------- load
     @classmethod
-    def load(cls, path: Path, new_id_prefix: str = "ACC", new_id_digits: int = 3) -> "AccountDictionary":
+    def load(cls, path: Path) -> "AccountDictionary":
         """Read and check the dictionary file.
 
-        new_id_prefix / new_id_digits are used only when the file has no IDs
-        yet; otherwise new IDs continue the file's own pattern.
+        New IDs will be ACCT<n>, after the highest ACCT number in the file.
         Raises DictionaryError (or DictionaryLockedError) on any problem.
         """
         path = Path(path)
@@ -168,7 +175,7 @@ class AccountDictionary:
         row_of_key: Dict[str, int] = {}
         key_of_id: Dict[str, Tuple[str, int]] = {}
         last_row = 1
-        last_id: Optional[str] = None
+        highest_acct = 0
 
         for row_number, row in enumerate(rows[1:], start=2):
             number = row[number_col - 1] if len(row) >= number_col else None
@@ -197,25 +204,12 @@ class AccountDictionary:
             ids_by_key[key] = id_text
             row_of_key.setdefault(key, row_number)
             key_of_id.setdefault(id_text, (key, row_number))
-            if _ID_PATTERN.match(id_text):
-                last_id = id_text
+            match = _ACCT_ID.match(id_text)
+            if match:
+                highest_acct = max(highest_acct, int(match.group(1)))
 
-        # New IDs follow the pattern of the last patterned ID in the file.
-        if last_id is not None:
-            prefix, digits = _ID_PATTERN.match(last_id).groups()
-            width = len(digits)
-            # Continue after the highest number already used with this prefix.
-            used = []
-            for existing in key_of_id:
-                match = _ID_PATTERN.match(existing)
-                if match and match.group(1) == prefix:
-                    used.append(int(match.group(2)))
-            next_number = max(used) + 1
-        else:
-            prefix, width, next_number = new_id_prefix, new_id_digits, 1
-
-        return cls(path, number_col, id_col, last_row, ids_by_key, prefix, width, next_number,
-                   stamp)
+        # New IDs continue after the highest ACCT number, wherever it sits.
+        return cls(path, number_col, id_col, last_row, ids_by_key, highest_acct + 1, stamp)
 
     # --------------------------------------------------------------- lookup
     def is_known(self, digits: str) -> bool:
@@ -233,10 +227,9 @@ class AccountDictionary:
         key = normalize_account(raw)
         if key in self._ids_by_key:
             return self._ids_by_key[key], key in self._new_keys
-        existing_ids = set(self._ids_by_key.values())
+        # Never a reused ID: numbering starts past every ACCT ID in the
+        # file (any case or padding), and other IDs can't look like ACCT<n>.
         new_id = self._make_id()
-        while new_id in existing_ids:  # never reuse an ID, even an odd one
-            new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._new_keys.add(key)
         # Store the digits as found, so leading zeros are kept in the file.
@@ -244,7 +237,7 @@ class AccountDictionary:
         return new_id, True
 
     def _make_id(self) -> str:
-        new_id = f"{self._id_prefix}{self._next_number:0{self._id_width}d}"
+        new_id = f"{ID_PREFIX}{self._next_number}"
         self._next_number += 1
         return new_id
 
