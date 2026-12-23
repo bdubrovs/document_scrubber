@@ -202,14 +202,19 @@ class TextScrubber:
             min_digits=s.min_digits, max_digits=s.max_digits,
             is_known=self._is_known, column_is_account=column_is_account,
             skip=formatted)
-        # 2b. Account numbers with letters (AB1234567). They never overlap
-        #     the digits-only ones, which can't touch a letter.
+        # 2b. Account numbers with letters (AB1234567).
         lettered, lettered_review = find_lettered_accounts(
             text, keywords=s.account_keywords, exclude=s.exclude_keywords,
             min_digits=s.min_digits, max_digits=s.max_digits,
             is_known=self._is_known, is_id=self._is_id, policy=s.with_letters,
             column_is_account_number=bool(column_header) and is_account_number_header(
-                column_header, s.account_keywords, s.exclude_keywords))
+                column_header, s.account_keywords, s.exclude_keywords),
+            digit_accounts=accounts)
+        # A dictionary entry written with a space ("AB 1234567") can cover a
+        # digits-only finding ("1234567"): the whole entry wins. An SSN
+        # still wins over both.
+        lettered = [f for f in lettered if not _overlaps_any(f, formatted)]
+        accounts = [a for a in accounts if not _overlaps_any(a, lettered)]
         accounts = sorted(accounts + lettered, key=lambda f: f.start)
         known = [a for a in accounts if a.known]
         # 3. Plain SSNs, unless the dictionary already claimed those digits.

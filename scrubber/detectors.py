@@ -42,6 +42,7 @@ KEY RULES
 
 from __future__ import annotations
 
+import bisect
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -398,6 +399,32 @@ LETTERED_CANDIDATE = re.compile(
     r"(?![\w\-/]|[.,]\d)"
 )
 
+# Codes (as in LETTERED_CANDIDATE) separated by single spaces. Only used to
+# find DICTIONARY entries written with spaces ("AB 1234567"): a new number
+# is never read across a space, since "Account AB 1234567" may be two things.
+_SPACED_RUN = re.compile(
+    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"[^\W_]+(?:[- ][^\W_]+)*"
+    r"(?![\w\-/]|[.,]\d)"
+)
+
+# Most space-separated pieces one account number is read across. An IBAN
+# printed in groups of four has up to nine.
+MAX_SPACED_PIECES = 9
+
+# Dates that hold letters, which are never NEW account numbers (the same
+# reason as DASHED_DATE): 15-Jan-2024, 15Jan24, 2024-Jan-15, Jan-15-2024, and
+# a date followed by a time (2024-01-15T10, 20240115T103000Z).
+_MONTH_NAME = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
+               r"|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_DAY_NUMBER = r"(?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?"
+LETTERED_DATE = re.compile(
+    rf"{_DAY_NUMBER}-?{_MONTH_NAME}-?(?:{_YEAR}|\d{{2}})"
+    rf"|{_YEAR}-?{_MONTH_NAME}-?{_DAY_NUMBER}"
+    rf"|{_MONTH_NAME}-?{_DAY_NUMBER}-{_YEAR}"
+    rf"|{_YEAR}(?:-{_MONTH}-{_DAY}|{_MONTH}{_DAY})T\d{{2,6}}(?:-?\d{{2}})*Z?",
+    re.IGNORECASE)
+
 # Words in a column header that say the column holds the NUMBER itself.
 _NUMBER_HEADER_WORDS = ("number", "no", "num", "nbr", "#")
 
@@ -425,12 +452,61 @@ def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
             and digit_count >= LETTERED_MIN_DIGITS)
 
 
+def _follows_digit_account(text: str, start: int, digit_ends: List[int]) -> bool:
+    """True if a digits-only account ends just before start, in a list.
+
+    digit_ends are the end positions of those accounts, sorted. Needs a real
+    separator (", " or "and"): with only a space between them ("12345678
+    INV20240115" in a table row) the second value is usually another field.
+    """
+    index = bisect.bisect_right(digit_ends, start) - 1
+    if index < 0:
+        return False
+    between = text[digit_ends[index]:start]
+    return bool(between.strip()) and LIST_CONNECTOR.fullmatch(between) is not None
+
+
+def find_spaced_known(text: str, is_known: Callable[[str], bool],
+                      min_digits: int) -> List[Finding]:
+    """Find dictionary entries with letters that are written with spaces.
+
+    "AB 1234567" and "AB 1234 567" are the dictionary's AB1234567. Each run
+    of codes separated by single spaces is tried piece by piece, the longest
+    match first; a match starts and ends at whole pieces, so "XAB 1234567"
+    is not one. Only values of at least min_digits letters and digits, with
+    both kinds in them, are looked up.
+    """
+    findings = []
+    for run in _SPACED_RUN.finditer(text):
+        # (start, end, letters and digits) of each space-separated piece.
+        pieces, at = [], run.start()
+        for piece in run.group(0).split(" "):
+            pieces.append((at, at + len(piece), account_chars(piece)))
+            at += len(piece) + 1
+        if len(pieces) < 2 or not any(ch.isdigit() for _, _, chars in pieces for ch in chars):
+            continue
+        first = 0
+        while first < len(pieces) - 1:
+            step = 1
+            for last in range(min(len(pieces), first + MAX_SPACED_PIECES), first + 1, -1):
+                chars = "".join(p[2] for p in pieces[first:last])
+                if (len(chars) >= min_digits and has_letters(chars)
+                        and any(ch.isdigit() for ch in chars) and is_known(chars)):
+                    start, end = pieces[first][0], pieces[last - 1][1]
+                    findings.append(Finding(start, end, "account", text[start:end], known=True))
+                    step = last - first  # go on after the match
+                    break
+            first += step
+    return findings
+
+
 def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                            min_digits: int, max_digits: int,
                            is_known: Callable[[str], bool],
                            is_id: Callable[[str], bool],
                            policy: str,
-                           column_is_account_number: bool = False) -> tuple:
+                           column_is_account_number: bool = False,
+                           digit_accounts: Iterable[Finding] = ()) -> tuple:
     """Find account numbers that mix letters and digits.
 
     Returns (findings, review): findings are replaced; review are kind
@@ -443,28 +519,44 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
     policy                 one of LETTERED_POLICIES
     column_is_account_number  the text sits under an account NUMBER header
                            (see is_account_number_header)
+    digit_accounts         what find_accounts found in the same text, so a
+                           list can go on from one ("12345678, AB1234567")
 
     Rules, in order:
       1. Only values with at least one letter AND one digit; digits-only
          numbers are find_accounts' job.
       2. Known to the dictionary and at least min_digits characters long:
-         replaced anywhere, whatever the policy.
+         replaced anywhere, whatever the policy, also when written with
+         spaces ("AB 1234567", see find_spaced_known).
       3. Our own IDs (ACCT1, and any ID already in the dictionary) are
          never new account numbers, so a second run over scrubbed output
          changes nothing.
-      4. A NEW value must be min..max characters with at least
+      4. A date with letters in it (LETTERED_DATE: 15-Jan-2024) is never a
+         new account number, but keeps a list going.
+      5. A NEW value must be min..max characters with at least
          LETTERED_MIN_DIGITS digits, then needs context as the policy says.
          A known value written short is replaced only with context.
+         Context is a keyword, or following another account in a list. A
+         value listed for review keeps the list going too, so every
+         account in it is listed, not just the first.
 
     No SSN can sit inside one of these values: a formatted SSN never
     touches a letter, digit or dash, and a value here has no spaces.
     """
     keywords, exclude = tuple(keywords), tuple(exclude)
-    findings, review = [], []
-    chain_end = None  # end of the last accepted value, for lists
+    findings, review = find_spaced_known(text, is_known, min_digits), []
+    spaced = tuple(findings)
+    digit_ends = sorted(f.end for f in digit_accounts if not _overlaps(f.start, f.end, spaced))
+    chain_end = None  # end of the last accepted or listed value, for lists
 
     for match in LETTERED_CANDIDATE.finditer(text):
         start, end, raw = match.start(), match.end(), match.group(0)
+        # A list can go on from a number find_spaced_known took, too.
+        for taken in spaced:
+            if taken.end <= start and (chain_end is None or taken.end > chain_end):
+                chain_end = taken.end
+        if _overlaps(start, end, spaced):
+            continue  # part of a dictionary entry written with spaces
         chars = account_chars(raw)
         if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
             continue
@@ -473,20 +565,26 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
-        if not known and (is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits)):
+        is_date = not known and LETTERED_DATE.fullmatch(raw) is not None
+        if not known and not is_date and (
+                is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits)):
             chain_end = None
             continue
         if policy == "off" and not known:
             continue
-        in_list = chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        in_list = (chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+                   or _follows_digit_account(text, start, digit_ends))
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        if is_date:
+            chain_end = end if by_keyword else None
+            continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
             findings.append(Finding(start, end, "account", raw, known=known))
             chain_end = end
         elif by_keyword and policy == "review":
             review.append(Finding(start, end, "review", raw))
-            chain_end = None
+            chain_end = end
         else:
             chain_end = None
 

@@ -21,7 +21,7 @@ from scrubber.detectors import (
     find_lettered_accounts,
     is_account_number_header,
 )
-from scrubber.dictionary import AccountDictionary, looks_like_new_id
+from scrubber.dictionary import AccountDictionary, DictionaryError, looks_like_new_id
 from scrubber.handlers.csv_handler import scrub_csv
 from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber, mask_account
@@ -122,12 +122,14 @@ def test_exclude_word_blocks_keyword():
 
 
 # Scenario: a list of lettered accounts after one keyword.
-# Protects: list chaining works as for digits; in review mode nothing chains.
-# A failure means only the first value of a list is caught.
+# Protects: list chaining works as for digits; in review mode every value
+# in the list is listed.
+# A failure means only the first value of a list is caught, and the others
+# stay in the output with nobody told.
 def test_lettered_list():
     text = "Accounts: AB1234567, CD7654321 and EF1111222"
     assert lettered(text, policy="keyword")[0] == ["AB1234567", "CD7654321", "EF1111222"]
-    assert lettered(text, policy="review") == ([], ["AB1234567"])
+    assert lettered(text, policy="review") == ([], ["AB1234567", "CD7654321", "EF1111222"])
 
 
 # Scenario: a known number written short, and a lettered value after an SSN.
@@ -251,3 +253,102 @@ def test_csv_round_trip(tmp_path, make_settings, lettered_dictionary):
                       "AB7654321,ACCT1,Savings2024A\n", encoding="utf-8")
     scrub_csv(source, target, s)
     assert target.read_text(encoding="utf-8").splitlines()[1] == "ACCT3,ACCT1,Savings2024A"
+
+
+# Scenario: a dictionary entry with letters, written with spaces, including
+# next to a digits-only number, after a keyword and in a longer sentence.
+# Protects: spaces don't matter for known numbers, and the whole number is
+# replaced, not just its digits.
+# A failure means a known account stays readable, or half of it does.
+@pytest.mark.parametrize("policy", ["off", "review", "keyword"])
+@pytest.mark.parametrize("text, expected", [
+    ("Ref KX 4455667 closed", "Ref ACCT2 closed"),
+    ("Ref kx 4455 667 closed", "Ref ACCT2 closed"),
+    ("Ref KX\u00a04455667", "Ref ACCT2"),
+    ("Account KX 4455667", "Account ACCT2"),
+    ("000012345 KX 4455667, KX-4455667", "ACCT1 ACCT2, ACCT2"),
+    ("AKX 4455667", "AKX 4455667"),        # another code
+    ("KX 4455667-1", "KX 4455667-1"),      # another number
+])
+def test_known_written_with_spaces(make_settings, lettered_dictionary, policy, text, expected):
+    s = make(make_settings, lettered_dictionary, with_letters=policy)
+    out, records = s.scrub(text, "A1")
+    assert out == expected
+    assert s.dictionary.new_rows == []
+    assert leftover_reason([out], records, 6) is None
+    assert s.scrub(out, "A1") == (out, [])
+
+
+# Scenario: the replaced number is still in the output, with a space in it.
+# Protects: the post-save check reads spaces the way the scrubber does.
+# A failure means an unsafe file reaches the output folder.
+def test_safety_check_spaced():
+    record = Replacement("account", "AB1234567", "ACCT3", "A1")
+    assert leftover_reason(["left ab 1234 567"], [record], 6) == \
+        "a replaced account value is still readable"
+
+
+# Scenario: longer codes that contain a replaced number.
+# Protects: they are other codes, so they don't block the file; the number
+# itself after "_" still does.
+# A failure means a good file is refused because of an unrelated code.
+def test_safety_check_longer_codes_pass():
+    record = Replacement("account", "AB1234567", "ACCT3", "A1")
+    assert leftover_reason(["CAB1234567", "AB1234567X", "AB12345678"], [record], 6) is None
+    assert leftover_reason(["ref_AB1234567"], [record], 6) is not None
+
+
+# Scenario: lists mixing digits-only and lettered accounts.
+# Protects: a lettered account after a digits-only one is listed (review) or
+# replaced (keyword); with only a space between them it is another field.
+# A failure means an account in a list is left in place unseen.
+def test_mixed_list(make_settings, lettered_dictionary):
+    text = "Accounts: 12345678, AB1234567 and CD7654321"
+    s = make(make_settings, lettered_dictionary)
+    assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, AB1234567 and CD7654321"
+    assert [i.original for i in s.take_review()[0]] == ["AB1234567", "CD7654321"]
+    s = make(make_settings, lettered_dictionary, with_letters="keyword")
+    assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, ACCT4 and ACCT5"
+    assert s.scrub("000012345 INV20240115", "A2")[0] == "ACCT1 INV20240115"
+    assert s.scrub("KX 4455667, EF1111222", "A3")[0] == "ACCT2, ACCT6"
+
+
+# Scenario: dates with letters after an account keyword, in a column and in
+# a list.
+# Protects: they are never new account numbers, and a list goes on past one.
+# A failure means a date gets into the dictionary and is then replaced in
+# every file.
+@pytest.mark.parametrize("date", [
+    "15-Jan-2024", "5-sept-24", "15JAN2024", "1st-March-2024", "2024-Jan-15",
+    "Jan-15-2024", "2024-01-15T10", "20240115T103000Z",
+])
+def test_lettered_dates_never_new(date):
+    assert lettered(f"Account opened {date}", policy="keyword") == ([], [])
+    assert lettered(f"Account opened {date}", policy="review") == ([], [])
+    assert lettered(date, column=True) == ([], [])
+    assert lettered(f"Accounts: {date}, AB1234567", policy="keyword")[0] == ["AB1234567"]
+
+
+# Scenario: dictionary rows with a note in the Account Number cell.
+# Protects: the run stops and names the row, without showing the number.
+# A failure means the row matches nothing and the account silently stays in
+# every document.
+@pytest.mark.parametrize("cell", [
+    "12345678 (closed)", "12345678 old", "Checking 12345678", "12345678-closed", "12345678/AB",
+])
+def test_dictionary_note_refused(tmp_path, cell):
+    path = write_dictionary(tmp_path / "accounts.xlsx", [(cell, "ACCT1")])
+    with pytest.raises(DictionaryError, match="row 2 Account Number holds a word") as error:
+        AccountDictionary.load(path)
+    assert "12345678" not in str(error.value)
+
+
+# Scenario: ordinary ways to type a number, with and without letters.
+# Protects: they still load.
+# A failure means a good dictionary is refused.
+@pytest.mark.parametrize("cell", [
+    "AB1234567", "AB 1234567", "12-AB-34567", "1234567-AB", "GB29ABCD60161331", "0000-12345", "#12345678",
+])
+def test_dictionary_plain_numbers_load(tmp_path, cell):
+    path = write_dictionary(tmp_path / "accounts.xlsx", [(cell, "ACCT1")])
+    assert AccountDictionary.load(path).id_for(cell) == ("ACCT1", False)

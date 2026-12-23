@@ -25,8 +25,15 @@ from scrubber.scrub import Replacement
 
 
 def reference_found(text, values):
-    """The original check: one search per value, as a whole number."""
-    return {v for v in values if re.search(r"(?<!\d)" + re.escape(v) + r"(?!\d)", text)}
+    """The plain way to check: one search per value, as a whole number.
+
+    No digit may touch it, and no letter either when the value has letters.
+    """
+    def edge(value):
+        return r"[^\W_]" if any(ch.isalpha() for ch in value) else r"\d"
+
+    return {v for v in values
+            if re.search(f"(?<!{edge(v)}){re.escape(v)}(?!{edge(v)})", text)}
 
 
 def record(kind, original):

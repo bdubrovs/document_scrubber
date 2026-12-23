@@ -170,18 +170,22 @@ Letters and digits together are often something else (an invoice, a product
 code, a reference), so these are handled more carefully:
 - Any one already in your dictionary, written with at least 6 letters and
   digits: always, wherever it appears. Case, dashes and spaces don't matter
-  (`ab-1234567` is `AB1234567`), but leading zeros do, and `AB1234567` is never
+  (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
   the same account as `1234567`.
 - A new one needs 6–17 letters and digits, at least 4 of them digits (so
   `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
-  the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Then the `[accounts] with_letters` setting decides:
+  the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
+  such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
 
 | `with_letters` | In a column headed "Account Number", "Acct No" or "Account #" | After a word like "account" |
 |---|---|---|
 | `off` | left alone | left alone |
 | `column` | replaced | left alone |
 | `review` (default) | replaced | left alone, but listed under [Numbers to review](#numbers-to-review) |
-| `keyword` | replaced | replaced (lists too, like digits-only numbers) |
+| `keyword` | replaced | replaced |
+
+  In a list (`Accounts: 12345678, AB1234567`), every value is treated like the
+  first one after the word: listed with `review`, replaced with `keyword`.
 
   Only a header naming the *number* counts: "Account ID", "Account Type" or
   "Account Holder" columns hold IDs, words and names, so letters in them are
@@ -234,7 +238,8 @@ other columns are ignored):
   again. This uses a small hidden file next to the dictionary
   (`.accounts.xlsx.scrubber-lock`); leave it there.
 - If the file has a problem (missing columns, one number with two IDs, one ID
-  for two numbers, a row with only a number or only an ID), the tool stops
+  for two numbers, a row with only a number or only an ID, a note next to a
+  number such as `12345678 (closed)`), the tool stops
   and names the rows before changing anything.
 
 ## Settings
