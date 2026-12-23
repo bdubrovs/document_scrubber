@@ -19,6 +19,8 @@ resolves: []
 - The `commits` list above covers every commit before this file's own last update; the PR's commit list is the full record.
 
 ## Check before merge to main
+> **Changed by PR 12:** the page no longer has a Quit button. Where a check below says Quit, press Ctrl+C in the terminal instead.
+
 - [x] **RC-2-01** · verify: **WAIVED by the owner 2026-12-19, not tested** · areas: ui, windows
   **What:** the page works on Windows.
   **How:** on Windows, run `python -m scrubber.ui`. Scrub a .csv, a .xlsx, a .docx and a .pdf, download each, then click Quit.
