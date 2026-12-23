@@ -1,7 +1,7 @@
 ---
 pr: 6
 title: Settings tab on the browser page
-commits: [219ad23, 96435ce, 42375b9]
+commits: [219ad23, 96435ce, 42375b9, 29477bb]
 areas: [scrubber/settings.py, scrubber/ui.py, scrubber/ui_static/index.html, scrubber/ui_static/app.js, scrubber/ui_static/app.css, README.md]
 resolves: []
 ---
@@ -19,6 +19,9 @@ resolves: []
   - A `settings.ini` that still has the retired lines opens in the tab. A save changes only the edited line and keeps the retired ones (new test `test_retired_id_settings_kept_by_the_page`).
   - Tried by hand in the app's built-in browser with such a file: the tab opened without the ID fields, and switching the mode saved exactly that one line.
   - The merge dropped PR 6's `import re` from `settings.py` (PR 7 had removed it as unused). It is restored here.
+- Fixed after the PR review (29477bb): Save sends only the fields changed on the page, so edits made to `settings.ini` in a text editor while the tab is open are kept. 811 tests pass with 97.91% coverage.
+  - Tried by hand in the app's built-in browser (Chromium, macOS): with the tab open, a word was added to `keywords` in the file, then "Show full original numbers" was saved from the page. Both changes were in the file.
+  - Unsaved changes stay when switching tabs, and **Discard changes** still works.
 
 ## Check before merge to main
 - [ ] **RC-6-01** · verify: manual · areas: ui, windows
