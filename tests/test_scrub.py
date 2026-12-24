@@ -14,7 +14,7 @@ import pytest
 
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
-from tests.conftest import approve
+from tests.conftest import approve, write_dictionary
 
 
 @pytest.fixture
@@ -315,3 +315,51 @@ def test_is_replaced(scrubber, make_settings, dictionary_path):
         AccountDictionary.load(dictionary_path),
     )
     assert ssn_scrubber.is_replaced("SSN") is False
+
+
+# ------------------------------- dictionary accounts beside other numbers
+MODES = ("dictionary", "last3")
+
+
+@pytest.fixture
+def scrub_text(make_settings, tmp_path):
+    """scrub_text(mode, text, header) -> (scrubbed text, [(suspect, reason)]).
+
+    The dictionary holds one account of digits, one with letters, and one long
+    enough to be written in four groups.
+    """
+    path = write_dictionary(tmp_path / "beside.xlsx", [
+        ("44332211", "ACCT1"), ("AB7654321", "ACCT2"), ("8877665599", "ACCT3")])
+
+    def run(mode, text, header=""):
+        scrubber = TextScrubber(make_settings(mode=mode, dictionary=path),
+                                AccountDictionary.load(path))
+        out, _ = scrubber.scrub(text, "x", header)
+        found = [(s.original, s.reason) for s in scrubber.take_suspects()]
+        # Whatever the text, scrubbing the copy again must change nothing.
+        assert scrubber.scrub(out, "x", header) == (out, [])
+        return out, found
+
+    return run
+
+
+def written(mode, account_id, mask):
+    """What replaces an account in this mode."""
+    return account_id if mode == "dictionary" else mask
+
+
+# Scenario: numbers in groups with an SSN right after them, only a space between.
+# Protects: a number never runs into the SSN beside it: the dictionary account
+# is replaced and a new number is listed, whichever side of the SSN it is on.
+# A failure means an account stays readable without a word because its last
+# group was read together with the SSN's first digits.
+@pytest.mark.parametrize("mode", MODES)
+def test_number_beside_an_ssn(scrub_text, mode):
+    account = written(mode, "ACCT1", "**** *211")
+    assert scrub_text(mode, "4433 2211 212 34 5678") == (f"{account} XXX-XX-XXXX", [])
+    assert scrub_text(mode, "212 34 5678 4433 2211") == (f"XXX-XX-XXXX {account}", [])
+    assert scrub_text(mode, "4433 2211 212-34-5678") == (f"{account} XXX-XX-XXXX", [])
+    assert scrub_text(mode, "Account 9988 7766 212 34 5678") == (
+        "Account 9988 7766 XXX-XX-XXXX", [("9988 7766", "label")])
+    assert scrub_text(mode, "9988 7766 212 34 5678") == (
+        "9988 7766 XXX-XX-XXXX", [("9988 7766", "unlabelled")])

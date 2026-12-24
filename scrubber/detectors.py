@@ -377,6 +377,23 @@ def _overlaps(start: int, end: int, spans: Iterable[Finding]) -> bool:
     return any(start < f.end and f.start < end for f in spans)
 
 
+def blank_out(text: str, spans: Iterable[Finding]) -> str:
+    """text with the characters of spans blanked: the same length, so positions fit.
+
+    For looking for numbers beside something already taken. In "4433 2211
+    212 34 5678" the SSN's first group would otherwise be read as the end of
+    the account before it. The blank is neither a space, a digit nor a letter,
+    so no number is read across it.
+    """
+    out, done = [], 0
+    for span in sorted(spans, key=lambda f: f.start):
+        if span.end > done:
+            start = max(span.start, done)
+            out += [text[done:start], "\0" * (span.end - start)]
+            done = span.end
+    return "".join(out) + text[done:]
+
+
 class SpanLookup:
     """Answers questions about many findings without looking at each of them.
 
@@ -416,7 +433,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     min_digits/max_digits  length range for NEW account numbers
     is_known               is_known(digits) -> True if the dictionary has it
     column_is_account      the text sits under an account column header
-    skip                   spans already taken (SSNs); never matched again
+    skip                   spans already taken (SSNs), blanked out first, so
+                           they never match and no number runs into one
     lettered_ends          where account numbers with letters end in the same
                            text, sorted, so a list can go on from one
                            ("AB1234567, 12345678")
@@ -444,7 +462,7 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     the entry 000012345 matches "12345". Without the limit every ZIP code or
     quantity equal to a short dictionary number would be replaced.
     """
-    keywords, exclude, skip = tuple(keywords), tuple(exclude), tuple(skip)
+    keywords, exclude = tuple(keywords), tuple(exclude)
     lettered_ends = list(lettered_ends)
     findings = []
     chain_end = None  # end of the last accepted number, for lists
@@ -455,11 +473,10 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         return bool(column_is_account or in_list
                     or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
 
-    for match in ACCOUNT_CANDIDATE.finditer(text):
+    # Only the search is blanked: labels and lists are judged on the text itself,
+    # where an SSN's digits stop both.
+    for match in ACCOUNT_CANDIDATE.finditer(blank_out(text, skip)):
         start, end, raw = match.start(), match.end(), match.group(0)
-        if _overlaps(start, end, skip):
-            chain_end = None  # an SSN breaks a list of accounts
-            continue
         digits = digits_only(raw)
         known = is_known(digits)
 
@@ -930,17 +947,18 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
                 right after one is not listed
     min_digits  shortest number listed (the same minimum as new accounts)
 
-    Uses the account-number shape, so money, decimals and slash dates are
+    What was taken is blanked out first, so a number that would run into it is
+    still seen. Uses the account-number shape, so money, decimals and slash dates are
     never listed; phone numbers and ISO dates are skipped too. Returns
     findings of kind "review".
     """
     exclude = tuple(exclude)
-    # Everything a number here must not touch: found values, phones, dates.
-    off_limits = SpanLookup([*taken, *(
+    # What a number here must not touch, besides what was taken.
+    off_limits = SpanLookup(
         Finding(m.start(), m.end(), "other", m.group(0))
-        for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text))])
+        for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text))
     found = []
-    for match in ACCOUNT_CANDIDATE.finditer(text):
+    for match in ACCOUNT_CANDIDATE.finditer(blank_out(text, taken)):
         start, end = match.start(), match.end()
         raw = match.group(0)
         digits = digits_only(raw)
