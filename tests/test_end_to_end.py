@@ -469,7 +469,108 @@ def test_outputs_keep_their_structure(corpus):
         assert len(list(csv.reader(handle))) == 41
 
 
-# Scenario: a large CSV and workbook (thousands of rows).
+# The table every titled file below holds, under two title rows and an empty
+# row. Column 2 holds the accounts and column 3 the SSNs; the rest are
+# look-alikes that must come through unchanged.
+TITLED_HEADER = ["Order", "Account Number", "SSN", "Phone", "Date", "Amount", "ZIP", "Invoice"]
+
+
+def _titled_rows(rng: random.Random, new_account: str) -> list:
+    """Three data rows: a known account, new_account, and one with letters."""
+    accounts = ["000012345", new_account, "CD" + _digits(rng, 7)]
+    return [[_digits(rng, 8), account, _ssn(rng).replace("-", ""),
+             f"555{rng.randint(1000000, 9999999)}", f"2026-01-{day:02d}",
+             f"{rng.randint(1000000, 9999999)}.50", f"{rng.randint(10000, 99999)}-1234",
+             f"INV-{_digits(rng, 8)}"]
+            for day, account in enumerate(accounts, 10)]
+
+
+def _titled_tables(folder: Path) -> dict:
+    """Read the titled files' tables back as {file name: rows of text}."""
+    with open(folder / "titled.csv", newline="", encoding="utf-8") as handle:
+        tables = {"titled.csv": list(csv.reader(handle, delimiter=";"))}
+    sheet = openpyxl.load_workbook(folder / "titled.xlsx").active
+    tables["titled.xlsx"] = [["" if v is None else str(v) for v in row]
+                             for row in sheet.iter_rows(values_only=True)]
+    table = docx.Document(str(folder / "titled.docx")).tables[0]
+    tables["titled.docx"] = [[cell.text for cell in row.cells] for row in table.rows]
+    return tables
+
+
+# Scenario: a CSV, a workbook and a Word table, each with title rows above
+# the header and different accounts, next to columns of look-alikes; a second
+# CSV has only a title mentioning accounts above a list of orders. The whole
+# program runs over them, then over its own output, in both account modes.
+# Protects: every account and SSN is replaced; nothing else changes; the
+# dictionary gains exactly the new accounts; a second scrub changes nothing.
+# A failure means bank exports leak accounts, or order numbers, dates and
+# phones are replaced and end up in the dictionary.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_titled_files_end_to_end(tmp_path, mode):
+    rng = random.Random(SEED + 2)
+    corpus = Corpus(tmp_path)
+    corpus.inputs.mkdir()
+    write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    (tmp_path / "settings.ini").write_text(
+        "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
+
+    # A different new account per file, so no file is helped by another one.
+    data = {name: _titled_rows(rng, _digits(rng, 10))
+            for name in ("titled.csv", "titled.docx", "titled.xlsx")}
+    titles = [["Account Activity Report"], ["Export of 2026-01-15"], []]
+    lines = [";".join(row) for row in titles + [TITLED_HEADER] + data["titled.csv"]]
+    (corpus.inputs / "titled.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    workbook = openpyxl.Workbook()
+    for row in titles + [TITLED_HEADER] + data["titled.xlsx"]:
+        workbook.active.append(row)
+    workbook.save(corpus.inputs / "titled.xlsx")
+    document = docx.Document()
+    table = document.add_table(rows=0, cols=len(TITLED_HEADER))
+    for row in titles + [TITLED_HEADER] + data["titled.docx"]:
+        for cell, value in zip(table.add_row().cells, row):
+            cell.text = value
+    document.save(str(corpus.inputs / "titled.docx"))
+    orders = "Account Statement 2026\nOrder No,Date,Amount\n" + "".join(
+        f"{_digits(rng, 8)},2026-01-15,10.50\n" for _ in range(3))
+    (corpus.inputs / "orders.csv").write_text(orders, encoding="utf-8")
+    originals = _titled_tables(corpus.inputs)
+
+    done = run_cli(corpus, "in", "--mode", mode)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    rows = [row for name in sorted(data) for row in data[name]]
+    planted = {row[1] for row in rows} | {row[2] for row in rows}
+    for name in data:
+        text = everything_in(corpus.out / name)
+        assert leaks(text, planted) == [], name
+        assert not [value for value in planted if value in text], name
+    # Every other cell is exactly as it was.
+    for name, table_rows in _titled_tables(corpus.out).items():
+        for old, new in zip(originals[name], table_rows):
+            if old[1:2] in ([], [""], ["Account Number"]):
+                assert new == old, name
+            else:
+                assert [new[0], *new[3:]] == [old[0], *old[3:]], name
+                assert new[1] != old[1] and new[2] == "XXX-XX-XXXX", name
+        assert len(table_rows) == len(originals[name]) == 7
+    assert (corpus.out / "orders.csv").read_text(encoding="utf-8") == orders
+
+    # New dictionary rows: the new accounts, and nothing but them.
+    after_first = read_dictionary(tmp_path / "accounts.xlsx")
+    expected = {row[1] for row in rows} - {"000012345"} if mode == "dictionary" else set()
+    added = [number for number, _ in after_first[len(SAMPLE_ROWS):]]
+    assert sorted(added) == sorted(expected)
+
+    again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "-> " not in again.stdout
+    for path in corpus.out.iterdir():
+        assert content_of(path) == content_of(tmp_path / "out2" / path.name), path.name
+    assert read_dictionary(tmp_path / "accounts.xlsx") == after_first
+
+
+# Scenario: a large CSV and workbook (thousands of rows), with two title rows
+# and an empty row above their headers.
 # Protects: every row comes through, every planted number is replaced, and
 # the run finishes well within the CI time limit.
 # A failure means big files lose rows, leak values or are impractically slow.
@@ -479,13 +580,15 @@ def test_large_files(tmp_path):
     planted = set()
     with open(corpus.inputs / "big.csv", "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
+        writer.writerows([["First Example Bank"], ["Export of 2026-01-15"], []])
         writer.writerow(["Account Number", "SSN", "Phone"])
         for _ in range(20000):
             acct, ssn = _digits(rng, 10), _ssn(rng)
             planted.update([acct, ssn])
             writer.writerow([acct, ssn, f"({rng.randint(201, 989)}) 555-{rng.randint(1000, 9999)}"])
     workbook = openpyxl.Workbook()
-    workbook.active.append(["Account", "SSN"])
+    for row in (["First Example Bank"], ["Export of 2026-01-15"], [], ["Account", "SSN"]):
+        workbook.active.append(row)
     for _ in range(5000):
         acct, ssn = _digits(rng, 11), _ssn(rng)
         planted.update([acct, ssn])
@@ -495,7 +598,7 @@ def test_large_files(tmp_path):
     done = run_cli(corpus, "in", "--quiet")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr
     with open(corpus.out / "big.csv", newline="", encoding="utf-8") as handle:
-        assert len(list(csv.reader(handle))) == 20001
+        assert len(list(csv.reader(handle))) == 20004
     for name in ("big.csv", "big.xlsx"):
         assert leaks(everything_in(corpus.out / name), planted) == [], name
 
