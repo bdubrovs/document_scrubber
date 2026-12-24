@@ -103,7 +103,13 @@ def test_page_shows_suspects():
         '<div id="suspects"></div>', '<div id="results"></div>')]
     assert order == sorted(order)
     show = js[js.index("function showResults"):js.index("function renderFile")]
-    assert show.index('$("suspects").replaceChildren();') < show.index("if (result.error)")
+    # Everything old goes first: when a run starts, before anything can fail,
+    # and when its results arrive.
+    clear = js[js.index("function clearResults"):js.index("function showResults")]
+    assert '$("readable").hidden = true;' in clear and '["suspects", "results", "summary"]' in clear
+    run = js[js.index("async function scrub()"):js.index("function clearResults")]
+    assert run.index("clearResults();") < run.index("limitProblem(chosen)")
+    assert show.index("clearResults();") < show.index("if (result.error)")
     assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
     assert '["Number", "Why", "Where"]' in show and "more, also still readable" in show
     assert "Never add an SSN to the dictionary" in show

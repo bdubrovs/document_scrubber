@@ -124,7 +124,7 @@ function setUpDrop() {
 // -------------------------------------------------------------------- run
 async function scrub() {
   if (running || chosen.length === 0) return;
-  $("run-error").hidden = true;
+  clearResults();
   const problem = limitProblem(chosen);
   if (problem) {
     $("results-section").hidden = false;
@@ -171,12 +171,19 @@ async function scrub() {
 }
 
 // ---------------------------------------------------------------- results
+// Take away everything about an earlier run: its warning, list and results must
+// not stand beside a new run's progress or error.
+function clearResults() {
+  $("results-section").hidden = true;
+  $("run-error").hidden = true;
+  $("readable").hidden = true;
+  for (const id of ["suspects", "results", "summary"]) $(id).replaceChildren();
+}
+
 function showResults(result) {
+  clearResults();
   $("results-section").hidden = false;
   const box = $("results");
-  box.replaceChildren();
-  // Never leave an earlier run's warning or list standing.
-  $("suspects").replaceChildren();
   $("readable").textContent = result.readable_note;
   $("readable").hidden = !result.readable_note;
   if (result.error) {

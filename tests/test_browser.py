@@ -159,6 +159,28 @@ def test_scrub_download_and_stop(corpus, server, tab):
     assert not list(corpus.out.glob(".scrubbing-*"))
 
 
+# Scenario: a run lists suspected numbers, then the next one can't even start
+# because the page's program doesn't answer.
+# Protects: the earlier warning, list and results are gone, only the error shows.
+# A failure means an old warning or list is taken for the new run's.
+def test_old_results_go_when_a_run_fails(corpus, server, tab):
+    source = corpus.root / "listed.csv"
+    source.write_text("Note\nAccount 87654321\n")
+    for _ in range(2):
+        tab.set_input_files("#picker", source)
+        tab.click("#scrub")
+        tab.locator("#suspects td.num").first.wait_for(timeout=60_000)
+        assert "likely account number" in tab.locator("#readable").inner_text()
+        tab.route("**/api/clear*", lambda route: route.abort())
+        tab.set_input_files("#picker", source)
+        tab.click("#scrub")
+        tab.locator("#run-error").wait_for()
+        assert tab.locator("#readable").is_hidden() and tab.locator("#suspects td").count() == 0
+        assert tab.locator("#results *").count() == 0 and tab.locator("#summary").inner_text() == ""
+        tab.unroute("**/api/clear*")
+        tab.locator("#chosen button").first.click()
+
+
 # Scenario: open Settings with the arrow key, type a bad value and press
 # Enter, correct it, change the mode, press Enter again, then scrub.
 # Protects: the bad value is refused at its own field, which gets the focus;
