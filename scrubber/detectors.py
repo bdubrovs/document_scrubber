@@ -318,8 +318,8 @@ def _continues_list(text: str, last: Optional[int], start: int,
     start       start position of the candidate number
     had_context True when the previous number itself had account context
                 (from a keyword, a column, or its own list entry)
-    cell_starts sorted positions where a table cell starts that has another
-                cell to its left in the same row (PDF pages only)
+    cell_starts sorted positions where a table cell starts a new column, so
+                a list can't run into it (PDF pages only)
 
     Returns False immediately when last is None: without a previous number
     there is no list to continue.
@@ -330,8 +330,9 @@ def _continues_list(text: str, last: Optional[int], start: int,
     a space alone continues a list only when the previous number was itself
     labelled or already in a list.  This prevents an unlabelled known account
     from silently pulling in the value printed beside it in a table.
-    A blank gap never continues a list into the next cell of a row either:
-    there the space separates two columns, not two entries of one list.
+    A blank gap never continues a list into another column either: there the
+    space separates two fields, not two entries of one list. A list that
+    goes on straight down its own column has no cell start in between.
     """
     if last is None:
         # No previous number to chain from.

@@ -522,3 +522,29 @@ def test_label_kept_with_its_number(tmp_path, left, place, look_alike, mode):
     assert "66001122" not in all_text(scrubbed) and look_alike in all_text(scrubbed)
     assert added == (["66001122"] if mode == "dictionary" else [])
     assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
+
+
+# Scenario: tight lists that the PDF stores column by column: accounts with
+# names to their left, and accounts with order numbers to their right.
+# Protects: a list under "Accounts:" goes on down its column, whatever stands
+# beside it, and never runs into the next column.
+# A failure means only the first account of a list is replaced, or the order
+# numbers beside it get into the dictionary.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+@pytest.mark.parametrize("stored_columns", [
+    [["Accounts:", "Main", "Joint"], ["66001122", "66001133", "66001144"]],
+    [["Accounts:", "66001122", "66001133", "66001144"], ["", "77001122", "77001133", "77001144"]],
+], ids=["names_left", "orders_right"])
+def test_list_down_a_column(tmp_path, stored_columns, mode):
+    document = pymupdf.open()
+    page = document.new_page()
+    for left, texts in zip((60, 210), stored_columns):
+        # 11.5 pt rows: close enough to be stored as one block per column.
+        draw_table(page, [(text,) for text in texts], (left,), pitch=11.5)
+    source = tmp_path / "in.pdf"
+    document.save(source)
+    scrubbed, added = scrub_run(tmp_path, source, mode)
+    accounts = ["66001122", "66001133", "66001144"]
+    assert added == (accounts if mode == "dictionary" else [])
+    assert not set(accounts) & set(all_text(scrubbed).split())
+    assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)

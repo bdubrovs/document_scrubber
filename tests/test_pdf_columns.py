@@ -329,14 +329,14 @@ def test_big_number_in_the_row(make_settings):
 
 
 # Scenario: a number far down the page, beside one huge letter that starts at
-# the top, with ordinary lines in between.
+# the top, with ordinary lines (in another column) in between.
 # Protects: a cell much taller than the rest still counts as part of a row.
 # A failure means a number beside a large logo is taken to start its row.
 def test_huge_letter(make_settings):
     page = new_page()
     draw_table(page, [("Account notes",)] * 20, (400,), top=80)
     page.insert_text((20, 700), "I", fontsize=700)
-    page.insert_text((420, 600), "66001122", fontsize=10)
+    page.insert_text((300, 600), "66001122", fontsize=10)
     assert layout(page, make_settings())[1] == ["66001122"]
 
 
@@ -370,8 +370,8 @@ def test_split_cells():
 
 
 # Scenario: the cells of one row, and a sentence.
-# Protects: every number cell with something to its left in its row is
-# reported, the first of a row and numbers inside a sentence are not.
+# Protects: a number cell read after something to its left in its row is
+# reported; the first of a row and numbers inside a sentence are not.
 # A failure means a list runs from one column into the next, or a list in a
 # sentence is cut.
 def test_cell_starts(make_settings):

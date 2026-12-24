@@ -388,8 +388,8 @@ class TextScrubber:
         else uses scrub().
 
         columns      table cells in text with a heading above them (PDF pages)
-        cell_starts  sorted positions where a cell starts that has another
-                     to its left; a space there doesn't continue a list
+        cell_starts  sorted positions where a cell starts a new column; a
+                     space there doesn't continue a list
         """
         if not text:
             return []

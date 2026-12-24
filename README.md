@@ -166,8 +166,9 @@ Download them first, then scrub the downloaded file:
 - In a list, a comma, `;`, `&`, "and" or "or" always joins the next number. With
   only a space or a new line between two numbers, the second counts only if
   the first was itself labelled or in a list, and never across the cells of
-  one row in a PDF. So in `Paid 12345678 77001122`, where only the first is in
-  your dictionary, the second is listed for review.
+  one row in a PDF (a list down a column is fine). So in
+  `Paid 12345678 77001122`, where only the first is in your dictionary, the
+  second is listed for review.
 - **In a PDF table**, a number alone in its cell counts as an account number or
   SSN when the first words straight above it, in a row of headings, name one
   ("Account Number", "Acct No", "SSN"). The match stops at a title, another

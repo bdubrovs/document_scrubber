@@ -12,8 +12,8 @@ DATA FLOW
          grouped by which way the text runs
       -> for each cell holding one number: look straight up for the heading
          of its column (_heading_for)
-      -> ColumnCell records (number + heading) and the places where a cell
-         starts that has another cell to its left
+      -> ColumnCell records (number + heading) and the places where a list
+         of numbers ends because a new column starts
 
 KEY RULES
     * A PDF has no tables, only text at positions, and lines can't be relied
@@ -31,6 +31,9 @@ KEY RULES
     * Time grows with the page, not with its square: SpanIndex finds what is
       near a position, so nothing is compared with everything else on the
       page. It only narrows the search; every rule is still checked exactly.
+    * Reading on into the next column ends a list of numbers; reading on
+      straight down doesn't, also when names stand to the left of the list
+      ("Main  66001133" under "Accounts:  66001122").
     * Distances are measured in heights of the number itself, so the rules
       fit any print size.
 """
@@ -446,19 +449,30 @@ def _heading_for(block: _Block, index: int, settings: Settings) -> str:
     return ""
 
 
+def _directly_above(upper: Optional[_Cell], cell: _Cell) -> bool:
+    """True if upper stands higher in the same column than cell."""
+    return (upper is not None and upper.top < cell.top
+            and not _same_row(upper, cell) and _shared(upper, cell) > 0)
+
+
 def page_layout(chars: Sequence[_Char], directions: Dict[int, Tuple[float, float]],
                 settings: Settings) -> Tuple[List[ColumnCell], List[int]]:
     """Read one page's layout for TextScrubber.plan().
 
     chars, directions  what pdf_handler._page_chars returned
     Returns (numbers that have a heading, positions where a cell with a digit
-    starts to the right of another cell), both in page-text order.
+    ends a list), both in page-text order. A cell ends a list when it has
+    another cell to its left, unless the text read just before it is directly
+    above it: then the list goes on down the column.
     """
     groups = split_cells(chars, directions)
     # With no such word on the page nothing can be labelled: skip the work.
     keywords = (*settings.account_keywords, *settings.ssn_keywords)
     if not any(contains_keyword(cell.text, keywords) for cells in groups for cell in cells):
         return [], []
+    # The cell read just before each one, in the order of the page text.
+    in_order = sorted((cell for cells in groups for cell in cells), key=lambda c: c.start)
+    before = {id(cell): earlier for earlier, cell in zip([None, *in_order], in_order)}
     columns: List[ColumnCell] = []
     cell_starts: List[int] = []
     for cells in groups:
@@ -466,7 +480,8 @@ def page_layout(chars: Sequence[_Char], directions: Dict[int, Tuple[float, float
         for index, cell in enumerate(cells):
             if not _has_digit(cell.text):
                 continue
-            if any(mate.left < cell.left for mate in block.mates(index)):
+            if (any(mate.left < cell.left for mate in block.mates(index))
+                    and not _directly_above(before[id(cell)], cell)):
                 cell_starts.append(cell.start)
             heading = _heading_for(block, index, settings) if _is_number(cell.text) else ""
             if heading:
