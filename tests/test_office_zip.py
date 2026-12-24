@@ -164,3 +164,34 @@ def test_what_is_read_together():
     assert KNOWN in strings and strings[0] == f"{KNOWN}\n{LONGER}914400\n"
     assert without[0] == f"{KNOWN}\n{chr(0) * len(LONGER)}914400\n"
     assert not any(LONGER[:9] in text for text in without[1:] if text != KNOWN)
+
+
+# Scenario: a part without any number left on purpose, and no such numbers at all.
+# Protects: such a part isn't copied and searched a second time.
+# A failure means big files take longer to check for nothing.
+def test_no_second_copy_when_nothing_was_left():
+    data = f'<x a="{KNOWN}"><p>paid</p></x>'.encode()
+    for blank in (None, blanker([LONGER])):
+        strings, without = office_zip.xml_strings(data, blank)
+        assert without is None and {KNOWN, "paid"} <= set(strings)
+    assert office_zip.xml_strings(f'<x a="{LONGER}"/>'.encode(), blanker([LONGER]))[1] is not None
+
+
+# Scenario: decimals too long for a workbook, which are saved with 16 digits:
+# one that holds a dictionary account, and one that is saved as an account.
+# Protects: they are read as they are saved, so the first is listed and the file
+# isn't refused, and the second is replaced.
+# A failure means a refused workbook, or an account nobody hears about.
+def test_decimal_saved_with_fewer_digits(make_settings, tmp_path):
+    dictionary = write_dictionary(tmp_path / "long.xlsx", [
+        ("44332211", "ACCT1"), ("1234567890123456", "ACCT2")])
+    workbook = openpyxl.Workbook()
+    for value in ("Account 44332211", 44332211.255069025, 1234567890123455.8, "end"):
+        workbook.active.append([value])
+    workbook.save(tmp_path / "a.xlsx")
+    settings = make_settings(dictionary=dictionary)
+    result = run_scrub([tmp_path / "a.xlsx"], settings)
+    assert [r.error for r in result.reports] == [None]
+    assert [(s.number, s.reason) for s in result.suspects] == [("4433221125506902", "contains")]
+    saved = openpyxl.load_workbook(settings.output_folder / "a.xlsx").active
+    assert [saved["A1"].value, saved["A3"].value] == ["Account ACCT1", "ACCT2"]

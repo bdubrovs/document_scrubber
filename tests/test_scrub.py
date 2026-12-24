@@ -622,3 +622,28 @@ def test_parts_of_an_id_are_not_suspected(make_settings, tmp_path):
     for text in ("Account 170012", "Account XCUST_170012", "Account CUST_170012-5", "Account CUST_1700129"):
         scrubber.scrub(text, "x")
         assert len(scrubber.take_suspects()) == 1, text
+
+
+# Scenario: an account that is also the ID of another account, after a dash and
+# in a PDF table cell.
+# Protects: a dictionary account is replaced, whatever else its digits are.
+# A failure means it stays readable and is on no list.
+def test_an_account_that_is_also_an_id(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "ids.xlsx", [("44332211", "ACCT1"), ("55443322", "44332211")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    assert scrubber.scrub("paid -44332211 today", "x")[0] == "paid -ACCT1 today"
+    planned = scrubber.plan("-44332211", "x", columns=[ColumnCell(0, 9, "Account Number")])
+    assert [new for _, _, new, _ in planned] == ["ACCT1"]
+
+
+# Scenario: a PDF page where a table cell takes over a number, beside an ID that
+# holds the digits of another account.
+# Protects: IDs are left out of the second look at the page too.
+# A failure means the owner is asked about the tool's own IDs.
+def test_no_id_listed_beside_a_table_cell(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "ids.xlsx", [("170015", "ACCT1"), ("44332211", "ACC170015")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    text = "44332211-2026 ACC170015"
+    planned = scrubber.plan(text, "page 1", columns=[ColumnCell(0, 8, "Account Number")])
+    assert [new for _, _, new, _ in planned] == ["ACC170015"]
+    assert scrubber.take_suspects() == []

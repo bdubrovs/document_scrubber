@@ -30,7 +30,7 @@ from __future__ import annotations
 import re
 import zipfile
 from pathlib import Path
-from typing import Callable, Iterable, List, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 from lxml import etree
 
@@ -148,11 +148,14 @@ _INSERTED = frozenset(("ins", "moveTo"))
 _PAGE_TEXT = re.compile(r"(?:odd|even|first)(?:Header|Footer)")
 
 
-def xml_strings(data: bytes, blank: Callable[[str], str]) -> Tuple[List[str], List[str]]:
+def xml_strings(data: bytes, blank: Optional[Callable[[str], str]]
+                ) -> Tuple[List[str], Optional[List[str]]]:
     """Every piece of text in one XML part, for the post-save check.
 
-    blank  what safety.blanker() gave for the numbers left on purpose
-    Returns the texts, and the same texts with those numbers blanked out.
+    blank  what safety.blanker() gave for the numbers left on purpose, or None
+           if there are none
+    Returns the texts, and the same texts with those numbers blanked out, or
+    None if none of them is in this part.
 
     Wider than what scrub_xml_part() edits, because reading can't break
     anything: every text node, every tail, EVERY attribute value, and the
@@ -223,7 +226,14 @@ def xml_strings(data: bytes, blank: Callable[[str], str]) -> Tuple[List[str], Li
                 readings.append([i for i in block if kinds[i] in read])
             readings.extend([i] for i in block if kinds[i] == "other")
 
-    cleared = [list(piece) for piece in pieces]
+    def strings(parts: List[str]) -> List[str]:
+        """The whole part, each reading, and each piece by itself."""
+        return ["".join(parts)] + ["".join(parts[i] for i in r) for r in readings if len(r) > 1] + parts
+
+    texts = strings(pieces) + attributes
+    if blank is None:
+        return texts, None
+    changed: Dict[int, List[str]] = {}  # the pieces a number was blanked in, as characters
     for reading in readings:
         text = "".join(pieces[i] for i in reading)
         blanked = blank(text)
@@ -233,15 +243,14 @@ def xml_strings(data: bytes, blank: Callable[[str], str]) -> Tuple[List[str], Li
         for i in reading:
             for offset in range(len(pieces[i])):
                 if blanked[at + offset] != text[at + offset]:
-                    cleared[i][offset] = blanked[at + offset]
+                    changed.setdefault(i, list(pieces[i]))[offset] = blanked[at + offset]
             at += len(pieces[i])
 
-    def strings(parts: List[str]) -> List[str]:
-        """The whole part, each reading, and each piece by itself."""
-        return ["".join(parts)] + ["".join(parts[i] for i in r) for r in readings if len(r) > 1] + parts
-
-    return (strings(pieces) + attributes,
-            strings(["".join(piece) for piece in cleared]) + [blank(a) for a in attributes])
+    clean_attributes = [blank(a) for a in attributes]
+    if not changed and clean_attributes == attributes:
+        return texts, None
+    cleared = ["".join(changed.get(i, piece)) for i, piece in enumerate(pieces)]
+    return texts, strings(cleared) + clean_attributes
 
 
 def verify_output(target: Path, replacements: List[Replacement], scrubber: TextScrubber) -> None:
@@ -252,7 +261,7 @@ def verify_output(target: Path, replacements: List[Replacement], scrubber: TextS
     delete a file that is still open, which would leave the unsafe output.
     """
     failure = None
-    blank = blanker(scrubber.left_inside)
+    blank = blanker(scrubber.left_inside) if scrubber.left_inside else None
     with zipfile.ZipFile(target) as archive:
         for name in archive.namelist():
             if not is_xml_part(name):

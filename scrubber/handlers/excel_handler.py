@@ -40,6 +40,7 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.comments import Comment
+from openpyxl.compat import safe_string
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from scrubber.detectors import contains_keyword
@@ -50,13 +51,19 @@ from scrubber.tables import header_rows
 
 
 def _number_text(value) -> str:
-    """12345 -> "12345"; 12345.0 -> "12345"; other floats -> "" (not ID-like)."""
+    """12345 -> "12345"; 12345.0 -> "12345"; other floats -> "" (not ID-like).
+
+    openpyxl saves 16 digits, so a very long decimal can turn into a whole
+    number in the copy; it is read as that number.
+    """
     if isinstance(value, bool):
         return ""
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
+    if isinstance(value, float) and re.fullmatch(r"-?\d+", safe_string(value)):
+        return safe_string(value)
     return ""
 
 
@@ -133,8 +140,9 @@ def _scrub_cell(cell, header: str, location: str, scrubber: TextScrubber, result
     if not digits:
         if isinstance(value, float):
             # A decimal is never replaced, but 44332211.5 is listed when
-            # 44332211 is in the dictionary.
-            scrubber.plan(str(value), location)
+            # 44332211 is in the dictionary. Read as openpyxl will save it, so
+            # the check of the saved file finds the same text.
+            scrubber.plan(safe_string(value), location)
         return  # dates, booleans, decimals: nothing to scrub
     if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) < 9:
         digits = digits.zfill(9)  # Excel dropped the SSN's leading zeros

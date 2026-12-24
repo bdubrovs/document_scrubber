@@ -438,9 +438,8 @@ class TextScrubber:
         # 5. New account numbers, unless they turned out to be one of those.
         new_accounts = [a for a in accounts if not a.known and not _overlaps_any(a, bare + inside)]
 
-        # Part of one of our own IDs (CUST_170012) is no account number.
         inside, new_accounts, lettered_review = (
-            [f for f in found if not self.dictionary.in_id(written or text, f.start, f.end)]
+            self._outside_ids(written or text, found)
             for found in (inside, new_accounts, lettered_review))
 
         findings = formatted + known + bare + inside + new_accounts
@@ -449,6 +448,14 @@ class TextScrubber:
         # Report the characters exactly as they appear in the original.
         return ([replace(f, text=original[f.start:f.end]) for f in findings],
                 [replace(f, text=original[f.start:f.end]) for f in review])
+
+    def _outside_ids(self, text: str, found: List[Finding]) -> List[Finding]:
+        """found without what is only part of one of our own IDs (CUST_170012).
+
+        A dictionary account stays, even if another account's ID is the same
+        number: it must be replaced.
+        """
+        return [f for f in found if f.known or not self.dictionary.in_id(text, f.start, f.end)]
 
     def _add_columns(self, text: str, findings: List[Finding], review: List[Finding],
                      columns: Sequence[ColumnCell]) -> Tuple[List[Finding], List[Finding]]:
@@ -497,8 +504,9 @@ class TextScrubber:
         kept = [f for i, f in enumerate(findings) if i not in replaced]
         if replaced:
             # A longer number may have held a second account besides the cell's.
-            added += find_inside(blank_out(normalize_separators(text), kept + added),
-                                 self._is_known, self.settings.min_digits)
+            plain = normalize_separators(text)
+            added += self._outside_ids(plain, find_inside(
+                blank_out(plain, kept + added), self._is_known, self.settings.min_digits))
         result = sorted(kept + added, key=lambda f: f.start)
         return result, [r for r in review if not _overlaps_any(r, result)]
 

@@ -539,8 +539,11 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int,
             strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    blank = blanker(left_inside)
-    reason = leftover_reason(strings, replacements, min_digits, [blank(s) for s in strings])
+    without = None  # the same texts without the numbers left on purpose
+    if left_inside:
+        blank = blanker(left_inside)
+        without = [blank(s) for s in strings]
+    reason = leftover_reason(strings, replacements, min_digits, without)
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")
