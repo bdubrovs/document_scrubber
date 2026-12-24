@@ -18,7 +18,10 @@ import pytest
 from scrubber.dictionary import AccountDictionary
 from scrubber.handlers import pdf_handler
 from scrubber.handlers.pdf_handler import _fitting_size, scrub_pdf
+from scrubber.run import run_scrub
 from scrubber.scrub import Replacement, TextScrubber
+from scrubber.settings import load_settings
+from tests.conftest import draw_table, read_dictionary, write_dictionary
 
 
 @pytest.fixture
@@ -248,3 +251,70 @@ def test_form_field_name_scrubbed(tmp_path, scrubber):
     assert b"123-45-6789" not in target.read_bytes()
     with pymupdf.open(target) as out:
         assert [w.field_name for w in out[0].widgets()] == ["SSN XXX-XX-XXXX"]
+
+
+# ------------------------------------------- whole runs over PDF pages
+def scrub_run(folder, source, mode="dictionary", known=(), out="out"):
+    """Scrub one PDF with run_scrub, as a person does; return (output, rows).
+
+    A real run reads every file twice: accounts found in the first read are
+    known in the second. scrub_pdf alone doesn't show what that changes.
+
+    known  accounts put in the dictionary first (if it doesn't exist yet)
+    rows   the numbers this run added to the dictionary
+    """
+    dictionary = folder / "run-accounts.xlsx"
+    if not dictionary.exists():
+        write_dictionary(dictionary, [("000012345", "ACC001")]
+                         + [(number, f"KN{n}") for n, number in enumerate(known)])
+    settings_path = folder / "run.ini"
+    settings_path.write_text(
+        f"[paths]\ndictionary = {dictionary.name}\noutput_folder = {out}\n"
+        f"[accounts]\nmode = {mode}\nbackup_dictionary = no\n", encoding="utf-8")
+    before = len(read_dictionary(dictionary))
+    done = run_scrub([source], load_settings(settings_path))
+    assert done.exit_code == 0, (done.error, [r.error for r in done.reports])
+    rows = [str(number) for number, _ in read_dictionary(dictionary)[before:]]
+    return folder / out / source.name, rows
+
+
+def assert_second_scrub_changes_nothing(folder, scrubbed, mode="dictionary"):
+    """Scrub an output again, with the same dictionary: nothing may change."""
+    again, rows = scrub_run(folder, scrubbed, mode, out="again")
+    assert rows == []
+    assert sorted(all_text(again).split()) == sorted(all_text(scrubbed).split())
+
+
+# Scenario: lines whose replacement text the PDF stores apart from the line
+# it is drawn in: in the middle, at the start, two in one row, and sideways.
+# Protects: a scrubbed page is read in the order a person sees.
+# A failure means a second scrub takes an order number for an account.
+def test_replacements_read_where_drawn(tmp_path, scrubber):
+    document = pymupdf.open()
+    page = document.new_page()
+    # Drawn last to first, as a redacted page stores them.
+    page.insert_text((60, 80), "Transfer to acct", fontsize=10)
+    page.insert_text((190, 80), "ref 99887766", fontsize=10)
+    page.insert_text((60, 120), "Paid", fontsize=10)
+    page.insert_text((60, 160), "Closed", fontsize=10)
+    page.insert_text((200, 200), "99887755", fontsize=10)
+    for left, top in ((150, 80), (90, 120), (140, 120), (60, 200)):
+        page.insert_text((left, top), "ACCT4", fontsize=10)
+    page.insert_text((400, 300), "ACCT4", fontsize=10, rotate=90)
+    chars, directions = pdf_handler._page_chars(page, scrubber.is_own_replacement)
+    read = [" ".join(line.split()) for line in "".join(c[0] for c in chars).splitlines()]
+    assert read[0].startswith("Transfer to acct ACCT4") and "Paid ACCT4 ACCT4" in read
+    assert read.index("99887755") == read.index("Closed") + 2  # its ID is in between
+    assert "ACCT4" in read  # the sideways one stays a line of its own
+    assert {(round(x), round(y)) for x, y in directions.values()} == {(1, 0), (0, -1)}
+
+
+# Scenario: a labelled account in the middle of a line, then a reference.
+# Protects: scrubbing the scrubbed copy again changes nothing, in both modes.
+# A failure means the reference is replaced the second time.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_second_scrub_of_a_line(tmp_path, mode):
+    source = make_pdf(tmp_path / "in.pdf", ["Transfer to acct 70023456 ref 99887766"])
+    scrubbed, _ = scrub_run(tmp_path, source, mode)
+    assert "70023456" not in all_text(scrubbed) and "99887766" in all_text(scrubbed)
+    assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)

@@ -31,6 +31,7 @@ KEY RULES
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import List, Optional, Tuple
 
@@ -103,6 +104,11 @@ def mask_account(raw: str) -> str:
     return "".join(out)
 
 
+# What mask_account writes, with its dashes and spaces taken out: stars, then
+# the letters or digits that were kept (at most 3).
+_MASKED_ACCOUNT = re.compile(r"\*+[^\W_]{1,3}")
+
+
 def mask_ssn(raw: str) -> str:
     """Show only the last 4 digits of an SSN: "***-**-6789"."""
     return "***-**-" + digits_only(raw)[-4:]
@@ -172,6 +178,20 @@ class TextScrubber:
         if self.dictionary is not None:
             return self.dictionary.is_id(text)
         return looks_like_new_id(text)
+
+    def is_own_replacement(self, text: str) -> bool:
+        """True if the WHOLE text is something this tool writes itself.
+
+        That is the SSN replacement, one of our IDs (ACCT1) or, in last3
+        mode, a masked account ("****-**345"). The PDF handler uses it to
+        put such text back where it is drawn when a scrubbed page is read
+        again. Text that only contains a replacement gives False.
+        """
+        if text == self.settings.ssn_replacement or self._is_id(text):
+            return True
+        # Masks are only ours in last3 mode: stars, then what was kept.
+        return self.dictionary is None and _MASKED_ACCOUNT.fullmatch(
+            re.sub(r"[ -]", "", text)) is not None
 
     def find(self, text: str, column_header: str = "") -> List[Finding]:
         """Return every finding in text, in order, with no overlaps.

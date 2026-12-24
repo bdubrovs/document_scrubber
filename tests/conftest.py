@@ -130,6 +130,26 @@ def make_settings(tmp_path: Path, dictionary_path: Path):
     return build
 
 
+def draw_table(page, rows, columns, top: float = 80, align: str = "", size: float = 10,
+               pitch: float = 18) -> None:
+    """Draw rows of text on a PDF page, each cell at its column's position.
+
+    rows     lists of cell texts; "" leaves that cell empty
+    columns  the x position of each column's left edge, right edge or middle
+    top      baseline of the first row; pitch is the step to the next one
+    align    one letter per column: l (default), r or c
+    """
+    import pymupdf
+
+    for row_number, row in enumerate(rows):
+        for column, text in enumerate(row):
+            width = pymupdf.get_text_length(text, fontsize=size)
+            side = align[column] if align else "l"
+            left = columns[column] - {"l": 0, "r": width, "c": width / 2}[side]
+            if text:
+                page.insert_text((left, top + pitch * row_number), text, fontsize=size)
+
+
 def zip_text(path: Path) -> str:
     """All XML text inside a zip-based Office file (.docx/.xlsx), joined.
 

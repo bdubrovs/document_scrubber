@@ -103,6 +103,24 @@ def test_dictionary_mode_requires_dictionary(make_settings):
         TextScrubber(make_settings(), None)
 
 
+# Scenario: whole texts that are, or are not, something this tool writes, in
+# dictionary mode and in last3 mode.
+# Protects: is_own_replacement knows an ID, the SSN text and (last3 only) a
+# masked account, and takes nothing else for one, not even text that merely
+# contains one.
+# A failure means a second scrub of a PDF reads its text in the wrong order.
+def test_is_own_replacement(make_settings, dictionary_path, scrubber):
+    last3 = TextScrubber(make_settings(mode="last3"))
+    for s in (scrubber, last3):
+        assert s.is_own_replacement("ACCT4") and s.is_own_replacement("XXX-XX-XXXX")
+        for other in ("Closed", "4433221100", "acct ACCT4", "", "****"):
+            assert not s.is_own_replacement(other), other
+    # Every mask mask_account can write around a kept part is recognised.
+    for number in ("0000-12345", "87654321", "1234 5678 9012 3456", "AB-1234567"):
+        assert last3.is_own_replacement(mask_account(number))
+    assert not scrubber.is_own_replacement("****-**345")  # not ours in this mode
+
+
 # Scenario: masking helpers.
 # Protects: masks keep separators and only the last 3 (account) or 4 (SSN)
 # digits.
