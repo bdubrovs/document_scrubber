@@ -214,7 +214,7 @@ class TextScrubber:
                 if (len(digits_only(f.text)) > s.max_digits
                         and self._has_label(normalised, f, column_header, columns)):
                     f = replace(f, reason="too_long")
-                if s.review_numbers or f.reason != "unlabelled":
+                if s.review_numbers or f.reason not in NO_LABEL:
                     suspected.append(f)
         # Last, because it needs to know every number replaced or listed.
         if s.with_letters in ("review", "keyword") and not excluded:
@@ -617,9 +617,12 @@ class TextScrubber:
             # digits would be, as a long number, so list the whole code.
             for code in codes:
                 part = next((n for n in loose if _overlaps_any(n, [code])), None)
-                if part is not None and not _overlaps_any(code, suspected) and (
-                        self.settings.review_numbers or part.reason != "unlabelled"):
+                if part is None or _overlaps_any(code, suspected):
+                    continue
+                if part.reason not in NO_LABEL:
                     suspected.append(replace(code, reason=part.reason))
+                elif self.settings.review_numbers:  # its letters are part of it here
+                    suspected.append(replace(code, reason="unlabelled"))
         self._collect(reading, replaced + suspected, suspected, location, "", True, written=name)
         return self._plan_replacements(replaced, location)
 
@@ -669,6 +672,9 @@ class TextScrubber:
             result = result[:start] + new_text + result[end:]
         return result, [record for *_, record in planned]
 
+
+# The reasons that review_numbers = no leaves out.
+NO_LABEL = ("unlabelled", "unlabelled_letters")
 
 # "_" anywhere in a name, and "-" unless it sits between two digits.
 _NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")

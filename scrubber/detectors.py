@@ -115,6 +115,8 @@ class Finding:
                   beside       right after a number that was found or listed
                                (review)
                   unlabelled   long number, no context (review)
+                  unlabelled_letters  the same, but a few letters before it may
+                               be part of it (review)
     """
 
     start: int
@@ -436,12 +438,13 @@ class SpanLookup:
 
 
 # Up to 3 capitals right before a number, only a space or "_" between: "AB 1234567"
-# may be the account AB1234567 or 1234567.
+# may be the account AB1234567 or 1234567. Small letters are not looked at: too
+# many ordinary words in too many languages are that short ("de", "von", "til").
 _LETTERS_BEFORE = re.compile(r"(?<![^\W_]|[/.&'])([A-Z]{1,3})[ _]$")
 # The same few capitals when they are a word of their own.
 _SHORT_WORDS = frozenset(
-    ("a", "and", "as", "at", "by", "for", "id", "in", "is", "my", "new", "of", "old", "on",
-     "or", "ref", "the", "to", "was"))
+    ("a", "and", "as", "at", "by", "for", "id", "in", "is", "my", "new", "nr", "of", "old",
+     "on", "or", "ref", "the", "to", "was"))
 
 
 def _after_letters(text: str, start: int, words: Iterable[str]) -> bool:
@@ -1162,9 +1165,9 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
     min_digits  shortest number listed (the same minimum as new accounts)
 
     What was taken is blanked out first, so a number that would run into it is
-    still seen. Uses the account-number shape, so money, decimals and slash dates are
-    never listed; phone numbers and ISO dates are skipped too. Returns
-    findings of kind "review".
+    still seen. Uses the account-number shape, so money, decimals and slash
+    dates are never listed; phone numbers and ISO dates are skipped too.
+    Returns findings of kind "review".
     """
     exclude = tuple(exclude)
     # What a number here must not touch, besides what was taken.
@@ -1185,7 +1188,8 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
             continue
         if exclude and keyword_before(text, start, exclude, ACCOUNT_KEYWORD_WINDOW):
             continue
-        _reason = "nine_digits" if nine else "unlabelled"
+        _reason = ("nine_digits" if nine
+                   else "unlabelled_letters" if _after_letters(text, start, exclude) else "unlabelled")
         found.append(Finding(start, end, "review", raw, reason=_reason))
     return found
 

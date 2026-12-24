@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from scrubber.dictionary import AccountDictionary
+from scrubber.suspects import NO_ID_REASONS
 from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
 from tests.conftest import approve, write_dictionary
 
@@ -519,6 +520,12 @@ def test_letters_before_a_new_number(scrub_text):
         assert "9988776" in [number for number, _ in scrub_text("dictionary", text)[1]], text
     assert scrub_text("dictionary", "Account XY 9988776. Account 9988776")[1] == [
         ("9988776", "label")]
+    # Without a label: unsure as before, but with no ID either.
+    for text, reason in (("XY 9988776", "unlabelled_letters"), ("XY_9988776", "unlabelled_letters"),
+                         ("NR 9988776", "unlabelled"), ("xy 9988776", "unlabelled"),
+                         ("order 9988776", "unlabelled")):
+        assert scrub_text("dictionary", text)[1] == [("9988776", reason)], text
+    assert {"after_letters", "unlabelled_letters"} <= set(NO_ID_REASONS)
 
 
 # Scenario: a number longer than any account, after an account word, under an

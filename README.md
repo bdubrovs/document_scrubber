@@ -431,7 +431,7 @@ with the reason and where it is:
 |---|---|---|
 | **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has; gives exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
-| **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label | Usually something else, such as an order number |
+| **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
 - Numbers are masked (last 3 digits) on screen, on the page and in the
   `--report` file, also where they are part of a file name, unless you show
@@ -444,8 +444,8 @@ with the reason and where it is:
 - A number that **contains an account number from your dictionary** gets no
   suggested ID, because the longer number may be something else. If the whole of
   it should be hidden, add it to the dictionary yourself.
-- With **letters before it that may be part of the number** (`Account AB 7654321`), only
-  the digits are listed, with no suggested ID: look at the document to see
+- With up to 3 **capitals before it that may be part of the number** (`AB 7654321`, labelled or
+  not), only the digits are listed, with no suggested ID: look at the document to see
   whether the account is `7654321` or `AB7654321`, and add that one.
 - `review_numbers = no` leaves out only the long numbers with no label.
 - **What is not listed:** phone numbers (`555-123-4567`), dates, money and

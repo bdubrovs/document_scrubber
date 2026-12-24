@@ -18,7 +18,7 @@ DATA FLOW
 KEY RULES
     * No full number outside the Excel list file: Sighting.original holds the
       original text; callers mask it with mask_account before showing it.
-    * "Best" reason = earliest in REASONS (contains is best; unlabelled is worst).
+    * "Best" reason = earliest in REASONS (contains is best; unlabelled ones are worst).
     * No ID is suggested for a number that shouldn't simply be added to the
       dictionary (NO_ID_REASONS).
     * collect_suspects never cuts the list. Where report.py or ui.py shows
@@ -39,7 +39,7 @@ from scrubber.detectors import account_chars, account_key
 REASONS: Tuple[str, ...] = (
     "contains", "column", "label", "list", "after_letters", "look_alike",   # likely accounts
     "ssn_elsewhere", "nine_digits",             # possible SSN
-    "beside", "too_long", "unlabelled",        # unsure
+    "beside", "too_long", "unlabelled", "unlabelled_letters",  # unsure
 )
 
 # The three groups, in display order.
@@ -62,6 +62,7 @@ REASON_TEXT: Dict[str, str] = {
     "beside":      "right after another number",
     "too_long":    "labelled as an account, but longer than one usually is",
     "unlabelled":  "long number with no label",
+    "unlabelled_letters": "no label, and the letters before it may be part of the number",
 }
 
 # Map each reason to its group.
@@ -77,10 +78,12 @@ _REASON_GROUP: Dict[str, str] = {
     "beside":      "unsure",
     "too_long":    "unsure",
     "unlabelled":  "unsure",
+    "unlabelled_letters": "unsure",
 }
 
 # Reasons that say the number may not be an account by itself.
-NO_ID_REASONS: Tuple[str, ...] = ("contains", "after_letters", "ssn_elsewhere", "nine_digits")
+NO_ID_REASONS: Tuple[str, ...] = (
+    "contains", "after_letters", "ssn_elsewhere", "nine_digits", "unlabelled_letters")
 
 
 @dataclass(frozen=True)
