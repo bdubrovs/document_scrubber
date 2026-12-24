@@ -26,6 +26,11 @@ KEY RULES
       between, when it follows another account number in a list
       ("Accounts: 12345678, 23456789"), or when the caller says it sits under
       an account column header.
+    * A blank space (or newline) alone continues a list only when the previous
+      number itself had account context (a keyword, column, or its own list
+      entry). A real separator (comma, semicolon, '&', 'and', 'or') always
+      continues a list. Otherwise a known account would pull in whatever
+      number is printed beside it, such as an order number.
     * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
       (01/15/2024) are never account candidates. Dates written with dashes
       (2024-01-15, 01-15-2024) are never NEW account numbers, even after an
@@ -35,6 +40,9 @@ KEY RULES
       stricter rules: a dictionary entry is found anywhere, a new one needs
       at least 4 digits and, by default, a column headed "Account Number"
       (after just a keyword it is listed for review instead).
+    * On a PDF page a heading is found by position, so it is judged more
+      strictly than a spreadsheet's header: names_number_column() accepts
+      only one that names the number itself, never "Account Summary".
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -46,7 +54,7 @@ import bisect
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Callable, Iterable, List
+from typing import Callable, Iterable, List, Optional, Sequence
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -300,6 +308,51 @@ DASHED_DATE = re.compile(
 LIST_CONNECTOR = re.compile(r"\s*(?:,|;|&|\band\b|\bor\b)?\s*", re.IGNORECASE)
 
 
+def _continues_list(text: str, last: Optional[int], start: int,
+                    had_context: bool, cell_starts: Sequence[int] = ()) -> bool:
+    """True when the gap from last to start is a valid list continuation.
+
+    text        the full text being scanned
+    last        end position of the previous accepted number, or None when
+                there is no previous number
+    start       start position of the candidate number
+    had_context True when the previous number itself had account context
+                (from a keyword, a column, or its own list entry)
+    cell_starts sorted positions where a table cell starts a new column, so
+                a list can't run into it (PDF pages only)
+
+    Returns False immediately when last is None: without a previous number
+    there is no list to continue.
+    Returns True when the connector text between the two numbers contains a
+    visible separator character (comma, semicolon, '&', 'and', 'or'): a real
+    separator always starts or continues a list.
+    Otherwise (blank space only, including newlines) returns had_context, so
+    a space alone continues a list only when the previous number was itself
+    labelled or already in a list.  This prevents an unlabelled known account
+    from silently pulling in the value printed beside it in a table.
+    A blank gap never continues a list into another column either: there the
+    space separates two fields, not two entries of one list. A list that
+    goes on straight down its own column has no cell start in between.
+    """
+    if last is None:
+        # No previous number to chain from.
+        return False
+    between = text[last:start]
+    # Gap contains characters that are not part of a list connector at all.
+    if LIST_CONNECTOR.fullmatch(between) is None:
+        return False
+    # A real separator character: always a list regardless of prior context.
+    if between.strip():
+        return True
+    # Blank only (spaces and/or newlines): continue only when prior context exists.
+    if not had_context:
+        return False
+    # A cell starting between the two numbers puts them in different columns.
+    at = bisect.bisect_right(cell_starts, last)
+    crosses_cell = at < len(cell_starts) and cell_starts[at] <= start
+    return not crosses_cell
+
+
 def _overlaps(start: int, end: int, spans: Iterable[Finding]) -> bool:
     """True if [start, end) overlaps any finding's span."""
     return any(start < f.end and f.start < end for f in spans)
@@ -310,7 +363,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                   is_known: Callable[[str], bool],
                   column_is_account: bool = False,
                   skip: Iterable[Finding] = (),
-                  lettered_ends: Iterable[int] = ()) -> List[Finding]:
+                  lettered_ends: Iterable[int] = (),
+                  cell_starts: Sequence[int] = ()) -> List[Finding]:
     """Find account numbers in text.
 
     keywords / exclude     account keywords and exclude words from settings
@@ -321,6 +375,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     lettered_ends          where account numbers with letters end in the same
                            text, sorted, so a list can go on from one
                            ("AB1234567, 12345678")
+    cell_starts            where table cells start on a PDF page, so a space
+                           between two cells isn't a list (see _continues_list)
 
     A candidate is accepted when (checked in this order):
       1. the dictionary knows it AND it is written with at least min_digits
@@ -328,10 +384,16 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
       2. otherwise, if it is a dashed date (DASHED_DATE), it is rejected
          (with context, it still continues a list of accounts);
       3. otherwise it needs context, one of: the column is an account column;
-         it follows an accepted account number with only a list connector in
-         between; an account keyword is just before it (with no exclude word
-         in between). A known number written short ("12345") is accepted
-         this way, any length; an unknown one must be min..max digits long.
+         it follows an accepted account number in a list; an account keyword
+         is just before it (with no exclude word in between). A known number
+         written short ("12345") is accepted this way, any length; an unknown
+         one must be min..max digits long.
+
+    List continuation: two numbers with a real separator (comma, semicolon,
+    '&', 'and', 'or') between them always form a list.  Two numbers with only
+    blank space between them form a list only when the first number itself had
+    account context.  See _continues_list for the full rule.
+
     Why rule 2 exists: see DASHED_DATE.
     Why rule 1 has a length limit: the dictionary ignores leading zeros, so
     the entry 000012345 matches "12345". Without the limit every ZIP code or
@@ -341,6 +403,12 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     lettered_ends = list(lettered_ends)
     findings = []
     chain_end = None  # end of the last accepted number, for lists
+    chain_context = False  # True when the last accepted number had account context
+
+    def context(start: int, in_list: bool) -> bool:
+        """True when this candidate itself has account context."""
+        return bool(column_is_account or in_list
+                    or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
 
     for match in ACCOUNT_CANDIDATE.finditer(text):
         start, end, raw = match.start(), match.end(), match.group(0)
@@ -352,6 +420,14 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
 
         # Rule 1: a known number, written long enough, needs no context.
         if known and len(digits) >= min_digits:
+            # Compute context before accepting, so the next number knows
+            # whether this known number was itself labelled.  A known number
+            # is accepted regardless, but chain_context must be accurate so
+            # _continues_list can decide whether a later blank-separated
+            # value may follow.
+            in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
+                       or _follows_other_kind(text, start, lettered_ends))
+            chain_context = context(start, in_list)
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
@@ -359,10 +435,14 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         # Rule 2: a dashed date is never a new account number. If it has
         # account context it is skipped but keeps a list going, so in
         # "Accounts: 2026-01-15, 87654321" the second number is still found.
-        in_list = (chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
                    or _follows_other_kind(text, start, lettered_ends))
-        has_context = bool(column_is_account or in_list or keyword_before(
-            text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        has_context = context(start, in_list)
+        # When this number is accepted (or a dashed date has context) the
+        # chain continues with known context, so set chain_context = True.
+        # If has_context is False and chain_end is set to None below,
+        # chain_context is ignored until chain_end becomes non-None again.
+        chain_context = True
         if DASHED_DATE.fullmatch(raw):
             chain_end = end if has_context else None
             continue
@@ -449,6 +529,37 @@ def is_account_number_header(header: str, keywords: Iterable[str],
             and contains_keyword(header, _NUMBER_HEADER_WORDS)
             and not contains_keyword(header, ("id",))
             and not (exclude and contains_keyword(header, exclude)))
+
+
+# What follows the keyword in a heading that names the number itself: nothing
+# ("Account"), or straight away "#" or a word for number ("Acct No.").
+_NAMES_NUMBER = (r"(?:[^a-z0-9]*$"
+                 r"|[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr|id)(?![a-z0-9])))")
+
+# ZIP+4: 12345-6789.
+_ZIP_PLUS_4 = re.compile(r"\d{5}-\d{4}")
+
+
+def names_number_column(heading: str, keywords: Iterable[str],
+                        exclude: Iterable[str]) -> bool:
+    """True if a printed heading says the column holds the number itself.
+
+    Used for headings found by position on a PDF page, where a title such as
+    "Account Summary" can sit above a table just like a heading does. So the
+    keyword must end the heading ("From Account") or be followed at once by a
+    word for number ("Account Number", "Acct #"). "Account Activity Reference
+    Number" and "Account Type" are not headings of account numbers.
+    """
+    if contains_keyword(heading, exclude):
+        return False
+    lowered = heading.lower()
+    return any(re.search(_word_pattern(keyword) + _NAMES_NUMBER, lowered)
+               for keyword in keywords)
+
+
+def is_phone_or_zip(text: str) -> bool:
+    """True if the whole text is laid out like a phone number or a ZIP+4."""
+    return bool(PHONE_SHAPE.fullmatch(text) or _ZIP_PLUS_4.fullmatch(text))
 
 
 # A run of letters and digits joined by optional single dashes; each such run
@@ -589,7 +700,8 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                            is_id: Callable[[str], bool],
                            policy: str,
                            column_is_account_number: bool = False,
-                           digit_accounts: Iterable[Finding] = ()) -> tuple:
+                           digit_accounts: Iterable[Finding] = (),
+                           cell_starts: Sequence[int] = ()) -> tuple:
     """Find account numbers that mix letters and digits.
 
     Returns (findings, review): findings are replaced; review are kind
@@ -604,6 +716,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                            (see is_account_number_header)
     digit_accounts         what find_accounts found in the same text, so a
                            list can go on from one ("12345678, AB1234567")
+    cell_starts            as for find_accounts
 
     Rules, in order:
       1. Only values with at least one letter AND one digit; digits-only
@@ -619,9 +732,16 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
       5. A NEW value must be min..max characters with at least
          LETTERED_MIN_DIGITS digits, then needs context as the policy says.
          A known value written short is replaced only with context.
-         Context is a keyword, or following another account in a list. A
-         value listed for review keeps the list going too, so every
+         Context is a keyword, column, or following another account in a
+         list. A value listed for review keeps the list going too, so every
          account in it is listed, not just the first.
+      6. A value right after an account, with only blanks between and no
+         context, is listed for review under "review" and "keyword": nothing
+         says it is an account, but nobody would hear of it otherwise.
+
+    List continuation: same rule as find_accounts: blank space alone
+    continues a list only when the previous number had account context.
+    See _continues_list for the full rule.
 
     No SSN can sit inside one of these values: a formatted SSN never
     touches a letter, digit or dash, and a value here has no spaces.
@@ -631,12 +751,23 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
     spaced = tuple(findings)
     digit_ends = sorted(f.end for f in digit_accounts if not _overlaps(f.start, f.end, spaced))
     chain_end = None  # end of the last accepted or listed value, for lists
+    chain_context = False  # True when the last accepted value had account context
+
+    def context(start: int, in_list: bool) -> bool:
+        """True when this candidate itself has account context."""
+        return bool(column_is_account_number or in_list
+                    or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
 
     for match in LETTERED_CANDIDATE.finditer(text):
         start, end, raw = match.start(), match.end(), match.group(0)
         # A list can go on from a number find_spaced_known took, too.
+        # It has context if it is labelled or in a list itself, so look at the
+        # number before it first ("Acct 11112222, AB 1234567 CD7654321").
         for taken in spaced:
             if taken.end <= start and (chain_end is None or taken.end > chain_end):
+                in_list = (_continues_list(text, chain_end, taken.start, chain_context, cell_starts)
+                           or _follows_other_kind(text, taken.start, digit_ends))
+                chain_context = context(taken.start, in_list)
                 chain_end = taken.end
         if _overlaps(start, end, spaced):
             continue  # part of a dictionary entry written with spaces
@@ -645,6 +776,11 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             continue
         known = is_known(raw)
         if known and len(chars) >= min_digits:
+            # Compute context before accepting, so the next number knows
+            # whether this known number was itself labelled.
+            in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
+                       or _follows_other_kind(text, start, digit_ends))
+            chain_context = context(start, in_list)
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
@@ -655,17 +791,24 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             continue
         if policy == "off" and not known:
             continue
-        in_list = (chain_end is not None and LIST_CONNECTOR.fullmatch(text[chain_end:start])
+        in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
                    or _follows_other_kind(text, start, digit_ends))
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        # Right after an account with only blanks between, but no list: too
+        # little to replace it, enough to ask a person (rule 6).
+        beside = (not by_keyword and chain_end is not None
+                  and LIST_CONNECTOR.fullmatch(text[chain_end:start]) is not None)
+        # Only a value with context of its own passes it on to the next.
+        chain_context = bool(column_is_account_number or by_keyword)
         if is_date:
-            chain_end = end if by_keyword else None
+            chain_end = end if by_keyword or beside else None
             continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
             findings.append(Finding(start, end, "account", raw, known=known))
             chain_end = end
-        elif by_keyword and policy == "review":
+        elif (by_keyword and policy == "review") or (
+                beside and policy in ("review", "keyword")):
             review.append(Finding(start, end, "review", raw))
             chain_end = end
         else:

@@ -16,6 +16,9 @@ from scrubber.detectors import (
     contains_keyword,
     find_accounts,
     find_formatted_ssns,
+    find_review_numbers,
+    is_phone_or_zip,
+    names_number_column,
     has_code,
     is_bare_heading,
     is_empty_value,
@@ -203,6 +206,109 @@ def test_short_known_numbers_need_context():
 def test_period_before_number():
     assert found("Account No.98765432") == ["98765432"]
     assert found("Account balance 1.98765432") == []
+
+
+# Scenario: lists where a space alone separates values, and lists where a
+# comma, "and", or newline separates them, with both new and known numbers.
+# Protects: a space alone continues a list only when the previous number had
+# context, and real separators always continue a list.
+# A failure means labelled accounts are missed, or unlabelled ones are taken.
+@pytest.mark.parametrize("text, expected", [
+    # Keyword gives context: space-separated new numbers both found.
+    ("Accounts: 12345678 23456789", ["12345678", "23456789"]),
+    # Keyword with one number per line: newline is blank, context carries.
+    ("Accounts:\n12345678\n23456789", ["12345678", "23456789"]),
+    # Comma separator: always a list regardless of context.
+    ("Accounts: 12345678, 23456789", ["12345678", "23456789"]),
+    # "and" separator: always a list.
+    ("Accounts: 12345678 and 23456789", ["12345678", "23456789"]),
+    # Known number with keyword context: space-separated new number found.
+    ("Account 66001122 77001133", ["66001122", "77001133"]),
+    # Known number with comma after it: comma always makes a list.
+    ("Paid 66001122, 77001133", ["66001122", "77001133"]),
+])
+def test_lists_kept(text, expected):
+    # 66001122 is in KNOWN so it is accepted anywhere; 77001133 is new.
+    known = set(KNOWN) | {"66001122"}
+    assert found(text, known=known) == expected
+    # On a run's second read the first number is known already: same result.
+    assert found(text, known=known | {expected[0]}) == expected
+
+
+# Scenario: a known account with no keyword, followed by another number with
+# only a space or newline between them.
+# Protects: a space alone does not extend an unlabelled known account into a
+# list; the second number is not replaced but appears in the review list.
+# A failure means values next to known accounts in a table are silently scrubbed.
+def test_space_is_not_a_list():
+    # 66001122 is known but has no account-keyword context in "Paid ...".
+    known = set(KNOWN) | {"66001122"}
+    is_known = lambda d: d.lstrip("0") in known
+
+    # Space between known and new number.
+    text_space = "Paid 66001122 77001133"
+    result_space = find_accounts(
+        text_space, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=is_known, skip=find_formatted_ssns(text_space))
+    assert [f.text for f in result_space] == ["66001122"]
+    review_space = find_review_numbers(
+        text_space, taken=result_space, exclude=EXCLUDE, min_digits=6)
+    assert any(r.text == "77001133" for r in review_space)
+
+    # Newline between known and new number: same behaviour.
+    text_nl = "Paid 66001122\n77001133"
+    result_nl = find_accounts(
+        text_nl, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=is_known, skip=find_formatted_ssns(text_nl))
+    assert [f.text for f in result_nl] == ["66001122"]
+    review_nl = find_review_numbers(
+        text_nl, taken=result_nl, exclude=EXCLUDE, min_digits=6)
+    assert any(r.text == "77001133" for r in review_nl)
+
+
+# Scenario: 5,000 known numbers in one text, all space-separated.
+# Protects: the list-context logic is iterative, not recursive, so a long
+# list of known numbers never hits Python's recursion limit.
+# A failure means processing a file with many known accounts raises an error.
+def test_long_known_list_does_not_overflow():
+    # Build 5,000 unique 8-digit numbers that are all "known".
+    numbers = [str(10000000 + i) for i in range(5000)]
+    known_set = set(numbers)
+    # The keyword gives the first number context; the rest follow via spaces.
+    text = "Accounts: " + " ".join(numbers)
+    result = find_accounts(
+        text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=lambda d: d in known_set, skip=[])
+    assert len(result) == 5000
+
+
+# Scenario: headings printed above a column of a PDF table.
+# Protects: only a heading that names an account number or SSN counts, not a
+# title or another field of the account.
+# A failure means account columns are missed, or a column of references under
+# a title like "Account Activity" is replaced.
+@pytest.mark.parametrize("heading, expected", [
+    ("Account Number", True), ("Acct No.", True), ("Account #", True),
+    ("From Account", True), ("Routing Number", True), ("Account ID", True),
+    ("ACCOUNT", True), ("SSN", True), ("Social Security Number", True),
+    ("Account Summary", False), ("Account Activity", False), ("Account Type", False),
+    ("Account Holder", False), ("Account Phone Number", False),
+    ("Account Activity Reference Number", False), ("Account Notes", False),
+    ("Order Number", False), ("Accounting", False),
+])
+def test_names_number_column(heading, expected):
+    keywords = KEYWORDS + ("ssn", "social security")
+    assert names_number_column(heading, keywords, EXCLUDE) is expected
+
+
+# Scenario: phone numbers and ZIP+4 codes, and numbers that only look close.
+# Protects: such values under an account heading are listed, not replaced.
+# A failure means phones get account IDs, or accounts are left as "phones".
+def test_is_phone_or_zip():
+    for text in ("555-123-4567", "(555) 123-4567", "12345-6789"):
+        assert is_phone_or_zip(text), text
+    for text in ("4433221100", "123456-789", "8765-4321-99", "tel 555-123-4567", ""):
+        assert not is_phone_or_zip(text), text
 
 
 # is_bare_heading is asked about account and SSN keywords together.

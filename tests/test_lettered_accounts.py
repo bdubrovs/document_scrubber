@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from scrubber.detectors import (
+    Finding,
     account_key,
     find_lettered_accounts,
     is_account_number_header,
@@ -279,6 +280,28 @@ def test_known_written_with_spaces(make_settings, lettered_dictionary, policy, t
     assert s.scrub(out, "A1") == (out, [])
 
 
+# Scenario: a labelled list whose middle entry is a dictionary number written
+# with a space, then the same entry with no label or list before it.
+# Protects: a list goes on past such an entry, so the new number after it is
+# listed (or replaced); without a label the space still ends it.
+# A failure means a labelled account stays in the file and nobody is told.
+def test_list_goes_on_past_a_spaced_entry():
+    labelled = "Acct 11112222, KX 4455667 CD8800113"
+    first = find_lettered_accounts(
+        labelled, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=lambda t: account_key(t) in KNOWN, is_id=looks_like_new_id, policy="review",
+        digit_accounts=[Finding(5, 13, "account", "11112222")])
+    assert [f.text for f in first[0]] == ["KX 4455667"]
+    assert [r.text for r in first[1]] == ["CD8800113"]
+    # The same when the entry before it has letters too.
+    assert lettered("Acct EF7700113, KX 4455667 CD8800113", policy="keyword")[0] == [
+        "KX 4455667", "EF7700113", "CD8800113"]
+    # No label: the number is listed whatever the policy, never replaced.
+    for policy in ("review", "keyword"):
+        assert lettered("Paid KX 4455667 CD8800113", policy=policy) == (
+            ["KX 4455667"], ["CD8800113"])
+
+
 # Scenario: the replaced number is still in the output, with a space in it.
 # Protects: the post-save check reads spaces the way the scrubber does.
 # A failure means an unsafe file reaches the output folder.
@@ -398,6 +421,29 @@ def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
     assert s.scrub("KX 4455667, 12345678", "A1")[0] == "ACCT2, ACCT3"
     assert s.scrub("Account AB1234567, 078-05-1120", "A2")[0] == "Account AB1234567, XXX-XX-XXXX"
+
+
+# Scenario: a known lettered account followed by another lettered value with
+# only a space between them (no account keyword), then a full list including
+# digit accounts after the known one.
+# Protects: a space alone does not extend an unlabelled account into a list;
+# a comma or account keyword still does.
+# A failure means unrelated codes next to a known lettered account are replaced.
+def test_space_does_not_extend_lettered_list(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "accounts.xlsx",
+                            [("AB7654321", "ACCT1")])
+    s = make(make_settings, path, with_letters="keyword")
+    # AB7654321 is known; CD7654321 follows with only a space: not in a list.
+    out_space, _ = s.scrub("Paid AB7654321 CD7654321", "A1")
+    assert "ACCT1" in out_space      # the known account is replaced
+    assert "CD7654321" in out_space  # the unlabelled unknown one is not replaced
+    # AB7654321 is known; comma then digit accounts complete the list.
+    # 77001133 follows with a comma (real separator), 88001133 follows with a
+    # space but chain_context is True from the keyword "Accounts:".
+    out_list, _ = s.scrub("Accounts: AB7654321, 77001133 88001133", "A2")
+    assert "AB7654321" not in out_list  # known lettered replaced
+    assert "77001133" not in out_list   # digit after comma: replaced
+    assert "88001133" not in out_list   # digit after space with context: replaced
 
 
 # Scenario: a dictionary with an older-style ID, whose table refuses to be

@@ -10,7 +10,8 @@ HOW IT WORKS
     * build_corpus() writes, into tmp_path, a seeded (repeatable) set of
       made-up client records spread across a CSV, a two-sheet Excel
       workbook, a Word letter (header, footer, table, a number split across
-      formatting runs) and a three-page PDF. It returns the ground truth:
+      formatting runs) and a four-page PDF (three pages of lines, one with
+      a table). It returns the ground truth:
       every planted SSN and account number (all must disappear) and every
       look-alike number (phones, dates, amounts, ZIP codes, order numbers;
       all must survive untouched).
@@ -52,7 +53,7 @@ import pymupdf
 import pytest
 from docx.shared import Pt
 
-from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
+from tests.conftest import SAMPLE_ROWS, draw_table, read_dictionary, write_dictionary
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = Path(__file__).resolve().parent / "offline_guard"
@@ -196,7 +197,7 @@ def build_corpus(root: Path, seed: int = SEED) -> Corpus:
     document.add_paragraph(f"Payment of {amount} received on {date}.")
     document.save(corpus.inputs / "letter.docx")
 
-    # PDF: three pages of statement lines.
+    # PDF: three pages of statement lines, then a page with a table.
     pdf = pymupdf.open()
     for _ in range(3):
         page = pdf.new_page()
@@ -209,6 +210,18 @@ def build_corpus(root: Path, seed: int = SEED) -> Corpus:
                              fontsize=9)
             corpus.sensitive.update([acct, ssn])
             y += 18
+    # In reading order "Order No" and a date sit between "Account Number" and
+    # each account, so these are found only by the heading above them.
+    # Column x positions leave room for the longest number.
+    page = pdf.new_page()
+    rows = [("Date", "Account Number", "Order No")]
+    for _ in range(8):
+        acct, order = account(), _digits(rng, 7)
+        date = survivors()[1]
+        keep(date, order)
+        rows.append((date, acct, order))
+        corpus.sensitive.add(acct)
+    draw_table(page, rows, (72, 200, 330))
     pdf.save(corpus.inputs / "statement.pdf")
     pdf.close()
 
@@ -347,7 +360,7 @@ def test_cli_scrubs_everything_offline(corpus):
     assert leaks((corpus.root / "report.csv").read_text(encoding="utf-8-sig"), corpus.sensitive) == []
 
     text = "\n".join(everything_in(p) for p in corpus.out.iterdir())
-    readable = "\n".join(pymupdf.open(corpus.out / "statement.pdf")[i].get_text() for i in range(3))
+    readable = "\n".join(pymupdf.open(corpus.out / "statement.pdf")[i].get_text() for i in range(4))
     readable += (corpus.out / "clients.csv").read_text(encoding="utf-8")
     for value in corpus.survivors:
         assert value in text or value in readable, f"look-alike {value!r} was changed"
@@ -464,7 +477,7 @@ def test_outputs_keep_their_structure(corpus):
     for zip_file in ("letter.docx", "workbook.xlsx"):
         with zipfile.ZipFile(corpus.out / zip_file) as archive:
             assert archive.testzip() is None
-    assert pymupdf.open(corpus.out / "statement.pdf").page_count == 3
+    assert pymupdf.open(corpus.out / "statement.pdf").page_count == 4
     with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
         assert len(list(csv.reader(handle))) == 41
 
