@@ -246,7 +246,7 @@ function renderFile(file, run) {
   if (file.download !== null) {
     const link = el("a", "Download scrubbed copy");
     link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
-    link.download = file.name;
+    link.download = "";  // the server gives the real name; file.name may be masked
     const line = el("p");
     line.append(link);
     section.append(line);

@@ -591,8 +591,10 @@ def _run_cli(tmp_path, files, *extra):
 # Scenario: a number labelled in one file and unlabelled in another, plus an
 # unlabelled number in a file name.
 # Protects: the discovery pass makes the labelled number known everywhere,
-# so only truly unknown numbers are listed, including ones in names.
-# A failure means the list shows numbers that were in fact replaced.
+# so only truly unknown numbers are listed, including ones in names, where
+# they are masked too.
+# A failure means the list shows numbers that were in fact replaced, or a file
+# name gives a number away.
 def test_cli_lists_only_unknown_numbers(tmp_path, capsys):
     code = _run_cli(tmp_path, {
         "a.csv": "note\nsee 87654321\n",          # unlabelled here...
@@ -601,10 +603,10 @@ def test_cli_lists_only_unknown_numbers(tmp_path, capsys):
     }, "--report", str(tmp_path / "r.csv"))
     assert code == 0
     listed = [(r[0], r[1], r[3]) for r in csv.reader((tmp_path / "r.csv").open()) if r[2] == "long number"]
-    assert listed == [("Ref 55443322.csv", "file name", "*****322"),
-                      ("Ref 55443322.csv", "row 2, column A (note)", "*****766")]
+    assert listed == [("Ref *****322.csv", "file name", "*****322"),
+                      ("Ref *****322.csv", "row 2, column A (note)", "*****766")]
     out = capsys.readouterr().out
-    assert "87654321" not in out and "99887766" not in out
+    assert not any(number in out for number in ("87654321", "99887766", "55443322"))
     assert ("87654321", "ACCT4") in read_dictionary(tmp_path / "accounts.xlsx")
 
 

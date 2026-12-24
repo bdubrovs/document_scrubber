@@ -25,7 +25,9 @@ KEY RULES
       output file or the report file would land on an input file, the
       dictionary (or its lock/backups) or the settings file.
     * SSNs and account numbers in file and folder names are scrubbed too, so
-      the output folder and the report never show them.
+      the output folder and the report never show them. A suspected number
+      stays in the output's name; reports mask it, and error messages about
+      names have their numbers blanked out (safe_error).
     * Steps 5-6 order matters: scrubbed files reference new dictionary IDs, so
       they are only published once the dictionary holding those IDs is saved.
       If anything fails before that, the staging folder is deleted and the
@@ -218,7 +220,7 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
         try:
             check_paths(jobs, settings, report)
         except UsageError as exc:
-            return RunResult(EXIT_NOTHING_DONE, error=clean(exc))
+            return RunResult(EXIT_NOTHING_DONE, error=safe_error(exc))
         output_root = staging / "out"
         reports = [_scrub_one(job, output_root, scrubber) for job in jobs]
 
@@ -245,7 +247,7 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
             return RunResult(EXIT_NOTHING_DONE, dictionary_used=dictionary is not None,
                              dictionary_note=dictionary_note,
                              error=f"couldn't put the scrubbed files in the output folder "
-                                   f"({clean(exc)}); some may be missing. The dictionary "
+                                   f"({safe_error(exc)}); some may be missing. The dictionary "
                                    f"was already updated, so running again is safe")
     finally:
         heartbeat.stop()

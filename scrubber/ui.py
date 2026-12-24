@@ -64,7 +64,9 @@ KEY RULES (security)
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
     * Suspected numbers reach the page masked, like replaced ones. The key
-      they are matched by is the full number, so it is never sent.
+      they are matched by is the full number, so it is never sent. File
+      names, places and messages have them masked too (report.shown_text), so
+      a download is named by the server, not by the page.
 """
 
 from __future__ import annotations
@@ -87,7 +89,14 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from scrubber.handlers import supported_extensions
-from scrubber.report import clean, readable_note, safe_error, shown_number, shown_original
+from scrubber.report import (
+    clean,
+    readable_note,
+    safe_error,
+    shown_number,
+    shown_original,
+    shown_text,
+)
 from scrubber.run import (
     EXIT_NOTHING_DONE,
     UPLOAD_PREFIX,
@@ -279,12 +288,15 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
-def _suspect_json(suspect: Suspect, show_originals: bool) -> Dict:
-    """One suspected number for the page: masked, why it is listed, and where."""
+def _suspect_json(suspect: Suspect, show_originals: bool, shown: Callable[[str], str]) -> Dict:
+    """One suspected number for the page: masked, why it is listed, and where.
+
+    shown  what report.shown_text() gave for this run
+    """
     places = suspect.places[:PAGE_PLACES]
     return {"number": shown_number(suspect.number, show_originals),
             "why": REASON_TEXT[suspect.reason],
-            "places": [{"file": clean(name), "where": clean(location)} for name, location in places],
+            "places": [{"file": shown(name), "where": shown(location)} for name, location in places],
             "more_places": suspect.count - len(places)}
 
 
@@ -295,21 +307,22 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
     "suspects" has every group, each with its total and at most PAGE_ROWS
     items; the page says how many more there are.
     """
+    shown = shown_text(result.reports, show_originals)
     files = []
     for index, report in enumerate(result.reports):
-        entry = {"name": clean(report.name), "status": "ok", "message": "",
+        entry = {"name": shown(report.name), "status": "ok", "message": "",
                  "replacements": [], "warnings": [], "download": None}
         if report.error is not None:
-            entry.update(status="failed", message=safe_error(report.error))
+            entry.update(status="failed", message=shown(safe_error(report.error)))
         elif report.result.skipped:
-            entry.update(status="skipped", message=clean(report.result.skipped))
+            entry.update(status="skipped", message=shown(report.result.skipped))
         else:
             entry["replacements"] = [
-                {"location": clean(r.location), "kind": r.kind,
+                {"location": shown(r.location), "kind": r.kind,
                  "original": shown_original(r, show_originals),
                  "replacement": clean(r.replacement), "new": r.new_id}
                 for r in report.result.replacements]
-            entry["warnings"] = [clean(w) for w in report.result.warnings]
+            entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
                 entry["download"] = index
         files.append(entry)
@@ -317,7 +330,8 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
     for group in GROUPS:
         members = in_group(result.suspects, group)
         suspects[group] = {"total": len(members),
-                           "items": [_suspect_json(s, show_originals) for s in members[:PAGE_ROWS]]}
+                           "items": [_suspect_json(s, show_originals, shown)
+                                     for s in members[:PAGE_ROWS]]}
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
             "readable_note": readable_note(result.suspects), "suspects": suspects,
             "dictionary_note": clean(result.dictionary_note),

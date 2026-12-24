@@ -589,6 +589,22 @@ def test_publish_failure(ws, capsys):
     assert "dictionary was already updated" in err
 
 
+# Scenario: a file named with a long number that stays in its output name; the
+# output would replace the original, then can't be moved into place.
+# Protects: both error messages name the file with the number blanked out.
+# A failure means an error message gives away an account number.
+def test_errors_hide_numbers_in_names(ws, capsys):
+    source = ws.inputs / "Ref 55443322.csv"
+    source.write_text("x\n")
+    assert ws.run("--out", str(ws.inputs), inputs=[source]) == 2
+    err = capsys.readouterr().err
+    assert "output Ref [number].csv would overwrite" in err and "55443322" not in err
+    (ws.out / source.name).mkdir(parents=True)
+    assert ws.run(inputs=[source]) == 2
+    err = capsys.readouterr().err
+    assert "can't write Ref [number].csv" in err and "55443322" not in err
+
+
 # Scenario: a crashed run left a staging folder (with unscrubbed copies)
 # whose .alive marker went stale.
 # Protects: the next command-line run deletes it before starting.

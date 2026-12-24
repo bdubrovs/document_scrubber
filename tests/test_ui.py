@@ -305,7 +305,8 @@ def readable_text(data):
 
 
 # Scenario: a page run whose files hold a suspected number of each group, one
-# of them in seven places; run masked, then with originals shown.
+# of them in seven places, and in a column header; run masked, then with
+# originals shown.
 # Protects: the results have the warning and, for every group, a total and
 # items with exactly the masked number, the reason and the first five places;
 # no full number is anywhere in the answer.
@@ -336,6 +337,26 @@ def test_suspects_in_results(page):
     for number in ("AB7654321", "7654321", "234567890", "99887766"):
         assert number not in readable_text(data), number
     assert run(show_originals=True)["suspects"]["likely"]["items"][0]["number"] == "AB7654321"
+
+
+# Scenario: suspected numbers in the names of a scrubbed, a failed and a
+# skipped file, one of them also in a column header, written with a dash.
+# Protects: no answer holds a full number in any form, and the download still
+# has the output's real name.
+# A failure means the browser gets account numbers through names or places, or
+# saves a file under a name full of stars.
+def test_names_masked_in_results(page):
+    page.upload("Ref_99887766.csv", b"Ref 9988-7766\nref 0099887766\n")
+    page.upload("Account ab7654321.docx", b"not a Word file")
+    page.upload("55443322.txt", b"x")
+    _, data = page.run()
+    assert [(f["name"], f["status"]) for f in data["files"]] == [
+        ("Ref_*****766.csv", "ok"), ("Account ******321.docx", "failed"), ("*****322.txt", "skipped")]
+    for number in ("99887766", "7654321", "55443322"):
+        assert number not in readable_text(data), number
+    _, headers, _ = page.request("GET", f"/api/download/{data['run']}/0")
+    assert headers["Content-Disposition"] == "attachment; filename*=UTF-8''Ref_99887766.csv"
+    assert (page.out / "Ref_99887766.csv").exists()
 
 
 # Scenario: more suspected numbers in a group than the page is sent.

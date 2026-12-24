@@ -109,6 +109,14 @@ def test_page_shows_suspects():
     assert ".review" not in text("app.css") and "file.review" not in js
 
 
+# Scenario: the download link the script makes.
+# Protects: it gives no file name of its own, so the browser takes the real one
+# from the server.
+# A failure means a copy is saved under the masked name shown on the page.
+def test_download_named_by_the_server():
+    assert re.findall(r"link\.download = ([^;]*);", text("app.js")) == ['""']
+
+
 # Scenario: scan each page file for the removed Quit button and its script.
 # Protects: the page offers no control the server doesn't have; Ctrl+C in
 # the terminal is the way to stop.

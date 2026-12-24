@@ -20,6 +20,9 @@ DATA FLOW
 KEY RULES
     * Originals are masked (SSN: last 4 digits, account: last 3) unless
       show_originals is True, and then a warning line says so.
+    * A suspected number can also be part of a file name, a sheet name or a
+      column header, which the report quotes. shown_text() masks it there too,
+      for files that failed or were skipped as well.
     * Every piece of text from a document (file names, sheet names, error
       messages) has control characters removed before printing, so a
       malicious file name can't send escape codes to the terminal.
@@ -39,9 +42,9 @@ import csv
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set
 
-from scrubber.detectors import account_key
+from scrubber.detectors import account_key, normalize_separators
 from scrubber.handlers import FileResult
 from scrubber.scrub import Replacement, mask_account, mask_ssn
 from scrubber.suspects import GROUPS, MAX_PLACES, REASON_TEXT, Sighting, Suspect, in_group
@@ -51,6 +54,17 @@ KIND_LABEL = {"ssn": "SSN", "account": "account"}
 # Each group's heading on the screen, and its row type in the CSV.
 GROUP_HEADING = {"likely": "Likely accounts", "possible_ssn": "Possible SSNs", "unsure": "Unsure"}
 GROUP_TYPE = {"likely": "suspected account", "possible_ssn": "possible SSN", "unsure": "long number"}
+
+# A piece of a number: letters and digits with nothing between them.
+_PIECE = re.compile(r"[^\W_]+")
+# What may join two pieces of one number, in a name or in a text.
+_JOINERS = frozenset("-_/\\ ")
+# Most pieces one number is read across: the longest account number allowed
+# (settings max_digits) with something between all of its digits.
+_MAX_PIECES = 30
+# Shorter text is never masked: a mask shows 3 characters anyway, and "row 12"
+# must stay when the account number 0000012 is listed.
+_SHORTEST_HIDDEN = 4
 
 # Most numbers printed per group; a line then says how many more there are.
 SCREEN_ROWS = 50
@@ -90,6 +104,59 @@ def clean(text: str) -> str:
 def safe_error(text: str) -> str:
     """Clean an error message and blank out any run of 4+ digits."""
     return re.sub(r"\d[\d\- ]{2,}\d", "[number]", clean(text))
+
+
+def hide_numbers(text: str, keys: Set[str]) -> str:
+    """Mask every number in text whose account_key is in keys.
+
+    Matches the way accounts are compared everywhere, not letter for letter:
+    other leading zeros, dashes, spaces and capitals are the same number. In
+    names "_", "/" and "\\" stand between numbers too. So the text is read as
+    pieces, and pieces with a single joiner between them are tried together,
+    the longest match first ("x-ab-1234567" holds AB1234567). Only whole
+    pieces match: a listed number is never masked inside a longer one.
+    """
+    if not keys:
+        return text
+    # The same length as text, so positions fit both.
+    pieces = [m.span() for m in _PIECE.finditer(text)]
+    joiners = normalize_separators(text)
+    out, done, first = [], 0, 0
+    while first < len(pieces):
+        start, matched = pieces[first][0], 0
+        for last in range(first, min(len(pieces), first + _MAX_PIECES)):
+            if last > first:
+                gap = joiners[pieces[last - 1][1]:pieces[last][0]]
+                if len(gap) != 1 or gap not in _JOINERS:
+                    break  # these two pieces can't be one number
+            whole = text[start:pieces[last][1]]
+            if (sum(ch.isalnum() for ch in whole) >= _SHORTEST_HIDDEN
+                    and any(ch.isdecimal() for ch in whole) and account_key(whole) in keys):
+                matched = last - first + 1  # keep going: a longer one wins
+        if matched:
+            end = pieces[first + matched - 1][1]
+            out += [text[done:start], mask_account(text[start:end])]
+            done = end
+        first += matched or 1
+    return "".join(out) + text[done:]
+
+
+def hidden_keys(reports: Iterable[FileReport]) -> Set[str]:
+    """The account_key of every suspected number in the run, for hide_numbers.
+
+    Files that failed or were skipped count too: the report shows their names.
+    """
+    return {account_key(s.original) for report in reports for s in report.suspects}
+
+
+def shown_text(reports: Iterable[FileReport], show_originals: bool) -> Callable[[str], str]:
+    """A function that makes a name, place or message ready to show.
+
+    It cleans the text and, unless originals are shown, masks the suspected
+    numbers of the whole run in it.
+    """
+    keys = set() if show_originals else hidden_keys(reports)
+    return lambda text: hide_numbers(clean(text), keys)
 
 
 def shown_original(record: Replacement, show_originals: bool) -> str:
@@ -138,8 +205,12 @@ def _more_places(number: int) -> str:
     return f" (+{_count(number, 'more place', 'more places')})" if number > 0 else ""
 
 
-def _suspect_lines(suspects: Sequence[Suspect], show_originals: bool) -> List[str]:
-    """The block listing the suspected numbers of the whole run."""
+def _suspect_lines(suspects: Sequence[Suspect], show_originals: bool,
+                   shown: Callable[[str], str]) -> List[str]:
+    """The block listing the suspected numbers of the whole run.
+
+    shown  what shown_text() gave for this run
+    """
     lines = ["Suspected account numbers: NOT replaced"]
     for group in GROUPS:
         members = in_group(suspects, group)
@@ -149,7 +220,7 @@ def _suspect_lines(suspects: Sequence[Suspect], show_originals: bool) -> List[st
         rows = []
         for suspect in members[:SCREEN_ROWS]:
             places = suspect.places[:SCREEN_PLACES]
-            where = "; ".join(f"{clean(name)}: {clean(location)}" for name, location in places)
+            where = "; ".join(f"{shown(name)}: {shown(location)}" for name, location in places)
             rows.append((shown_number(suspect.number, show_originals), REASON_TEXT[suspect.reason],
                          where + _more_places(suspect.count - len(places))))
         # Line the columns up within each group.
@@ -173,6 +244,7 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
     dictionary_note  line about new dictionary rows (may be empty)
     suspects         the run's suspected numbers, as collect_suspects gives them
     """
+    shown = shown_text(reports, show_originals)
     lines: List[str] = []
     if not quiet:
         lines.append(header)
@@ -181,20 +253,20 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
         lines.append("")
 
     for report in reports:
-        name = clean(report.name)
+        name = shown(report.name)
         if report.error is not None:
-            lines.append(f"{name}   FAILED: {safe_error(report.error)}")
+            lines.append(f"{name}   FAILED: {shown(safe_error(report.error))}")
             continue
         result = report.result
         if quiet:
             continue
         if result.skipped:
-            lines.append(f"{name}   SKIPPED: {clean(result.skipped)}")
+            lines.append(f"{name}   SKIPPED: {shown(result.skipped)}")
             continue
         lines.append(name)
         if not result.replacements:
             lines.append("  (nothing to scrub)")
-        rows = [(clean(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
+        rows = [(shown(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
                  clean(r.replacement), "  (new, added to dictionary)" if r.new_id else "")
                 for r in result.replacements]
         if rows:
@@ -205,13 +277,13 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
             for loc, kind, orig, new, note in rows:
                 lines.append(f"  {loc:<{w_loc}}  {kind:<{w_kind}}  {orig:<{w_orig}} -> {new}{note}")
         for warning in result.warnings:
-            lines.append(f"  warning: {clean(warning)}")
+            lines.append(f"  warning: {shown(warning)}")
         lines.append("")
 
     if suspects and not quiet:
         if lines[-1]:
             lines.append("")  # a failed or skipped file leaves no empty line
-        lines += _suspect_lines(suspects, show_originals) + [""]
+        lines += _suspect_lines(suspects, show_originals, shown) + [""]
 
     lines.append(_summary(reports))
     note = readable_note(suspects)
@@ -258,31 +330,34 @@ def write_report_csv(path: Path, reports: List[FileReport], suspects: Sequence[S
     One row per change, warning, skip or failure, file by file; then one row
     per suspected number and file it is in, in the order of suspects.
     """
+    shown = shown_text(reports, show_originals)
     with open(path, "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerow(["file", "location", "type", "original", "replacement", "note"])
         for report in reports:
-            name = clean(report.name)
+            name = shown(report.name)
             if report.error is not None:
-                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("FAILED: " + safe_error(report.error))])
+                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("FAILED: " + shown(safe_error(report.error)))])
                 continue
             result = report.result
             if result.skipped:
-                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("SKIPPED: " + clean(result.skipped))])
+                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("SKIPPED: " + shown(result.skipped))])
                 continue
             for r in result.replacements:
                 writer.writerow([_csv_safe(v) for v in (
-                    name, clean(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
+                    name, shown(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
                     clean(r.replacement), "new ID" if r.new_id else "")])
             for warning in result.warnings:
-                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("warning: " + clean(warning))])
-        for row in _suspect_rows(reports, suspects, show_originals):
+                writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("warning: " + shown(warning))])
+        for row in _suspect_rows(reports, suspects, show_originals, shown):
             writer.writerow([_csv_safe(value) for value in row])
 
 
 def _suspect_rows(reports: List[FileReport], suspects: Sequence[Suspect],
-                  show_originals: bool) -> List[List[str]]:
+                  show_originals: bool, shown: Callable[[str], str]) -> List[List[str]]:
     """The CSV rows for the suspected numbers: one per number and file.
+
+    shown  what shown_text() gave for this run
 
     The files come from the reports, not from Suspect.places: that list stops
     after MAX_PLACES, so files after it would be left out in silence.
@@ -301,8 +376,8 @@ def _suspect_rows(reports: List[FileReport], suspects: Sequence[Suspect],
     rows = []
     for suspect in [s for s in suspects if s.group != "unsure"] + unsure[:MAX_UNSURE_ROWS]:
         for name, locations in places.get(suspect.key, {}).items():
-            where = [clean(location) for location in locations[:MAX_PLACES]]
-            rows.append([clean(name), "; ".join(where) + _more_places(len(locations) - len(where)),
+            where = [shown(location) for location in locations[:MAX_PLACES]]
+            rows.append([shown(name), "; ".join(where) + _more_places(len(locations) - len(where)),
                          GROUP_TYPE[suspect.group], shown_number(suspect.number, show_originals),
                          "", f"STILL READABLE: {REASON_TEXT[suspect.reason]}"])
     if left_out:
