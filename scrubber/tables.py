@@ -26,9 +26,9 @@ KEY RULES
     * The answer is worked out before any cell is changed.
     * Nothing here replaces anything or adds a dictionary ID.
     * Once a header is found, it stays in force past empty rows. Only the first
-      row of two or more cells after an empty row can end it, and only if it is
-      a header itself or puts a label of its own above an account or SSN
-      column. A blank, "n/a" or "Account closed" there is just data.
+      row of two or more cells after an empty row can end it, and only if all
+      its cells are labels. A row of words with "n/a" or "Account closed" in it
+      is data: it is passed over, and the row after it is judged instead.
     * A formula ("=SUM(C5:C6)") is never a label.
 """
 
@@ -36,7 +36,7 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Set, Tuple
 
-from scrubber.detectors import has_code
+from scrubber.detectors import has_code, is_empty_value
 from scrubber.scrub import TextScrubber
 
 # A label holds no number longer than a year ("Balance 2026").
@@ -81,15 +81,22 @@ def header_rows(grid: Sequence[Sequence[str]], scrubber: TextScrubber) -> List[O
         if not cells:
             after_gap = True
         elif len(cells) > 1:
+            is_data = False
             if (after_gap or not settled) and _is_label_row(cells, scrubber):
                 may_take_over = (not (current == 0 and strong_first)
                                  or _names_number(cells, scrubber))
-                if may_take_over and _heads(filled, index, scrubber):
+                heads = may_take_over and _heads(filled, index, scrubber)
+                in_force = filled[current] if current is not None else []
+                if _is_data(in_force, cells, scrubber) and not (
+                        heads and _names_number(cells, scrubber)):
+                    is_data = True
+                elif heads:
                     current, settled = index, True
-                elif current is not None and _relabels(filled[current], cells, scrubber):
+                else:
                     # Labels of some other table: the found header ends here.
                     current = base
-            after_gap = False
+            # A row passed over as data leaves the empty row above it counting.
+            after_gap = after_gap and is_data
         # A cell alone in its row (a title or note) changes nothing.
         answer.append(None if current == index else current)
     return answer
@@ -159,14 +166,15 @@ def _marked_columns(cells: Cells, scrubber: TextScrubber) -> Set[int]:
             if scrubber.marks_column(text) and not scrubber.is_empty_value(text)}
 
 
-def _relabels(header: Cells, cells: Cells, scrubber: TextScrubber) -> bool:
-    """True if a row of labels names one of header's marked columns anew.
+def _is_data(header: Cells, cells: Cells, scrubber: TextScrubber) -> bool:
+    """True if a row of words is data below header, not the labels of a new table.
 
-    "Order No, Date, Amount" does. A row that has nothing there, or only a
-    word for a missing value ("n/a", "Account closed"), is a row of data.
+    It is when any cell holds a word for a missing value ("n/a", "none"), or a
+    cell in one of header's marked columns says so about an account ("Account
+    closed"). Elsewhere "Account Closed" may well be a label.
     """
     marked = _marked_columns(header, scrubber)
-    return any(column in marked and not scrubber.is_empty_value(text)
+    return any(is_empty_value(text) or (column in marked and scrubber.is_empty_value(text))
                for column, text in cells)
 
 

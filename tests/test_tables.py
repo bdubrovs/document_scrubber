@@ -181,36 +181,62 @@ def test_empty_grid(scrubber):
 
 # Scenario: a titled account table with an empty row inside it, followed by a
 # row holding only words or a formula, then more accounts.
-# Protects: the header stays in force when that row has nothing, a word for a
-# missing value, a formula or "Account closed" in the account column.
+# Protects: the header stays in force when that row holds a formula or a word
+# for a missing value, or "Account closed" in the account column.
 # A failure means the accounts below are missed, and ones with letters are not
 # even listed for review.
 @pytest.mark.parametrize("row", [
-    "Total||=SUM(C3:C3)", "Total||see note", "Savings|n/a|pending", "Savings|Unknown|open",
-    "Eve|Account closed|none", "Eve|N/A - account closed|none", "Eve|=B3|none",
+    "Total||=SUM(C3:C3)", "Savings|n/a|pending", "Savings|Unknown|open", "Savings||none",
+    # "Checking Account" stands above amounts here, but the row is still data.
+    "Savings|n/a|Checking Account",
+    "Eve|Account closed|ok", "Eve|N/A - account closed|ok", "Eve|=B3|ok",
+    # Two such rows, one after the other.
+    "Savings|n/a|pending\nEve|Account closed|ok",
 ])
 def test_words_after_a_gap_keep_the_header(scrubber, row):
     text = "Bank export\nClient|Account Number|Amount\nT0|9988001122|10.50\n\n" + row
     text += "\nT1|CD1122334|10.50"
-    assert header_rows(grid(text), scrubber) == [N, N, 1, 1, 1, 1]
+    rows = grid(text)
+    assert header_rows(rows, scrubber) == [N, N] + [1] * (len(rows) - 2)
 
 
-# Scenario: the same table, but the row after the empty row labels the account
-# column itself: other tables, and an ordinary word that can't be told apart.
+# Scenario: the same table, but the row after the empty row holds only labels:
+# other tables (one leaves the account column blank), and an ordinary word that
+# can't be told apart from a label.
 # Protects: a table of orders is not read under the old header; an account
 # table with a weaker label ("Account ID") uses its own.
 # A failure means order numbers or IDs are replaced as account numbers.
 @pytest.mark.parametrize("row, expected", [
     ("Order No|Date|Amount", N),
     ("Date|Order No", N),
-    ("Eve|moved|none", N),
+    ("Date|Pending|Available", N),
+    ("Order|Closed|Amount", N),
+    ("Order No||Amount", N),
+    ("Order No|Date|Account Closed", N),
+    ("Eve|moved|ok", N),
     ("Client|Account ID|Date", 4),
     ("Client||SSN", 4),
+    ("Client|Account Closed|SSN", 4),
 ])
 def test_labels_after_a_gap_end_the_header(scrubber, row, expected):
     text = "Bank export\nClient|Account Number|Amount\nT0|9988001122|10.50\n\n" + row
     text += "\nT1|33000001|219099999"
     assert header_rows(grid(text), scrubber) == [N, N, 1, 1, N, expected]
+
+
+# Scenario: an empty row inside a titled table, a row of data in words, then
+# the labels of a table of orders, or of a second account table.
+# Protects: the row of data doesn't use up the empty row, so the labels below
+# it are still recognised.
+# A failure means order numbers are replaced under the old header.
+@pytest.mark.parametrize("labels, expected", [
+    ("Order No|Order Ref|Amount", N),
+    ("Client|Date|Account Number", 5),
+])
+def test_labels_after_a_row_of_data(scrubber, labels, expected):
+    text = "Bank export\nClient|Account Number|Amount\nT0|9988001122|10.50\n\nSavings|n/a|pending\n"
+    text += labels + "\nT1|33000001|33000002"
+    assert header_rows(grid(text), scrubber) == [N, N, 1, 1, 1, N, expected]
 
 
 # Scenario: a table without a header whose first row says "Account closed".

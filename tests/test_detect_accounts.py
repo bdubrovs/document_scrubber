@@ -253,9 +253,11 @@ def test_has_code(text, expected):
     ("None", True),
     ("Account closed", True),
     ("N/A - acct closed.", True),
+    ("Closed", False),
+    ("Pending", False),
     ("Account", False),
     ("Account ID", False),
-    ("Closed on", False),
+    ("Account closed on", False),
     ("Order No", False),
     ("", False),
 ])

@@ -571,10 +571,10 @@ def test_titled_files_end_to_end(tmp_path, mode):
 
 # Scenario: titled CSV and Excel files with an empty row inside the account
 # table, then a total, a row of words, or "Account closed", then two more
-# accounts. One further file has a table of orders after the empty row. All
-# go through the whole program, twice, in both account modes.
+# accounts. Further files have a second table after the empty row, whose
+# numbers are not accounts. All go through the whole program, twice, in both account modes.
 # Protects: accounts below such a row are replaced, with letters too; the
-# orders are not; the dictionary gains exactly the accounts.
+# other tables' numbers are not; the dictionary gains exactly the accounts.
 # A failure means accounts after a gap are missed without being listed.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 def test_gaps_in_titled_tables(tmp_path, mode):
@@ -585,21 +585,28 @@ def test_gaps_in_titled_tables(tmp_path, mode):
     (tmp_path / "settings.ini").write_text(
         "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
     middles = {"total": ["Total", "", "=SUM(C5:C5)"], "words": ["Savings", "n/a", "pending"],
-               "closed": ["Eve", "Account closed", "none"], "orders": ["Order No", "Date", "Amount"]}
+               "closed": ["Eve", "Account closed", "none"]}
+    # The label rows of tables that hold no accounts; the last one comes
+    # right after a row of data, with no empty row of its own.
+    others = {"orders": [["Order No", "Date", "Amount"]],
+              "pending": [["Date", "Pending", "Available"]],
+              "closed dates": [["Order", "Closed", "Amount"]],
+              "blank label": [["Order No", "", "Amount"]],
+              "after words": [["Savings", "n/a", "pending"], ["Order No", "Order Ref", "Amount"]]}
     accounts, orders = set(), set()
-    for name, middle in middles.items():
+    for name in [*middles, *others]:
         for kind in ("csv", "xlsx"):
             first, second, third = _digits(rng, 10), _digits(rng, 10), "EF" + _digits(rng, 7)
             accounts.add(first)
-            if name == "orders":
+            if name in others:
                 orders.update([second, third])
-                below = [[second, "2026-01-15", "10.50"], [third, "2026-01-16", "11.50"]]
+                below = others[name] + [["1", second, "10.50"], ["2", third, "11.50"]]
             else:
                 accounts.update([second, third])
-                below = [["Cy", second, "12.50"], ["Di", third, "13.50"]]
+                below = [middles[name], ["Cy", second, "12.50"], ["Di", third, "13.50"]]
             rows = [["First Example Bank", "", ""], ["Export", "", ""], ["", "", ""],
                     ["Client", "Account Number", "Amount"], ["Ada", first, "10.50"],
-                    ["", "", ""], middle] + below
+                    ["", "", ""]] + below
             if kind == "csv":
                 with open(corpus.inputs / f"{name}.csv", "w", newline="", encoding="utf-8") as handle:
                     csv.writer(handle).writerows(rows)

@@ -484,24 +484,31 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
     return matched > 0 and not any(ch.isalnum() for ch in lowered)
 
 
-# Words a data row holds where a value is missing. Short on purpose: each is
-# also a possible column label, and then a header above it wrongly stays on.
-_EMPTY_VALUE_WORDS = frozenset((
-    "n/a", "na", "none", "nil", "null", "unknown", "tbd", "pending", "closed"))
+# Words a data row holds where a value is missing. None of them labels a
+# column, so they always mean data.
+_EMPTY_VALUE_WORDS = frozenset(("n/a", "na", "none", "nil", "null", "unknown", "tbd"))
+# These can be column labels too ("Pending", "Closed"), so they count only next
+# to a keyword: "Account closed".
+_ACCOUNT_STATE_WORDS = frozenset(("pending", "closed"))
 
 
-def is_empty_value(text: str, keywords: Iterable[str]) -> bool:
+def is_empty_value(text: str, keywords: Iterable[str] = ()) -> bool:
     """True for text standing in for a missing number, not labelling a column.
 
-    True:  "n/a", "None", "Account closed" (keywords are ignored).
-    False: "Account", "Account ID", "Order No", "".
+    keywords  words that may stand beside it ("account"); none by default
+
+    True:  "n/a", "None"; with keywords also "Account closed".
+    False: "Closed", "Account", "Account ID", "Order No", "".
     """
     lowered = text.lower()
+    allowed = _EMPTY_VALUE_WORDS
     for k in sorted(keywords, key=len, reverse=True):
-        lowered = re.sub(_word_pattern(k), " ", lowered)
+        lowered, found = re.subn(_word_pattern(k), " ", lowered)
+        if found:
+            allowed = _EMPTY_VALUE_WORDS | _ACCOUNT_STATE_WORDS
     words = [word.strip(".,;:()-") for word in lowered.split()]
     words = [word for word in words if word]
-    return bool(words) and all(word in _EMPTY_VALUE_WORDS for word in words)
+    return bool(words) and all(word in allowed for word in words)
 
 
 def has_code(text: str) -> bool:
