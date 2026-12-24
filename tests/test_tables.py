@@ -16,6 +16,7 @@ import pytest
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import TextScrubber
 from scrubber.tables import header_rows
+from tests.conftest import write_dictionary
 
 N = None  # keeps the expected lists short
 
@@ -218,3 +219,22 @@ def test_labels_after_a_gap_end_the_header(scrubber, row, expected):
 def test_account_closed_is_not_a_header(scrubber):
     text = "Bank export\nEve|Account closed|none\nT0|33000001|10.50"
     assert header_rows(grid(text), scrubber) == [N, N, N]
+
+
+# Scenario: a dictionary holding a short entry with letters (AB12), a label
+# containing it, and account keywords in either order, one of which can never
+# mark a column by itself ("account phone" holds an exclude word).
+# Protects: the header rows don't depend on the order keywords are written in,
+# and are the same before and after a scrub.
+# A failure means reordering a setting, or scrubbing twice, changes a file.
+@pytest.mark.parametrize("keywords", [("account phone", "account"), ("account", "account phone")])
+def test_keyword_order_makes_no_difference(make_settings, tmp_path, keywords):
+    entries = write_dictionary(tmp_path / "short.xlsx", [("AB12", "ACC8")])
+    scrubber = TextScrubber(make_settings(account_keywords=keywords, dictionary=entries),
+                            AccountDictionary.load(entries))
+    rows = grid("Account Number|Client\n\nAcct No|Account Number\nBranch AB12|Ann\n9988001122|87654321")
+    before = header_rows(rows, scrubber)
+    after = [list(row) for row in rows]
+    after[3][0] = scrubber.scrub(rows[3][0], "x", column_header="Account Number")[0]
+    assert after != rows  # the short entry was replaced
+    assert before == header_rows(after, scrubber)

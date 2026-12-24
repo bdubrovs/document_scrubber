@@ -137,7 +137,14 @@ def _is_label(text: str, scrubber: TextScrubber, in_column: bool = False) -> boo
     if not digits:
         return True
     # Up to 4 digits can still be an account number, if the settings allow it.
-    column = next(iter(scrubber.settings.account_keywords), "") if in_column else ""
+    # Judge it under "account number" (or the first keyword in the settings that
+    # can mark a column), the header that lets the most values be replaced. The
+    # keywords are a tuple in the order written; which one is used here makes
+    # no difference to what find() returns.
+    column = ""
+    if in_column:
+        headers = (f"{word} number" for word in scrubber.settings.account_keywords)
+        column = next(filter(scrubber.marks_column, headers), "")
     return not scrubber.find(text, column_header=column)
 
 
