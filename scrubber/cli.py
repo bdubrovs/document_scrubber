@@ -102,7 +102,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     list_path, list_note, code = suspects_path(settings.dictionary), "", result.exit_code
     try:
         if save_suspects_list(list_path, result.suspects):
-            list_note = f"Full numbers, to copy into the dictionary: {clean(list_path)} (keep it private)"
+            list_note = f"Full list: {clean(list_path)} (holds FULL numbers: keep it private)"
         list_error = ""
     except OSError as exc:  # for example the earlier list is open in Excel on Windows
         list_error = f"error: list of suspected accounts not written: {safe_error(exc)}"

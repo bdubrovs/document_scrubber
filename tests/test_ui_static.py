@@ -106,6 +106,7 @@ def test_page_shows_suspects():
     assert show.index('$("suspects").replaceChildren();') < show.index("if (result.error)")
     assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
     assert '["Number", "Why", "Where"]' in show and "more, also still readable" in show
+    assert "Never add an SSN to the dictionary" in show
     assert ".review" not in text("app.css") and "file.review" not in js
 
 

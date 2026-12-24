@@ -409,7 +409,7 @@ Suspected account numbers: NOT replaced
 
 Summary: 2 scrubbed, 1 skipped | 3 SSNs, 1 account number
 WARNING: 1 likely account number is STILL READABLE in the scrubbed copies.
-Full numbers, to copy into the dictionary: data/accounts.suspected.xlsx (keep it private)
+Full list: data/accounts.suspected.xlsx (holds FULL numbers: keep it private)
 Output: data/scrubbed
 ```
 

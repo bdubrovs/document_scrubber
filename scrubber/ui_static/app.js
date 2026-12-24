@@ -213,7 +213,8 @@ function renderSuspects(suspects) {
   if (!groups.length) return;
   const box = el("div", null, "suspects");
   box.append(el("h3", "Suspected account numbers: not replaced"),
-             el("p", "If any is an account number, add it to the dictionary and scrub again."));
+             el("p", "If any is an account number, add it to the dictionary and scrub again. " +
+                     "Never add an SSN to the dictionary: it isn't an account."));
   for (const [key, title] of groups) {
     const { total, items } = suspects[key];
     box.append(el("h4", `${title} (${total})`));
@@ -325,7 +326,8 @@ const FIELDS = [
               ["review", "Also after an account word and in lists"],
               ["keyword", "Same as the one above (older name)"]],
     help: "They are listed, not replaced. Ones already in the dictionary are always replaced." },
-  { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before adding new accounts", kind: "yesno" },
+  { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before the scrubber changes it", kind: "yesno",
+    help: "No run changes the dictionary now, so this has no effect." },
   { group: "SSNs" },
   { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
     help: "Must not contain digits." },

@@ -619,7 +619,7 @@ def test_list_write_failure(ws, capsys, monkeypatch):
     monkeypatch.setattr(cli, "save_suspects_list", fail)
     assert ws.run("--report", str(ws.root / "r.csv")) == 1
     output = capsys.readouterr()
-    assert "WARNING: 1 likely account number" in output.out and "Full numbers" not in output.out
+    assert "WARNING: 1 likely account number" in output.out and "Full list" not in output.out
     assert "list of suspected accounts not written" in output.err and "87654321" not in output.err
     assert (ws.out / "clients.csv").exists() and (ws.root / "r.csv").exists()
 
