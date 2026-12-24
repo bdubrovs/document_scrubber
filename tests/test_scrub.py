@@ -238,3 +238,13 @@ def test_number_beside_known_account_is_listed(scrubber):
     assert scrubber.scrub("Paid 000012345 77001133", "B2")[0] == "Paid ACCT1 77001133"
     assert [item.original for item in scrubber.take_review()[0]] == ["77001133"]
     assert scrubber.scrub("Accounts 000012345 77001133", "B3")[0] == "Accounts ACCT1 ACCT4"
+
+
+# Scenario: texts that do and don't label a number written right after them.
+# Protects: ends_in_label follows the same rule as finding numbers does.
+# A failure means a PDF label and the number under it can be pulled apart.
+def test_ends_in_label(scrubber):
+    for text in ("Account Number", "Transfer to acct", "SSN:", "Social Security Number"):
+        assert scrubber.ends_in_label(text), text
+    for text in ("Order No", "Account holder phone", "Account 66001122", ""):
+        assert not scrubber.ends_in_label(text), text

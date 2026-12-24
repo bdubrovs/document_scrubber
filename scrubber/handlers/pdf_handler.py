@@ -30,8 +30,15 @@ KEY RULES
       extraction cannot get the original back.
     * Scrubbing a scrubbed PDF again changes nothing. A redaction's text is
       stored apart from the line it is drawn in, so read as stored, a number
-      could seem to follow a label it doesn't belong to. _page_chars puts it
-      back in its place first.
+      could seem to follow a label it doesn't belong to. _page_chars moves it
+      back to its place first.
+    * A file that was never scrubbed can hold a line that looks just like a
+      replacement ("ACCT4"), and nothing tells the two apart. So such a line
+      is NOT moved if it would come between a label and the number right
+      under it in the same block: that number must still be found. What
+      remains, only in files holding such a line of their own: elsewhere,
+      moving it can change which number comes first after a label; and if it
+      stood beside a real account, a second scrub can take the number below.
     * In reading order a table's heading is far from its values: other
       headings and columns come in between. That's why positions are needed
       as well as the page text.
@@ -74,6 +81,7 @@ class _Line:
 
     moved   True once its characters were put into another line
     before  lines to read just before this one, in order
+    above, below  the lines before and after it in the same block of text
     """
 
     line_id: int
@@ -81,11 +89,17 @@ class _Line:
     chars: List[_Char]
     moved: bool = False
     before: List["_Line"] = field(default_factory=list)
+    above: Optional["_Line"] = None
+    below: Optional["_Line"] = None
 
     @property
     def is_horizontal(self) -> bool:
         """True for ordinary left-to-right text."""
         return self.direction[0] >= 0.999
+
+    def text(self, start: int = 0) -> str:
+        """The line's text, from character number start on."""
+        return "".join(char for char, _, _, _ in self.chars[start:])
 
     def first_box(self) -> Optional[pymupdf.Rect]:
         """The box of the first visible character, or None if all blank."""
@@ -109,7 +123,8 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
         text_pages, image_only_pages, picture_pages = 0, [], []
         for page in document:
             location = f"page {page.number + 1}"
-            chars, directions = _page_chars(page, scrubber.is_own_replacement)
+            chars, directions = _page_chars(page, scrubber.is_own_replacement,
+                                            scrubber.ends_in_label)
             has_text = any(box is not None for _, box, _, _ in chars)
             if page.get_images():
                 (picture_pages if has_text else image_only_pages).append(page.number + 1)
@@ -146,12 +161,15 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
 # Page text
 # ---------------------------------------------------------------------------
 
-def _page_chars(page, is_own: Callable[[str], bool]
+def _page_chars(page, is_own: Callable[[str], bool],
+                ends_in_label: Callable[[str], bool] = lambda text: False
                 ) -> Tuple[List[_Char], Dict[int, _Direction]]:
     """Every character on the page in reading order, with its position.
 
     is_own  is_own(text) -> True if a whole line is replacement text this
             tool wrote (TextScrubber.is_own_replacement)
+    ends_in_label  ends_in_label(text) -> True if a number right after text
+            would be labelled by it (TextScrubber.ends_in_label)
 
     Returns the characters, and which way each line runs, by line id.
 
@@ -165,18 +183,22 @@ def _page_chars(page, is_own: Callable[[str], bool]
     for block in data["blocks"]:
         if block.get("type") != 0:
             continue  # image block
+        above: Optional[_Line] = None  # the line before, in this block
         for raw_line in block["lines"]:
             line_id = len(lines) + 1
             chars = [(ch["c"], pymupdf.Rect(ch["bbox"]), span["size"], line_id)
                      for span in raw_line["spans"] for ch in span["chars"]]
-            line = _Line(line_id, raw_line["dir"], chars)
+            line = _Line(line_id, raw_line["dir"], chars, above=above)
+            if above is not None:
+                above.below = line
+            above = line
             lines.append(line)
-            text = "".join(char for char, _, _, _ in chars).strip()
+            text = line.text().strip()
             if text and is_own(text):
                 own_lines.append(line)
 
     if own_lines:
-        _put_in_place(own_lines, lines)
+        _put_in_place(own_lines, lines, ends_in_label)
     ordered: List[_Char] = []
     for line in _in_order(lines):
         ordered.extend(line.chars)
@@ -241,16 +263,19 @@ class _Rows:
         return self._near(self._ends, own)
 
 
-def _put_in_place(own_lines: List[_Line], lines: List[_Line]) -> None:
+def _put_in_place(own_lines: List[_Line], lines: List[_Line],
+                  ends_in_label: Callable[[str], bool]) -> None:
     """Move replacement text to where a reader sees it; changes the lines.
 
-    own_lines  the lines (all in lines) that are replacement text
+    own_lines      the lines (all in lines) that are replacement text
+    ends_in_label  as for _page_chars
 
     Each joins the line it is drawn in, if there is text to its left. If it
     starts its row, it goes just before the next text in that row. Otherwise
     "Account Number / Check No / ACCT4 / 100392" would be read as "Check No,
     100392, ACCT4", or a number would follow the wrong heading. Only
-    horizontal text is moved.
+    horizontal text is moved, and never to between a label and the number
+    under it (see KEY RULES).
     """
     rows = _Rows(lines)
     # Right to left: with two replacements in one row, the left one would
@@ -261,6 +286,9 @@ def _put_in_place(own_lines: List[_Line], lines: List[_Line]) -> None:
         home = _home_of(own, rows.ending_near(own))
         if home is not None:
             line, index = home
+            if (not line.text(index).strip()
+                    and _is_labelled_pair(line, line.below, ends_in_label)):
+                continue
             # One space each side, so it never joins up with its neighbours.
             space: _Char = (" ", None, 0.0, line.line_id)
             joined = [(char, box, size, line.line_id) for char, box, size, _ in own.chars]
@@ -269,8 +297,21 @@ def _put_in_place(own_lines: List[_Line], lines: List[_Line]) -> None:
             rows.note_end(line)
             continue
         right = _line_right_of(own, rows.starting_near(own))
-        if right is not None:
+        if right is not None and not _is_labelled_pair(right.above, right, ends_in_label):
             right.before.append(own)
+
+
+def _is_labelled_pair(label: Optional[_Line], value: Optional[_Line],
+                      ends_in_label: Callable[[str], bool]) -> bool:
+    """True if label is a line such as "Account Number" and value a number.
+
+    Both are neighbours in one block, or None where the block begins or ends.
+    """
+    if label is None or value is None:
+        return False
+    first_word = value.text().split()[:1]
+    return (bool(first_word) and any(ch.isdigit() for ch in first_word[0])
+            and ends_in_label(label.text()))
 
 
 def _same_row(a: pymupdf.Rect, b: pymupdf.Rect) -> bool:

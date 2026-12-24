@@ -41,6 +41,8 @@ from dataclasses import dataclass, replace
 from typing import List, Optional, Sequence, Tuple
 
 from scrubber.detectors import (
+    ACCOUNT_KEYWORD_WINDOW,
+    SSN_KEYWORD_WINDOW,
     Finding,
     account_key,
     contains_keyword,
@@ -52,6 +54,7 @@ from scrubber.detectors import (
     find_review_numbers,
     is_account_number_header,
     is_phone_or_zip,
+    keyword_before,
     normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary, looks_like_new_id
@@ -212,6 +215,19 @@ class TextScrubber:
         # Masks are only ours in last3 mode: stars, then what was kept.
         return self.dictionary is None and _MASKED_ACCOUNT.fullmatch(
             re.sub(r"[ -]", "", text)) is not None
+
+    def ends_in_label(self, text: str) -> bool:
+        """True if a number right after text would count as labelled.
+
+        Text such as "Account Number" or "SSN:", judged by the same rule as
+        the numbers themselves (detectors.keyword_before). The PDF handler
+        uses it to keep a label and the number under it together.
+        """
+        s = self.settings
+        text = normalize_separators(text)
+        return (keyword_before(text, len(text), s.account_keywords,
+                               ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
+                or keyword_before(text, len(text), s.ssn_keywords, SSN_KEYWORD_WINDOW))
 
     def find(self, text: str, column_header: str = "") -> List[Finding]:
         """Return every finding in text, in order, with no overlaps.

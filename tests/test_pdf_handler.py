@@ -498,3 +498,27 @@ def test_accounts_label_before_a_row(tmp_path, scrubber):
         assert tuple(r.original for r in result.replacements) == expected, name
         listed = [item.original for item in scrubber.take_review()[0]]
         assert set(numbers[1:]) <= set(listed) if name == "row" else not set(numbers) & set(listed)
+
+
+# Scenario: a file that was never scrubbed holds a line reading just like one
+# of our replacements, right of a label or left of the number under that
+# label. Label and number are close enough to be one block of text.
+# Protects: that line is not moved in between, so the labelled number is
+# replaced, only it gets a dictionary row, and a second scrub is stable.
+# A failure means a labelled account stays readable in the scrubbed copy.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+@pytest.mark.parametrize("look_alike", ["ACCT4", "XXX-XX-XXXX"])
+@pytest.mark.parametrize("left, place", [(60, (210, 80)), (210, (60, 91.5))],
+                         ids=["right_of_label", "left_of_number"])
+def test_label_kept_with_its_number(tmp_path, left, place, look_alike, mode):
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((left, 80), "Account Number", fontsize=10)
+    page.insert_text((left, 91.5), "66001122", fontsize=10)
+    page.insert_text(place, look_alike, fontsize=10)
+    source = tmp_path / "in.pdf"
+    document.save(source)
+    scrubbed, added = scrub_run(tmp_path, source, mode)
+    assert "66001122" not in all_text(scrubbed) and look_alike in all_text(scrubbed)
+    assert added == (["66001122"] if mode == "dictionary" else [])
+    assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
