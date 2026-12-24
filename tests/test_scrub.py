@@ -431,6 +431,10 @@ def test_two_known_accounts_in_a_row(scrub_text, mode):
     ("Account 44332211USD", "44332211USD"),
     ("xAB1-44332211x", "xAB1-44332211x"),
     ("AB7654321USD", "AB7654321USD"),
+    ("AB-7654321USD", "AB-7654321USD"),
+    ("Paid AB 7654321USD.", "AB 7654321USD"),
+    ("Stmt4433 2211", "Stmt4433 2211"),
+    ("4433-2211USD", "4433-2211USD"),
 ])
 def test_account_inside_a_longer_number(scrub_text, mode, text, listed):
     assert scrub_text(mode, text) == (text, [(listed, "contains")])

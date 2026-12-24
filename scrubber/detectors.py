@@ -1050,11 +1050,11 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
     An account counts where it stands as whole groups: "44332211-2026",
     "4433 2211 5566 7788" and "KX 4455667-1" hold one, "443322112026" does
     not. So do an amount ("$44332211", "44332211.50") and letters glued to it
-    ("Stmt44332211", "KX4455667USD"). The longer number may be a different one, such as a card number, so
-    it is not replaced: it is returned whole, not known, with the reason
-    "contains", for a person to decide. When nothing longer is there
-    ("-44332211") the account itself is returned, known. Dashed dates are
-    left out.
+    ("Stmt44332211", "KX-4455667USD"). The whole may be something else, such
+    as a card number, so it is not replaced: it is returned whole, not known,
+    with the reason "contains", for a person to decide. When nothing longer is
+    there ("-44332211") the account itself is returned, known. Dashed dates
+    are left out.
     """
     matches = []
     for run in _PIECE_RUN.finditer(text):
@@ -1071,7 +1071,8 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
                     step = last - first  # go on after the match
                     break
             else:
-                matches += _known_part(text, pieces[first], is_known, min_digits)
+                matches += _known_part(text, pieces[first:first + MAX_SPACED_PIECES],
+                                       is_known, min_digits)
             first += step
     if not matches:
         return []
@@ -1100,14 +1101,24 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
     return found
 
 
-def _known_part(text: str, piece: Tuple[int, int], is_known: Callable[[str], bool],
+def _known_part(text: str, pieces: Sequence[Tuple[int, int]], is_known: Callable[[str], bool],
                 min_digits: int) -> List[Tuple[int, int]]:
-    """Where a dictionary account is glued to letters inside one piece, if it is.
+    """Where a dictionary account glued to letters starts in the first piece, if one does.
 
-    It must be whole parts of the piece: digits have a letter or nothing on
-    both sides, letters a digit or nothing. Returns no span or one.
+    It must be whole parts: digits have a letter or nothing on both sides,
+    letters a digit or nothing. It may go on in the next pieces
+    ("KX-4455667USD", "Stmt4433 2211"); there, at most two parts of the first
+    and of the last piece are tried, enough for letters and digits. Returns no
+    span or one.
     """
-    parts = [match.span() for match in _PARTS.finditer(text, *piece)]
+    parts = [match.span() for match in _PARTS.finditer(text, *pieces[0])]
+    for last in range(len(pieces) - 1, 0, -1):
+        ends = [match.end() for match in _PARTS.finditer(text, *pieces[last])][:2]
+        for start, _ in parts[-2:]:
+            for end in ends:
+                spans = [(start, pieces[0][1]), *pieces[1:last], (pieces[last][0], end)]
+                if _is_known_run(text, spans, is_known, min_digits):
+                    return [(start, end)]
     if len(parts) < 2:
         return []
     for size in range(min(len(parts), MAX_SPACED_PIECES), 0, -1):  # the longest first
