@@ -171,3 +171,33 @@ def test_separator_fallback_default(tmp_path, scrubber, data):
     assert _most_regular_dialect(data.decode()).delimiter == ","
     out, result = run(tmp_path, scrubber, data)
     assert out == data and result.replacements == []
+
+
+# Scenario: an export with two title rows and an empty row above its header.
+# Protects: every account below the header is replaced, with letters too;
+# titles, header and amounts are unchanged; the report names the header.
+# A failure means new account numbers in bank exports are missed.
+def test_header_below_titles(tmp_path, scrubber):
+    top = "First Example Bank,,\nExport of 2026-01-15,,\n,,\nClient,Account Number,Amount\n"
+    data = top + "T0,000012345,10.50\nT1,9988001122,10.50\nT2,CD1122334,10.50\n"
+    out, result = run(tmp_path, scrubber, data.encode())
+    assert out.decode() == top + "T0,ACCT1,10.50\nT1,ACCT4,10.50\nT2,ACCT5,10.50\n"
+    assert [r.location for r in result.replacements] == [
+        f"row {row}, column B (Account Number)" for row in (5, 6, 7)]
+
+
+# Scenario: a title holding an account number, above the header, and a
+# row-1 header cell holding one.
+# Protects: titles and header cells are still scrubbed as text, header labels
+# stay intact, and the report's locations never show an original number.
+# A failure means a number in a title survives or is printed in the report.
+@pytest.mark.parametrize("data, expected", [
+    ("Statement for account 87654321\n\nClient,Account Number\nT0,9988001122\n",
+     "Statement for account ACCT4\n\nClient,Account Number\nT0,ACCT5\n"),
+    ("Client,Account 87654321\nT0,9988001122\n", "Client,Account ACCT4\nT0,ACCT5\n"),
+])
+def test_title_and_header_cells(tmp_path, scrubber, data, expected):
+    out, result = run(tmp_path, scrubber, data.encode())
+    assert out.decode() == expected
+    assert len(result.replacements) == 2
+    assert not any("87654321" in r.location for r in result.replacements)
