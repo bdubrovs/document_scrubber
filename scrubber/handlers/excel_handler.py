@@ -6,7 +6,8 @@ WHERE IT SITS
 
 DATA FLOW
     workbook (openpyxl, formatting kept)
-      -> every sheet; row 1 of each sheet is its header row
+      -> every sheet; tables.py finds the header row that applies to each row
+         (usually row 1, or a lower one when title rows come first)
       -> every cell value:
            text      -> scrubbed with its column header as a hint
            numbers   -> turned into digits text and scrubbed the same way
@@ -44,6 +45,7 @@ from scrubber.detectors import contains_keyword
 from scrubber.handlers import FileResult
 from scrubber.handlers.office_zip import check_zip_limits, verify_output
 from scrubber.scrub import TextScrubber
+from scrubber.tables import header_rows
 
 
 def _number_text(value) -> str:
@@ -55,6 +57,15 @@ def _number_text(value) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return ""
+
+
+def _grid_text(value) -> str:
+    """A cell's value as text for finding header rows; "" for an empty cell."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return str(int(value))  # "TRUE" would read as a column label
+    return str(value)
 
 
 def scrub_xlsx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
@@ -69,15 +80,16 @@ def scrub_xlsx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult
     _scrub_defined_names(workbook.defined_names, "defined names", scrubber, result)
 
     for sheet in workbook.worksheets:
-        # Row 1 holds the headers used as column hints.
-        headers = {}
-        for cell in sheet[1] if sheet.max_row >= 1 else ():
-            if cell.value is not None:
-                headers[cell.column] = str(cell.value)
+        # The sheet as text, to find the headers used as column hints. It is
+        # taken before any cell changes; no header text goes into the report.
+        rows = list(sheet.iter_rows())  # always from row 1, column A
+        grid = [[_grid_text(cell.value) for cell in row] for row in rows]
+        header_of = header_rows(grid, scrubber)
 
-        for row in sheet.iter_rows():
-            for cell in row:
-                header = headers.get(cell.column, "") if cell.row > 1 else ""
+        for row, header_index in zip(rows, header_of):
+            # Cells with no header (titles, the header row itself) get no hint.
+            headers = grid[header_index] if header_index is not None else [""] * len(row)
+            for cell, header in zip(row, headers):
                 location = f"{sheet.title}!{cell.coordinate}"
                 _scrub_cell(cell, header, location, scrubber, result)
                 _scrub_comment(cell, location, scrubber, result)

@@ -227,3 +227,47 @@ def test_unreadable_content_warnings():
     _warn_unreadable(SimpleNamespace(title="S", _images=[1], _pivots=[1]), result)
     assert result.warnings[0] == "S: 1 picture(s) were not checked"
     assert result.warnings[1].startswith("S: pivot tables are kept")
+
+
+# Scenario: a sheet with a title, a date and an empty row above its header,
+# accounts and SSNs stored as text and numbers, and a second sheet with its
+# header in row 1 and a TRUE cell in it.
+# Protects: the header is found on each sheet by itself; new accounts, with
+# letters too, are replaced and a dropped SSN zero is restored below it.
+# A failure means new account numbers in bank exports are missed.
+def test_header_below_titles(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Export"
+    ws["A1"], ws["A2"] = "First Example Bank", "Export of 2026-01-15"
+    for column, label in enumerate(["Client", "Account Number", "SSN", "Order"], 1):
+        ws.cell(4, column, label)
+    ws.append(["T0", "000012345", 78051120, 33000001])
+    ws.append(["T1", 9988001122, "219099999", 33000002])
+    ws.append(["T2", "CD1122334", None, 33000003])
+    other = wb.create_sheet("Other")
+    other.append(["Active", "Account Number", "Order"])
+    other.append([True, 9988001123, 33000004])
+    out, result = run(tmp_path, scrubber, wb)
+    rows = list(out["Export"].iter_rows(values_only=True))
+    assert rows[0][0] == "First Example Bank" and rows[1][0] == "Export of 2026-01-15"
+    assert rows[3:] == [("Client", "Account Number", "SSN", "Order"),
+                        ("T0", "ACCT1", "XXX-XX-XXXX", 33000001),
+                        ("T1", "ACCT4", "XXX-XX-XXXX", 33000002),
+                        ("T2", "ACCT5", None, 33000003)]
+    assert list(out["Other"].iter_rows(values_only=True))[1] == (True, "ACCT6", 33000004)
+    assert result.replacements[0].location == "Export!B5"
+
+
+# Scenario: a title above the header, and a first data row holding only a
+# name and TRUE, with its account number missing.
+# Protects: a TRUE cell is read as data, not as a column label.
+# A failure means the row under the header looks like more labels, so the
+# header is not recognised and the accounts are missed.
+def test_true_is_not_a_label(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    for row in (["First Example Bank"], ["Client", "Active", "Account Number"],
+                ["Ann", True, None], ["Bob", False, 9988001122]):
+        wb.active.append(row)
+    out, _ = run(tmp_path, scrubber, wb)
+    assert out.active["C4"].value == "ACCT4"
