@@ -1,14 +1,14 @@
 ---
 pr: 18
 title: Match PDF table values to the heading above them
-commits: [db721c8, aacf1a3, c4557a3, 6ba0f33, 2dc0a33, 45559b5, 73c751b, 01b4fb9, 6e70695, 05c5426, 0bcebc3, 055b04b]
+commits: [db721c8, aacf1a3, c4557a3, 6ba0f33, 2dc0a33, 45559b5, 0f197b7, 56fe4e5, 73c751b, 01b4fb9, 6e70695, 05c5426, 0bcebc3, 055b04b, f558bdb]
 areas: [scrubber/handlers/pdf_columns.py, scrubber/handlers/pdf_handler.py, scrubber/detectors.py, scrubber/scrub.py, README.md]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated, on 055b04b: 1200 tests pass, 99% coverage (the 3 browser tests were skipped).
-- **PDF tables:** 800 random sets of made-up table pages were scrubbed in both account modes, on 05c5426. No account or SSN was missed, no look-alike was replaced that `dev` (before PR 17) leaves alone, and a second scrub changed nothing. A shorter run of 200 on 0bcebc3 also missed none and changed nothing the second time.
+- Automated, on f558bdb: 1201 tests pass, 99% coverage (the 3 browser tests were skipped).
+- **PDF tables:** 800 random sets of made-up table pages were scrubbed in both account modes, on 05c5426. No account or SSN was missed, no look-alike was replaced that `dev` (before PR 17) leaves alone, and a second scrub changed nothing. Shorter runs of 200 on 0bcebc3 and 150 on f558bdb also missed none and changed nothing the second time.
 - **Tight layouts:** 6,048 small pages with text such as `ACCT4` of their own were compared with `dev`, on 05c5426: 624 more accounts found, 171 fewer (see RC-18-05, RC-18-06 and the PR's open findings).
 - **Speed:** one page of 8,000 cells took 0.6 to 1.4 s, on 05c5426.
 
