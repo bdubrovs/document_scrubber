@@ -159,13 +159,15 @@ def test_in_group():
     assert in_group(suspects, "nope") == []
 
 
-# Scenario: the Excel list sits next to the dictionary.
+# Scenario: the Excel list for an .xlsx and an .xlsm dictionary.
 # Protects: the list is never created in the output folder (which may be
-# shared), only next to the dictionary.
-# A failure means the Excel list appears where other people might read it.
+# shared), only next to the dictionary, and is always an .xlsx.
+# A failure means the Excel list appears where other people might read it, or
+# Excel refuses to open it.
 def test_suspects_path():
     assert suspects_path(Path("data/accounts.xlsx")) == Path("data/accounts.suspected.xlsx")
     assert suspects_path(Path("/home/user/my_dict.xlsx")) == Path("/home/user/my_dict.suspected.xlsx")
+    assert suspects_path(Path("data/accounts.xlsm")) == Path("data/accounts.suspected.xlsx")
 
 
 # Scenario: better_reason picks the earlier entry in REASONS.

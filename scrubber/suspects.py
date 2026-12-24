@@ -19,8 +19,8 @@ KEY RULES
     * No full number outside the Excel list file: Sighting.original holds the
       original text; callers mask it with mask_account before showing it.
     * "Best" reason = earliest in REASONS (column is best; unlabelled is worst).
-    * likely accounts and possible SSNs are NEVER cut from the list; only the
-      unsure group is capped, and only in the Excel list (not on screen).
+    * collect_suspects never cuts the list. Where report.py or ui.py shows
+      only part of it, a line or a total says how many more there are.
     * collect_suspects imports only from scrubber.detectors to avoid circular
       imports with scrub or report.
 """
@@ -191,6 +191,8 @@ def in_group(suspects: Sequence[Suspect], group: str) -> List[Suspect]:
 def suspects_path(dictionary: Path) -> Path:
     """Path of the Excel list of suspected accounts, next to the dictionary.
 
-    Example: data/accounts.xlsx -> data/accounts.suspected.xlsx
+    Example: data/accounts.xlsx -> data/accounts.suspected.xlsx. The list is
+    always a plain .xlsx, also when the dictionary is an .xlsm: Excel refuses
+    to open a workbook without macros under that name.
     """
-    return dictionary.with_name(dictionary.stem + ".suspected" + dictionary.suffix)
+    return dictionary.with_name(dictionary.stem + ".suspected.xlsx")
