@@ -218,9 +218,8 @@ def _count(number: int, one: str, many: str) -> str:
 
 
 def _unsure_note(number: int) -> str:
-    """The line about long numbers nobody labelled."""
-    return (f"{_count(number, 'long number', 'long numbers')} with no label left unchanged; "
-            f"check the list.")
+    """The line about numbers that are probably no accounts, labelled or not."""
+    return f"{_count(number, 'long number', 'long numbers')} left unchanged; check the list."
 
 
 def readable_note(suspects: Sequence[Suspect]) -> str:
@@ -428,8 +427,8 @@ def save_suspects_list(path: Path, suspects: Sequence[Suspect]) -> bool:
     """Write the Excel list of suspected accounts; return True if there is one.
 
     With no suspects an earlier list is deleted, since it would be about
-    another run. So are half-written ones a crashed run left. Raises OSError if the file can't be written; the earlier list
-    is then still there.
+    another run. So are half-written ones a crashed run left. Raises OSError if
+    the file can't be written; the earlier list is then still there.
     """
     prefix = f".{path.stem}-"  # .accounts.suspected-
     _remove_old_parts(path.parent, prefix)

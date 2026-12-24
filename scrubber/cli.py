@@ -24,8 +24,9 @@ EXIT CODES
     1  at least one file failed (the rest were scrubbed), or the --report
        file or the Excel list couldn't be written
     2  nothing was done: bad settings, bad dictionary or bad paths
-    3  as 0, but likely account numbers that aren't in the dictionary are
-       still readable in the scrubbed copies (the report lists them)
+    3  as 0, but likely account numbers, or a number with the same digits as an
+       SSN replaced elsewhere in the run, are still readable in the scrubbed
+       copies (the report lists them)
     130  stopped with Ctrl+C before the run finished (a short message is
        printed instead of Python's traceback)
 """

@@ -379,8 +379,8 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
 
     Protected: every input file, the dictionary, its Excel lock file and its
     backups, the list of suspected accounts, and the settings file. Checked:
-    every scrubbed output and the --report file. Two outputs with the same name are refused too (the
-    second would silently replace the first).
+    every scrubbed output and the --report file. Two outputs with the same name
+    are refused too (the second would silently replace the first).
     Messages name the scrubbed output path, never an original file name.
     """
     output = full_path(settings.output_folder)

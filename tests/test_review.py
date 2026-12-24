@@ -415,8 +415,8 @@ def test_readable_note():
         f"WARNING: 2 likely account numbers and 1 possible SSN are {end}"
     assert note("look_alike", "unlabelled") == f"WARNING: 1 likely account number is {end}"
     assert note("nine_digits", "nine_digits") == f"WARNING: 2 possible SSNs are {end}"
-    assert note("beside", "unlabelled") == "2 long numbers with no label left unchanged; check the list."
-    assert note("unlabelled") == "1 long number with no label left unchanged; check the list."
+    assert note("beside", "unlabelled") == "2 long numbers left unchanged; check the list."
+    assert note("unlabelled") == "1 long number left unchanged; check the list."
     assert note() == ""
 
 
@@ -429,8 +429,8 @@ def test_warning_printed_when_quiet():
     text = printed([*EXAMPLE, unsure], quiet=True)
     assert "NOT replaced" not in text and "*" not in text
     assert "WARNING: 2 likely account numbers and 1 possible SSN are STILL READABLE" in text
-    assert text.count("1 long number with no label left unchanged") == 1
-    assert printed([unsure], quiet=True).count("1 long number with no label left unchanged") == 1
+    assert text.count("1 long number left unchanged") == 1
+    assert printed([unsure], quiet=True).count("1 long number left unchanged") == 1
 
 
 # Scenario: more numbers in each group than the screen shows.

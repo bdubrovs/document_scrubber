@@ -13,8 +13,8 @@ from __future__ import annotations
 import pytest
 
 from scrubber.dictionary import AccountDictionary
-from scrubber.suspects import NO_ID_REASONS
 from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
+from scrubber.suspects import NO_ID_REASONS
 from tests.conftest import approve, write_dictionary
 
 

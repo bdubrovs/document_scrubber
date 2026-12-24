@@ -118,8 +118,9 @@ def test_stacked_tables(scrubber, text, expected):
 
 
 # Scenario: tables with no usable header: none at all, labels over two lines,
-# a heading holding a full date, a sentence beside a label, a first data row without any number, and a
-# marked column with no number in the rows that are searched.
+# a heading holding a full date, a sentence beside a label, a first data row
+# without any number, and a marked column with no number in the rows that are
+# searched.
 # Protects: nothing is guessed; such columns stay "review only".
 # A failure means look-alike numbers are replaced without a label.
 @pytest.mark.parametrize("text, expected", [
