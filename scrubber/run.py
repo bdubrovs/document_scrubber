@@ -50,7 +50,8 @@ EXIT CODES (RunResult.exit_code)
        why). Also returned when moving the scrubbed files into the output
        folder failed part-way; the error names the file that failed.
     3  as 0, but likely account numbers are still readable in the scrubbed
-       copies. Possible SSNs and unsure numbers alone don't give 3.
+       copies, or a number with the same digits as an SSN the run replaced.
+       Other possible SSNs and unsure numbers alone don't give 3.
 """
 
 from __future__ import annotations
@@ -239,7 +240,12 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
                for job, r in zip(jobs, reports)]
     # Only files with a scrubbed copy: nothing is readable in a copy that
     # doesn't exist.
-    suspects = collect_suspects((r.name, r.suspects) for r in reports if r.copied)
+    # Every SSN replaced in the run, in names and in texts: a file that failed
+    # has no result, but its name was still scrubbed.
+    replaced = [x for job in jobs for x in job.renamed]
+    replaced += [x for r in reports if r.result for x in r.result.replacements]
+    suspects = collect_suspects(((r.name, r.suspects) for r in reports if r.copied),
+                                ssns=[x.original for x in replaced if x.kind == "ssn"])
     # IDs for the ones that could be added to the dictionary as they are.
     accounts = [s for s in suspects if s.reason not in NO_ID_REASONS]
     for suspect, new_id in zip(accounts, scrubber.dictionary.next_ids(len(accounts))):
@@ -248,7 +254,9 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     if any(r.error is not None for r in reports):
         code = EXIT_SOME_FAILED
     else:
-        code = EXIT_STILL_READABLE if in_group(suspects, "likely") else EXIT_OK
+        # An SSN replaced in one place and readable in another is no guess either.
+        serious = in_group(suspects, "likely") or any(s.reason == "ssn_elsewhere" for s in suspects)
+        code = EXIT_STILL_READABLE if serious else EXIT_OK
     return RunResult(code, reports=reports, outputs=outputs, suspects=suspects)
 
 

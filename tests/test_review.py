@@ -667,3 +667,25 @@ def test_account_inside_a_longer_number_in_every_format(make_settings, tmp_path,
     [suspect] = result.suspects
     assert (suspect.number, suspect.reason, suspect.count) == ("0000123452026", "contains", 3)
     assert suspect.group == "likely" and suspect.suggested_id == ""
+
+
+# Scenario: a number labelled as an SSN in one file and as an account in
+# another, in both orders, and one whose SSN stands only in a file's name.
+# Protects: the account is listed as a possible SSN, with a reason that says
+# why and no ID, and the run still gives exit code 3.
+# A failure means the owner is invited to put an SSN in the dictionary.
+@pytest.mark.parametrize("names", [("a.csv", "b.csv"), ("b.csv", "a.csv")])
+def test_ssn_labelled_as_an_account_in_another_file(make_settings, tmp_path, names):
+    files = [tmp_path / name for name in names] + [tmp_path / "SSN 234-56-7891.csv"]
+    files[0].write_text("Note\nSSN 212345678\n")
+    files[1].write_text("Note\nAccount 212345678\nAccount 234567891\nAccount 87654321\n")
+    files[2].write_text("Note\nnothing\n")
+    result = run_module.run_scrub(files, make_settings())
+    assert [(s.number, s.reason, s.group, s.suggested_id) for s in result.suspects] == [
+        ("87654321", "label", "likely", "ACCT4"),
+        ("212345678", "ssn_elsewhere", "possible_ssn", ""),
+        ("234567891", "ssn_elsewhere", "possible_ssn", "")]
+    assert result.exit_code == run_module.EXIT_STILL_READABLE
+    # Without any likely account it still isn't a clean run.
+    files[1].write_text("Note\nAccount 212345678\n")
+    assert run_module.run_scrub(files, make_settings()).exit_code == run_module.EXIT_STILL_READABLE

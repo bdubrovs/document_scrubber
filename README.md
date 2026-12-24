@@ -79,7 +79,7 @@ Exit codes:
 | `0` | Every file scrubbed or skipped. Possible SSNs or unsure numbers may be listed |
 | `1` | Some files failed (the rest were scrubbed), or the `--report` file or the Excel list couldn't be written |
 | `2` | Nothing was done (bad settings, dictionary or paths), or the scrubbed files couldn't all be put in the output folder |
-| `3` | As `0`, but likely account numbers are **still readable** in the scrubbed copies (see [Suspected account numbers](#suspected-account-numbers)) |
+| `3` | As `0`, but likely account numbers, or the digits of an SSN replaced elsewhere in the run, are **still readable** in the scrubbed copies (see [Suspected account numbers](#suspected-account-numbers)) |
 | `130` | Stopped with Ctrl+C |
 
 Links (symlinks) inside a folder are not followed, so the files they point
@@ -426,7 +426,7 @@ with the reason and where it is:
 | Group | Reasons shown | What it means |
 |---|---|---|
 | **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
-| **Possible SSNs** | 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
+| **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has; gives exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; long number with no label | Usually something else, such as an order number |
 
 - Numbers are masked (last 3 digits) on screen, on the page and in the

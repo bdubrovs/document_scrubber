@@ -38,7 +38,7 @@ from scrubber.detectors import account_chars, account_key
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
     "contains", "column", "label", "list", "after_letters", "look_alike",   # likely accounts
-    "nine_digits",                              # possible SSN
+    "ssn_elsewhere", "nine_digits",             # possible SSN
     "beside", "unlabelled",                    # unsure
 )
 
@@ -57,6 +57,7 @@ REASON_TEXT: Dict[str, str] = {
     "list":        "in a list of account numbers",
     "after_letters": "the letters before it may be part of the number",
     "look_alike":  "under an account heading, but looks like a phone or ZIP",
+    "ssn_elsewhere": "the same digits were replaced as an SSN elsewhere in this run",
     "nine_digits": "9 digits with no label",
     "beside":      "right after another number",
     "unlabelled":  "long number with no label",
@@ -70,13 +71,14 @@ _REASON_GROUP: Dict[str, str] = {
     "list":        "likely",
     "after_letters": "likely",
     "look_alike":  "likely",
+    "ssn_elsewhere": "possible_ssn",
     "nine_digits": "possible_ssn",
     "beside":      "unsure",
     "unlabelled":  "unsure",
 }
 
 # Reasons that say the number may not be an account by itself.
-NO_ID_REASONS: Tuple[str, ...] = ("contains", "after_letters", "nine_digits")
+NO_ID_REASONS: Tuple[str, ...] = ("contains", "after_letters", "ssn_elsewhere", "nine_digits")
 
 
 @dataclass(frozen=True)
@@ -138,17 +140,21 @@ def better_reason(a: str, b: str) -> str:
 
 
 def collect_suspects(
-    files: Iterable[Tuple[str, Iterable[Sighting]]],
+    files: Iterable[Tuple[str, Iterable[Sighting]]], ssns: Iterable[str] = (),
 ) -> List[Suspect]:
     """Merge all sightings into one Suspect per distinct account number.
 
     files   iterable of (file_name, iterable_of_Sighting); each pair is
             one file's contribution (name sightings plus content sightings)
+    ssns    every SSN the run replaced, as written
 
     Rules:
     * One entry per account_key (matches variants with different leading zeros,
       dashes or capitalisation).
-    * Keeps the best (earliest-in-REASONS) reason from all sightings.
+    * Keeps the best (earliest-in-REASONS) reason from all sightings. But a
+      number with the digits of one of the ssns is a possible SSN, whatever
+      label it has: only the whole run shows that ("SSN 212345678" in one file,
+      "Account 212345678" in another).
     * number is the longest account_chars form seen; ties go to the first seen.
     * places collects up to MAX_PLACES (file, location) pairs in insertion order;
       count tallies every sighting regardless.
@@ -176,6 +182,9 @@ def collect_suspects(
             s.count += 1
             if len(s.places) < MAX_PLACES:
                 s.places.append((file_name, sighting.location))
+
+    for key in {account_key(ssn) for ssn in ssns} & suspects.keys():
+        suspects[key].reason = "ssn_elsewhere"
 
     # Sort: by group index first, then by reason rank within unsure only.
     # Likely ones preserve first-seen (reading) order.

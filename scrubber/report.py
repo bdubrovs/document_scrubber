@@ -95,6 +95,8 @@ LIST_HELP = (
     "under the same two headers. Save and close it.",
     "3. Run the scrubber again on the original files. Those accounts are now replaced.",
     "Never add an SSN to the dictionary. A possible SSN has no ID here for that reason.",
+    "A number that contains an account of yours, or has letters before it, has no ID either: "
+    "look at the document first, since the account may be written differently.",
     "The IDs are suggestions for the dictionary as it was during the run. Once you add other "
     "rows to it, run again for a fresh list before you copy more.",
     "Numbers you don't add are listed again after the next run.",
