@@ -17,6 +17,8 @@ from scrubber.detectors import (
     find_accounts,
     find_formatted_ssns,
     find_review_numbers,
+    is_phone_or_zip,
+    names_number_column,
 )
 
 KEYWORDS = ("account", "acct", "a/c", "routing")
@@ -275,3 +277,32 @@ def test_long_known_list_does_not_overflow():
         text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
         is_known=lambda d: d in known_set, skip=[])
     assert len(result) == 5000
+
+
+# Scenario: headings printed above a column of a PDF table.
+# Protects: only a heading that names an account number or SSN counts, not a
+# title or another field of the account.
+# A failure means account columns are missed, or a column of references under
+# a title like "Account Activity" is replaced.
+@pytest.mark.parametrize("heading, expected", [
+    ("Account Number", True), ("Acct No.", True), ("Account #", True),
+    ("From Account", True), ("Routing Number", True), ("Account ID", True),
+    ("ACCOUNT", True), ("SSN", True), ("Social Security Number", True),
+    ("Account Summary", False), ("Account Activity", False), ("Account Type", False),
+    ("Account Holder", False), ("Account Phone Number", False),
+    ("Account Activity Reference Number", False), ("Account Notes", False),
+    ("Order Number", False), ("Accounting", False),
+])
+def test_names_number_column(heading, expected):
+    keywords = KEYWORDS + ("ssn", "social security")
+    assert names_number_column(heading, keywords, EXCLUDE) is expected
+
+
+# Scenario: phone numbers and ZIP+4 codes, and numbers that only look close.
+# Protects: such values under an account heading are listed, not replaced.
+# A failure means phones get account IDs, or accounts are left as "phones".
+def test_is_phone_or_zip():
+    for text in ("555-123-4567", "(555) 123-4567", "12345-6789"):
+        assert is_phone_or_zip(text), text
+    for text in ("4433221100", "123456-789", "8765-4321-99", "tel 555-123-4567", ""):
+        assert not is_phone_or_zip(text), text

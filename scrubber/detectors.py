@@ -40,6 +40,9 @@ KEY RULES
       stricter rules: a dictionary entry is found anywhere, a new one needs
       at least 4 digits and, by default, a column headed "Account Number"
       (after just a keyword it is listed for review instead).
+    * On a PDF page a heading is found by position, so it is judged more
+      strictly than a spreadsheet's header: names_number_column() accepts
+      only one that names the number itself, never "Account Summary".
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -513,6 +516,37 @@ def is_account_number_header(header: str, keywords: Iterable[str],
             and contains_keyword(header, _NUMBER_HEADER_WORDS)
             and not contains_keyword(header, ("id",))
             and not (exclude and contains_keyword(header, exclude)))
+
+
+# What follows the keyword in a heading that names the number itself: nothing
+# ("Account"), or straight away "#" or a word for number ("Acct No.").
+_NAMES_NUMBER = (r"(?:[^a-z0-9]*$"
+                 r"|[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr|id)(?![a-z0-9])))")
+
+# ZIP+4: 12345-6789.
+_ZIP_PLUS_4 = re.compile(r"\d{5}-\d{4}")
+
+
+def names_number_column(heading: str, keywords: Iterable[str],
+                        exclude: Iterable[str]) -> bool:
+    """True if a printed heading says the column holds the number itself.
+
+    Used for headings found by position on a PDF page, where a title such as
+    "Account Summary" can sit above a table just like a heading does. So the
+    keyword must end the heading ("From Account") or be followed at once by a
+    word for number ("Account Number", "Acct #"). "Account Activity Reference
+    Number" and "Account Type" are not headings of account numbers.
+    """
+    if contains_keyword(heading, exclude):
+        return False
+    lowered = heading.lower()
+    return any(re.search(_word_pattern(keyword) + _NAMES_NUMBER, lowered)
+               for keyword in keywords)
+
+
+def is_phone_or_zip(text: str) -> bool:
+    """True if the whole text is laid out like a phone number or a ZIP+4."""
+    return bool(PHONE_SHAPE.fullmatch(text) or _ZIP_PLUS_4.fullmatch(text))
 
 
 def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
