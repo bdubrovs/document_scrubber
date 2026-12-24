@@ -167,6 +167,10 @@ class AccountDictionary:
         # letters in every file; searching the table's values each time made
         # a run slower the bigger the dictionary was.
         self._ids = set(ids_by_key.values())
+        # IDs made of several parts, such as CUST_170012 (see in_id), and the
+        # length of the longest. ACCT<n> isn't one, so new IDs never are.
+        self._ids_in_parts = {i for i in self._ids if not i.isalnum()}
+        self._longest_in_parts = max(map(len, self._ids_in_parts), default=0)
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) not saved yet
         self._new_keys = set()                      # normalised numbers added since loading
@@ -282,6 +286,22 @@ class AccountDictionary:
         """
         text = text.strip()
         return text in self._ids or looks_like_new_id(text)
+
+    def in_id(self, text: str, start: int, end: int) -> bool:
+        """True if text[start:end] is part of one of the file's IDs in text.
+
+        A number is looked for by itself, so in the ID "CUST_170012" the end
+        would be read as an account number when a copy is scrubbed again. The
+        ID must stand whole: with no letter or digit touching it.
+        """
+        if not self._ids_in_parts:
+            return False
+        first, last = max(end - self._longest_in_parts, 0), start + self._longest_in_parts
+        ends = [b for b in range(end, min(last, len(text)) + 1)
+                if not (text[b - 1:b].isalnum() and text[b:b + 1].isalnum())]
+        return any(text[a:b] in self._ids_in_parts
+                   for a in range(first, start + 1)
+                   if not (a and text[a - 1].isalnum() and text[a:a + 1].isalnum()) for b in ends)
 
     def id_for(self, raw: str) -> Tuple[str, bool]:
         """Return (ID, is_new) for an account number a person approved.

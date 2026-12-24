@@ -36,7 +36,8 @@ KEY RULES
       once more on their own, with the heading printed above them. A cell can
       add a finding or say what kind it is, but never undoes a known account.
     * Replacements never contain an original number, so scrubbing an
-      already-scrubbed text changes nothing.
+      already-scrubbed text changes nothing. Nor is any part of one of our IDs
+      suspected, in whatever style it was typed into the dictionary.
     * While scrubbing, suspected account numbers that were NOT replaced are
       collected as Sightings, each with the reason it is suspected. The caller
       starts a fresh list per file (start_suspects) and takes it when the file
@@ -189,13 +190,14 @@ class TextScrubber:
 
     def _collect(self, text: str, findings: List[Finding], listed: List[Finding],
                  location: str, column_header: str, unlabelled: bool,
-                 columns: Sequence[ColumnCell] = ()) -> None:
+                 columns: Sequence[ColumnCell] = (), written: str = "") -> None:
         """Add the suspected numbers in text that are not being replaced.
 
         findings    what was found in text: replaced, or in listed too
         listed      suspected numbers already found by their context
         unlabelled  also look for long numbers that have no label
         columns     as for plan()
+        written     as for _find
         """
         s = self.settings
         normalised = normalize_separators(text)
@@ -206,7 +208,8 @@ class TextScrubber:
             taken = SpanLookup(listed)
             for f in find_review_numbers(normalised, taken=findings,
                                          exclude=s.exclude_keywords, min_digits=s.min_digits):
-                if taken.overlaps(f.start, f.end):
+                if (taken.overlaps(f.start, f.end)
+                        or self.dictionary.in_id(written or normalised, f.start, f.end)):
                     continue
                 if (len(digits_only(f.text)) > s.max_digits
                         and self._has_label(normalised, f, column_header, columns)):
@@ -215,9 +218,10 @@ class TextScrubber:
                     suspected.append(f)
         # Last, because it needs to know every number replaced or listed.
         if s.with_letters in ("review", "keyword") and not excluded:
-            suspected += find_beside_lettered(
+            suspected += [f for f in find_beside_lettered(
                 normalised, covered=findings + suspected, is_known=self._is_known,
                 is_id=self._is_id, min_digits=s.min_digits, max_digits=s.max_digits)
+                if not self.dictionary.in_id(written or normalised, f.start, f.end)]
         for item in sorted(suspected, key=lambda f: f.start):
             number = text[item.start:item.end]
             self._add_sighting(Sighting(number, location, item.reason))
@@ -384,10 +388,13 @@ class TextScrubber:
         return self._find(text, column_header)[0]
 
     def _find(self, text: str, column_header: str = "",
-              cell_starts: Sequence[int] = ()) -> Tuple[List[Finding], List[Finding]]:
+              cell_starts: Sequence[int] = (),
+              written: str = "") -> Tuple[List[Finding], List[Finding]]:
         """find(), plus the values with letters to list for review.
 
         cell_starts  where table cells start in text (PDF pages only)
+        written      the text as it is written, where text is another reading
+                     of it, of the same length (plan_name); for finding IDs
         """
         s = self.settings
         original = text
@@ -430,6 +437,11 @@ class TextScrubber:
                              self._is_known, s.min_digits)
         # 5. New account numbers, unless they turned out to be one of those.
         new_accounts = [a for a in accounts if not a.known and not _overlaps_any(a, bare + inside)]
+
+        # Part of one of our own IDs (CUST_170012) is no account number.
+        inside, new_accounts, lettered_review = (
+            [f for f in found if not self.dictionary.in_id(written or text, f.start, f.end)]
+            for found in (inside, new_accounts, lettered_review))
 
         findings = formatted + known + bare + inside + new_accounts
         findings.sort(key=lambda f: f.start)
@@ -584,12 +596,13 @@ class TextScrubber:
         again (see _name_codes).
         """
         spaced = _NAME_JOINERS.sub(" ", name)
-        findings, listed = self._find(spaced)
+        findings, listed = self._find(spaced, written=name)
         replaced, suspected = _split(findings)
         suspected += listed
         # A code around something that is replaced is no code of its own.
         codes = [span for span in self._name_codes(name)
-                 if not _overlaps_any(span, replaced)]
+                 if not _overlaps_any(span, replaced)
+                 and not self.dictionary.in_id(name, span.start, span.end)]
         reading = spaced
         if codes:
             loose = find_review_numbers(normalize_separators(spaced), taken=replaced,
@@ -597,7 +610,7 @@ class TextScrubber:
                                         min_digits=self.settings.min_digits)
             for code in codes:
                 reading = reading[:code.start] + code.text + reading[code.end:]
-            findings, listed = self._find(reading)
+            findings, listed = self._find(reading, written=name)
             suspected = [f for f in _split(findings)[1] + listed if not _overlaps_any(f, replaced)]
             # With no label, a code in a text is not listed. In a name its
             # digits would be, as a long number, so list the whole code.
@@ -606,7 +619,7 @@ class TextScrubber:
                 if part is not None and not _overlaps_any(code, suspected) and (
                         self.settings.review_numbers or part.reason != "unlabelled"):
                     suspected.append(replace(code, reason=part.reason))
-        self._collect(reading, replaced + suspected, suspected, location, "", True)
+        self._collect(reading, replaced + suspected, suspected, location, "", True, written=name)
         return self._plan_replacements(replaced, location)
 
     def _name_codes(self, name: str) -> List[Finding]:

@@ -574,3 +574,28 @@ def test_cells_inside_a_longer_number(make_settings, tmp_path):
     assert replaced(text, ColumnCell(0, 9, "Account Number"),
                     ColumnCell(19, 29, "Account Number")) == ["KX4455667", "44332211"]
     assert [s.original for s in scrubber.take_suspects()] == ["99887766-1"]
+
+
+# Scenario: dictionary IDs in several parts, one of them long digits or a code;
+# texts and file names are scrubbed, then scrubbed again.
+# Protects: no part of an ID is suspected, alone, joined to other words, in a
+# list or under a heading; the same digits outside an ID still are.
+# A failure means the owner is asked to add the tool's own IDs as accounts.
+def test_parts_of_an_id_are_not_suspected(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "ids.xlsx", [
+        ("44332211", "CUST_170012"), ("55443322", "Client 170013"), ("66554433", "X_AB170014")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    for number, new_id in (("44332211", "CUST_170012"), ("55443322", "Client 170013"),
+                           ("66554433", "X_AB170014")):
+        for text in ("Account {}", "{}", "ref_{}_x", "Accounts: {}, {}", "({})"):
+            for header in ("", "Account Number"):
+                once, _ = scrubber.scrub(text.replace("{}", number), "x", header)
+                assert once == text.replace("{}", new_id)
+                scrubber.start_suspects()
+                assert scrubber.scrub(once, "x", header) == (once, [])
+                assert scrubber.take_suspects() == [], (once, header)
+        for name in (f"Acct_{new_id}", new_id, f"{new_id}_2026"):
+            assert scrubber.plan_name(name, "file name") == [] and scrubber.take_suspects() == [], name
+    for text in ("Account 170012", "Account XCUST_170012", "Account CUST_170012-5", "Account CUST_1700129"):
+        scrubber.scrub(text, "x")
+        assert len(scrubber.take_suspects()) == 1, text
