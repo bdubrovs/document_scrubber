@@ -248,6 +248,17 @@ class _Block:
     own    the SSN replacement text
     above  per cell, the blank band above it: its top minus the lowest bottom
            of all earlier cells (negative beside a cell of its own row)
+    words  the cells with a real word, by sideways position
+    possible_headings  the same, without the words that are a value in a row
+           of values ("Closed" beside an amount)
+
+    For its own use:
+    _titles   the lines standing alone, in page order (is_title)
+    _bands    above, but only the bands that can end a table
+    _wider    per cell, the nearest earlier cell with a wider band (gap_before)
+    _huge     the few cells far taller than the rest
+    _tallest  the height of the tallest cell that isn't huge
+    _mates    the answers mates() gave so far
     """
 
     # How many parts the block's width is cut into for finding words above.
@@ -259,8 +270,10 @@ class _Block:
         self._mates: Dict[int, List[_Cell]] = {}  # answers of mates()
         # A few huge letters (a watermark) would make every row search run
         # over the whole page, so they are kept apart and always looked at.
+        # Measured against the height 9 in 10 cells don't exceed, so at most
+        # a tenth is kept apart, also on a page full of text squashed flat.
         heights = sorted(cell.height for cell in cells)
-        usual = 4 * heights[len(heights) // 2]
+        usual = 4 * heights[(len(heights) - 1) * 9 // 10]
         self._huge = [cell for cell in cells if cell.height > usual]
         self._tallest = max((h for h in heights if h <= usual), default=0.0)
 

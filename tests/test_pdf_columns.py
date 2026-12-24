@@ -465,3 +465,37 @@ def test_span_index_misses_nothing():
     for low, high in [(0, 0), (4, 20), (60, 60), (-45, -41), (450, 460), (61, 98)]:
         touching = {n for n, (a, b) in enumerate(spans) if a <= high and low <= b}
         assert touching <= {n for part in index.near(low, high) for n in part}
+
+
+# Scenario: most of the text on a page is squashed almost flat, as some
+# programs draw hidden text; made-up character boxes at two sizes.
+# Protects: the ordinary cells don't all count as huge beside the flat ones,
+# so four times the cells still take about four times the work.
+# A failure means one odd page can keep the scrubber busy for minutes.
+@pytest.mark.parametrize("flat", [0, 0.01])
+def test_flat_text_is_fast(monkeypatch, make_settings, flat):
+    def comparisons(cells):
+        """How many pairs of cells are compared for a page of this size."""
+        chars, line = [], 0
+        for n in range(cells):
+            line += 1
+            left, top = 20 + 95 * (n % 20), 40 + 9 * (n // 20)
+            height = flat if n % 5 < 3 else 7  # three in five are flat
+            for at, char in enumerate("Account" if n % 2 else "66001122"):
+                box = pymupdf.Rect(left + 3 * at, top, left + 3 * at + 3, top + height)
+                chars.append((char, box, 6.0, line))
+        count = [0]
+        real = pdf_columns._same_row
+
+        def counted(a, b):
+            """_same_row, counting its calls."""
+            count[0] += 1
+            return real(a, b)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(pdf_columns, "_same_row", counted)
+            page_layout(chars, {n: (1.0, 0.0) for n in range(1, line + 1)}, make_settings())
+        return count[0]
+
+    small, large = comparisons(300), comparisons(1200)
+    assert 0 < large < 6 * small
