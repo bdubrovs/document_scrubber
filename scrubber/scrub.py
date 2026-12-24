@@ -222,7 +222,7 @@ class TextScrubber:
                 found = find_ssn_inside(cell, s.ssn_keywords, True)
                 rest = blank_out(cell, found)
                 longer += [_moved(f, start) for f in found + find_ssn_column_rest(rest)]
-        longer = _apart(self._outside_ids(written or normalised, longer))
+        longer = self._outside_ids(written or normalised, longer)
         if longer:
             suspected = _joined(suspected, longer)
         if not excluded:
@@ -747,36 +747,31 @@ def _split(findings: List[Finding]) -> Tuple[List[Finding], List[Finding]]:
     return replaced, [f for f in findings if not (f.kind == "ssn" or f.known)]
 
 
-def _apart(findings: List[Finding]) -> List[Finding]:
-    """findings in text order, without those that overlap the one before."""
-    kept: List[Finding] = []
-    for finding in sorted(findings, key=lambda f: (f.start, -f.end)):
-        if not kept or finding.start >= kept[-1].end:
-            kept.append(finding)
-    return kept
-
-
 def _joined(suspected: List[Finding], longer: List[Finding]) -> List[Finding]:
     """suspected with the longer numbers holding an SSN put in.
 
     Where they share characters ("9988 7766 5-212-34-5678") they become one
-    entry for all of it, so no part goes unlisted. It has the longer number's
-    reason, unless it also contains a dictionary account.
+    entry for all of it, so no part goes unlisted. Its reason is
+    the longer number's, unless it also contains a dictionary account.
     """
+    longer = _merged(longer)
     spans = SpanLookup(longer)
     out = [f for f in suspected if not spans.overlaps(f.start, f.end)]
     shared = [f for f in suspected if spans.overlaps(f.start, f.end)]
-    ssn_reasons = {f.reason for f in longer}
+    return out + _merged(longer + shared)
+
+
+def _merged(findings: List[Finding]) -> List[Finding]:
+    """findings in text order, those that share characters made one."""
     merged: List[Finding] = []
-    for item in sorted(longer + shared, key=lambda f: f.start):
+    for item in sorted(findings, key=lambda f: f.start):
         if merged and item.start < merged[-1].end:
             last = merged.pop()
-            reasons = (last.reason, item.reason)
-            reason = "contains" if "contains" in reasons else next(
-                r for r in (*reasons, "ssn_inside") if r in ssn_reasons or r == "ssn_inside")
+            reason = next((r for r in ("contains", "ssn_inside", "ssn_label")
+                           if r in (last.reason, item.reason)), last.reason)
             item = replace(last, end=max(last.end, item.end), reason=reason)
         merged.append(item)
-    return out + merged
+    return merged
 
 
 def _moved(finding: Finding, by: int) -> Finding:

@@ -59,6 +59,10 @@ KEY RULES
       silent. In "Account 4433 2211 2026" it is found by itself; without a
       label, joined by dashes, glued to letters or written as an amount, the
       whole may be something else, so find_inside() returns it, to be listed.
+    * Under an SSN heading nothing is left without a word: 7 or 8 digits that
+      lost their zeros are SSNs (find_bare_ssns), the rest is listed
+      (find_ssn_column_rest). Labelled accounts with a slash, or with letters
+      and too long, are listed as well (find_labelled_codes).
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -1142,6 +1146,8 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
 # SSN_FORMATTED and NINE_DIGITS, letters and dashes may.
 _SSN_SHAPE = re.compile(r"(?<!\d)\d{3}([- ])\d{2}\1\d{4}(?!\d)")
 _NINE_IN_A_ROW = re.compile(r"(?<!\d)\d{9}(?!\d)")
+# The letters joined to a number: "SSN" in "SSN", "SSN-" and "CD8800113SSN".
+_LAST_WORD = re.compile(r"([^\W\d_]*)[-/]*$")
 
 
 def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
@@ -1171,7 +1177,7 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
         whole_start = min(_around(values, start)[0], start)
         whole_end = max(_around(values, end - 1)[1], end)
         if (start, end) in plain and not (
-                column_is_ssn or text[whole_start:start].rstrip("-/").lower() in keywords
+                column_is_ssn or _LAST_WORD.search(text[whole_start:start])[1].lower() in keywords
                 or keyword_before(text, whole_start, keywords, SSN_KEYWORD_WINDOW)):
             continue
         if found and whole_start < found[-1].end:

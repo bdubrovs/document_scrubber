@@ -708,6 +708,9 @@ def test_ssn_inside_a_longer_number(scrub_text, make_settings, tmp_path):
     # A dictionary account beside it is the better reason.
     assert scrub_text("dictionary", "44332211-123-45-6789")[1] == [("44332211-123-45-6789", "contains")]
     # What shares characters with it is listed in the same entry, all of it.
+    # Digits joined in front of the label change nothing.
+    text = "CD8800113SSN212345678"
+    assert scrub_text("dictionary", text) == (text, [(text, "ssn_inside")])
     text = "0044332211-212 34 5678"
     assert scrub_text("dictionary", text) == (text, [(text, "contains")])
     path = write_dictionary(tmp_path / "cell.xlsx", [("44332211", "ACCT1")])
@@ -715,6 +718,10 @@ def test_ssn_inside_a_longer_number(scrub_text, make_settings, tmp_path):
     text = "9988 7766 5-212-34-5678"
     assert scrubber.plan(text, "page 1", columns=[ColumnCell(0, 11, "Account Number")]) == []
     assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [(text, "ssn_inside")]
+    # The same when a cell under an SSN heading ends in the longer number.
+    text = "4111 1111 1111 1111,212-34-5678-01"
+    assert scrubber.plan(text, "page 1", columns=[ColumnCell(0, 19, "SSN")]) == []
+    assert [s.original for s in scrubber.take_suspects()] == [text]
     # Joined only to a cell's account that is replaced: listed by itself, but the
     # safety check goes on looking for it.
     planned = scrubber.plan("44332211-212-34-5678", "page 1", columns=[ColumnCell(0, 8, "Account Number")])
