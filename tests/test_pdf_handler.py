@@ -477,3 +477,24 @@ def test_random_tables(tmp_path, seed):
     scrubbed, _ = scrub_run(tmp_path, source)
     assert not set(planted) & set(all_text(scrubbed).split())
     assert_second_scrub_changes_nothing(tmp_path, scrubbed)
+
+
+# Scenario: "Accounts:" with three numbers in separate cells of one row, and
+# the same numbers under each other and separated by commas.
+# Protects: across cells only the first is replaced and the rest are listed
+# for review; lists down the page and with commas are replaced in full.
+# A failure means a row of other values is taken for a list of accounts, or
+# a real list is missed.
+def test_accounts_label_before_a_row(tmp_path, scrubber):
+    numbers = ("66001122", "66001133", "66001144")
+    pages = {"row": [("Accounts:", *numbers)],
+             "down": [("Accounts:",)] + [(n,) for n in numbers],
+             "commas": [("Accounts: " + ", ".join(numbers),)]}
+    # The row comes first: the later pages make the numbers known.
+    for name, expected in (("row", numbers[:1]), ("down", numbers), ("commas", numbers)):
+        source = table_pdf(tmp_path / f"{name}.pdf", pages[name], FOUR)
+        scrubber.start_review()
+        _, result = run(tmp_path, scrubber, source)
+        assert tuple(r.original for r in result.replacements) == expected, name
+        listed = [item.original for item in scrubber.take_review()[0]]
+        assert set(numbers[1:]) <= set(listed) if name == "row" else not set(numbers) & set(listed)

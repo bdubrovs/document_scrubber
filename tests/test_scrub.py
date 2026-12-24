@@ -226,3 +226,15 @@ def test_cell_starts_end_a_list(make_settings, dictionary_path, first, second):
                          AccountDictionary.load(dictionary_path))
         planned = s.plan(text, "page 1", cell_starts=cell_starts)
         assert [record.original for *_, record in planned] == expected
+
+
+# Scenario: a spreadsheet cell or paragraph holding a known account, a space
+# and another number, in both orders of labelling.
+# Protects: without a label the second number is listed for review, not
+# replaced, in every file type; after a label it is still part of the list.
+# A failure means a number beside a known account silently gets an ID, or a
+# labelled list is only half replaced.
+def test_number_beside_known_account_is_listed(scrubber):
+    assert scrubber.scrub("Paid 000012345 77001133", "B2")[0] == "Paid ACCT1 77001133"
+    assert [item.original for item in scrubber.take_review()[0]] == ["77001133"]
+    assert scrubber.scrub("Accounts 000012345 77001133", "B3")[0] == "Accounts ACCT1 ACCT4"

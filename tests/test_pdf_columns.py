@@ -251,6 +251,12 @@ def scrubbed_heading(page):
                       ("01/02/2026", "77001122", "None")], (60, 210, 400))
 
 
+def neighbour_is_a_replacement(page):
+    """An SSN replacement stands in the row of headings."""
+    draw_table(page, [("", "Account", ""), ("XXX-XX-XXXX", "Number", "Order No")], X, pitch=12)
+    draw_table(page, [("01/02/2026", "77001122", "None")], X, top=110)
+
+
 # Scenario: numbers that line up with "Account Number" or "Account ..." but
 # belong to something else, or can't be judged safely.
 # Protects: unsure means no heading, so the number is only listed.
@@ -261,6 +267,7 @@ def scrubbed_heading(page):
     lone_number_below, section_after_title, label_tight_below, after_a_wide_blank,
     far_right_values, stands_in_text, scrubbed_heading, title_spaced_above,
     under_two_headings, heading_not_in_a_row, upper_line_is_a_value, four_lines,
+    neighbour_is_a_replacement,
 ], ids=lambda draw: draw.__name__)
 def test_not_matched(make_settings, draw):
     page = new_page()
