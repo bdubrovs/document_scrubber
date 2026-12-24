@@ -362,6 +362,33 @@ def test_embedded_files_and_pictures(tmp_path, scrubber):
     assert "1 picture(s) were not checked (text in images needs OCR)" in result.warnings
 
 
+# Scenario: suspected numbers in a document, in one embedded in it and in a
+# workbook embedded in that one, then a number after them.
+# Protects: each place names the embedded file it is in, as for replacements.
+# A failure means the owner looks for a number in the wrong document.
+def test_suspects_in_embedded_files_say_where(tmp_path, scrubber):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    wb.active.append(["Account Number"])
+    wb.active.append(["66001122"])
+    wb.save(tmp_path / "sheet.xlsx")
+    for name, line, part, inner in (
+            ("inner.docx", "Account 66001133", "Sheet1.xlsx", "sheet.xlsx"),
+            ("outer.docx", "Account 66001144", "doc1.docx", "inner.docx")):
+        d = docx.Document()
+        d.add_paragraph(line)
+        d.save(tmp_path / name)
+        _add_parts(tmp_path / name, {f"word/embeddings/{part}": (tmp_path / inner).read_bytes()})
+    scrub_docx(tmp_path / "outer.docx", tmp_path / "out.docx", scrubber)
+    scrubber.scrub("Account 66001155", "row 1")
+    assert {s.original: s.location for s in scrubber.take_suspects()} == {
+        "66001144": "body, paragraph 1",
+        "66001133": "embedded doc1.docx: body, paragraph 1",
+        "66001122": "embedded doc1.docx: embedded Sheet1.xlsx: Sheet!A2",
+        "66001155": "row 1"}
+
+
 # Scenario: the post-save check finds a value still readable.
 # Protects: an unsafe output is deleted and the error names only the part.
 # A failure means a missed spot ships silently.

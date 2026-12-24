@@ -381,11 +381,12 @@ def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: File
     with tempfile.TemporaryDirectory(prefix=".embedded-", dir=work_folder) as folder:
         source, target = Path(folder) / f"in{suffix}", Path(folder) / f"out{suffix}"
         source.write_bytes(data)
-        if suffix == ".docx":
-            inner = scrub_docx(source, target, scrubber, depth + 1)
-        else:
-            inner = handlers[suffix](source, target, scrubber)
         prefix = f"embedded {PurePosixPath(name).name}: "
+        with scrubber.within(prefix):
+            if suffix == ".docx":
+                inner = scrub_docx(source, target, scrubber, depth + 1)
+            else:
+                inner = handlers[suffix](source, target, scrubber)
         result.replacements.extend(
             Replacement(r.kind, r.original, r.replacement, prefix + r.location)
             for r in inner.replacements)

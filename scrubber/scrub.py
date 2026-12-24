@@ -49,8 +49,9 @@ from __future__ import annotations
 
 import bisect
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Dict, List, Sequence, Set, Tuple
+from typing import Dict, Iterator, List, Sequence, Set, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_KEYWORD_WINDOW,
@@ -154,9 +155,24 @@ class TextScrubber:
             raise ValueError("both modes need a loaded AccountDictionary")
         self.settings = settings
         self.dictionary = dictionary
+        self._within = ""  # put before every place, see within()
         self.start_suspects()
 
     # ------------------------------------------------- suspected numbers
+    @contextmanager
+    def within(self, label: str) -> Iterator[None]:
+        """Put label before the place of every number suspected in this block.
+
+        For a document inside another one, whose own handler knows only places
+        such as "Sheet1!B4". Blocks can be nested.
+        """
+        outer = self._within
+        self._within = outer + label
+        try:
+            yield
+        finally:
+            self._within = outer
+
     def start_suspects(self) -> None:
         """Start a fresh list of suspected numbers (one per file)."""
         # (location, account_key) -> Sighting: each number once per place.
@@ -210,6 +226,7 @@ class TextScrubber:
         the place "page 1". Then the best reason is kept, so a label further
         down the page counts, and the longest form, so leading zeros survive.
         """
+        new = replace(new, location=self._within + new.location)
         # 000123456 and 123456 are the same number.
         key = (new.location, account_key(new.original))
         old = self._sightings.get(key)
