@@ -13,6 +13,8 @@ resolves: []
 - **Speed:** one page of 8,000 cells took 0.6 to 1.4 s, on 05c5426.
 
 ## Check before merge to main
+**Changed by PR 19:** RC-18-01, RC-18-04, RC-18-05, RC-18-06 and RC-18-07: only accounts in the dictionary are replaced; expect new ones, and order numbers that used to be replaced, to stay readable and be listed or left alone, and no new dictionary row.
+
 - [ ] **RC-18-01** · verify: manual · areas: pdf, dictionary
   **What:** a real bank PDF adds only accounts to the dictionary.
   **How:** scrub one, then look at the new rows in the dictionary and compare the scrubbed copy with the original.

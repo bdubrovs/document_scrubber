@@ -18,6 +18,8 @@ resolves: []
 - No code changed. `scrubber/dictionary.py` reads the template exactly as it reads any dictionary.
 
 ## Check before merge to main
+**Changed by PR 19:** RC-4-01: the new number is no longer replaced or added; expect it to stay readable and be listed, and the dictionary to be unchanged.
+
 - [ ] **RC-4-01** · verify: manual · areas: dictionary, excel
   **What:** the template fills in and works as a real dictionary in Excel.
   **How:**

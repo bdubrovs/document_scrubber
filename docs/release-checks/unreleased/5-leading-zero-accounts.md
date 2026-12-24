@@ -15,6 +15,8 @@ resolves: []
 - Before the fix, `leftover_reason` returned None for `ref 123456` after `000123456` was replaced (reproduced by hand).
 
 ## Check before merge to main
+**Changed by PR 19:** RC-5-02: this now depends on the dictionary. With the account in it, expect both forms to be masked and the file to be scrubbed; without it, expect both to stay readable and the account to be listed, with no FAILED file.
+
 - [ ] **RC-5-01** · verify: manual · areas: dictionary, excel
   **What:** a real dictionary whose numbers Excel stored without zeros still matches padded statements.
   **How:** with a dictionary row stored as a number (`12345678`), scrub a real statement that writes it `0012345678` and one that writes `12345678`.

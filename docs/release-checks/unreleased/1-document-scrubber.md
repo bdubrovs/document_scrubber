@@ -17,6 +17,8 @@ resolves: []
 - The `commits` list above covers every commit before this file's own last update; the PR's commit list is the full record.
 
 ## Check before merge to main
+**Changed by PR 19:** RC-1-01 and RC-1-08: a new account is no longer replaced or added to the dictionary; expect it to stay readable and be listed, and the dictionary to be unchanged, with no backup. RC-1-02, RC-1-03 and RC-1-04: only SSNs and accounts in the dictionary are gone; other accounts are listed.
+
 - [x] **RC-1-01** · verify: **WAIVED by the owner 2026-12-19, not tested** · areas: excel, dictionary
   **What:** the real account dictionary is read, matched and extended correctly.
   **How:**
