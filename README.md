@@ -202,6 +202,10 @@ code, a reference), so these are handled more carefully:
   being after the word: digits-only numbers are replaced, and ones with letters
   follow the table.
 
+  One right after another account with only a space between, and no such word
+  (`Paid AB1234567 CD7654321`), is listed for review under `review` and
+  `keyword`, not replaced.
+
   Only a header naming the *number* counts: "Account ID", "Account Type" or
   "Account Holder" columns hold IDs, words and names, so letters in them are
   never taken for account numbers.

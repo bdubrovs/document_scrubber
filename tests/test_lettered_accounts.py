@@ -17,6 +17,7 @@ from __future__ import annotations
 import pytest
 
 from scrubber.detectors import (
+    Finding,
     account_key,
     find_lettered_accounts,
     is_account_number_header,
@@ -277,6 +278,28 @@ def test_known_written_with_spaces(make_settings, lettered_dictionary, policy, t
     assert s.dictionary.new_rows == []
     assert leftover_reason([out], records, 6) is None
     assert s.scrub(out, "A1") == (out, [])
+
+
+# Scenario: a labelled list whose middle entry is a dictionary number written
+# with a space, then the same entry with no label or list before it.
+# Protects: a list goes on past such an entry, so the new number after it is
+# listed (or replaced); without a label the space still ends it.
+# A failure means a labelled account stays in the file and nobody is told.
+def test_list_goes_on_past_a_spaced_entry():
+    labelled = "Acct 11112222, KX 4455667 CD8800113"
+    first = find_lettered_accounts(
+        labelled, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+        is_known=lambda t: account_key(t) in KNOWN, is_id=looks_like_new_id, policy="review",
+        digit_accounts=[Finding(5, 13, "account", "11112222")])
+    assert [f.text for f in first[0]] == ["KX 4455667"]
+    assert [r.text for r in first[1]] == ["CD8800113"]
+    # The same when the entry before it has letters too.
+    assert lettered("Acct EF7700113, KX 4455667 CD8800113", policy="keyword")[0] == [
+        "KX 4455667", "EF7700113", "CD8800113"]
+    # No label: the number is listed whatever the policy, never replaced.
+    for policy in ("review", "keyword"):
+        assert lettered("Paid KX 4455667 CD8800113", policy=policy) == (
+            ["KX 4455667"], ["CD8800113"])
 
 
 # Scenario: the replaced number is still in the output, with a space in it.

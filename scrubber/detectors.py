@@ -735,6 +735,9 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
          Context is a keyword, column, or following another account in a
          list. A value listed for review keeps the list going too, so every
          account in it is listed, not just the first.
+      6. A value right after an account, with only blanks between and no
+         context, is listed for review under "review" and "keyword": nothing
+         says it is an account, but nobody would hear of it otherwise.
 
     List continuation: same rule as find_accounts: blank space alone
     continues a list only when the previous number had account context.
@@ -758,11 +761,14 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
     for match in LETTERED_CANDIDATE.finditer(text):
         start, end, raw = match.start(), match.end(), match.group(0)
         # A list can go on from a number find_spaced_known took, too.
-        # Update chain_context to reflect whether the spaced entry had context.
+        # It has context if it is labelled or in a list itself, so look at the
+        # number before it first ("Acct 11112222, AB 1234567 CD7654321").
         for taken in spaced:
             if taken.end <= start and (chain_end is None or taken.end > chain_end):
+                in_list = (_continues_list(text, chain_end, taken.start, chain_context, cell_starts)
+                           or _follows_other_kind(text, taken.start, digit_ends))
+                chain_context = context(taken.start, in_list)
                 chain_end = taken.end
-                chain_context = context(taken.start, False)
         if _overlaps(start, end, spaced):
             continue  # part of a dictionary entry written with spaces
         chars = account_chars(raw)
@@ -787,18 +793,22 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             continue
         in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
                    or _follows_other_kind(text, start, digit_ends))
-        # Mark context True: when this value is accepted or listed the next
-        # may follow it in a list (Rules 2 and 3 already proved context).
-        chain_context = True
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
+        # Right after an account with only blanks between, but no list: too
+        # little to replace it, enough to ask a person (rule 6).
+        beside = (not by_keyword and chain_end is not None
+                  and LIST_CONNECTOR.fullmatch(text[chain_end:start]) is not None)
+        # Only a value with context of its own passes it on to the next.
+        chain_context = bool(column_is_account_number or by_keyword)
         if is_date:
-            chain_end = end if by_keyword else None
+            chain_end = end if by_keyword or beside else None
             continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
             findings.append(Finding(start, end, "account", raw, known=known))
             chain_end = end
-        elif by_keyword and policy == "review":
+        elif (by_keyword and policy == "review") or (
+                beside and policy in ("review", "keyword")):
             review.append(Finding(start, end, "review", raw))
             chain_end = end
         else:
