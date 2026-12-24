@@ -17,7 +17,12 @@ import io
 import pytest
 
 from scrubber.dictionary import AccountDictionary
-from scrubber.handlers.csv_handler import _column_name, scrub_csv
+from scrubber.handlers.csv_handler import (
+    _column_name,
+    _detect_dialect,
+    _most_regular_dialect,
+    scrub_csv,
+)
 from scrubber.scrub import TextScrubber
 
 
@@ -135,3 +140,64 @@ def test_unreadable_encodings_refused(tmp_path, scrubber, data, message):
     source.write_bytes(data)
     with pytest.raises(ValueError, match=message):
         scrub_csv(source, tmp_path / "out.csv", scrubber)
+
+
+# Scenario: semicolon, tab and pipe files with two plain title lines and an
+# empty line above the header, and amounts written with a decimal comma.
+# Protects: the file is split at its real delimiter, which the output keeps.
+# A failure means such a file is read as one column (or split inside its
+# amounts), so its account column is never recognised.
+@pytest.mark.parametrize("delimiter", [";", "\t", "|"])
+def test_separator_with_title_lines(tmp_path, scrubber, delimiter):
+    table = [["Client", "Account Number", "Amount"], ["Ann", "000012345", "10,50"],
+             ["Bob", "000023456", "11,50"], ["Cy", "000034567", "12,50"]]
+    lines = ["First Example Bank", "Export of 2026-01-15", ""]
+    lines += [delimiter.join(row) for row in table]
+    text = "\n".join(lines) + "\n"
+    assert _detect_dialect(text).delimiter == delimiter
+    out, _ = run(tmp_path, scrubber, text.encode())
+    expected = text
+    for number, ident in (("000012345", "ACCT1"), ("000023456", "ACCT2"), ("000034567", "ACCT3")):
+        expected = expected.replace(number, ident)
+    assert out.decode() == expected
+
+
+# Scenario: one line of plain text with no delimiter, and lines that commas
+# and semicolons split equally well.
+# Protects: a comma stays the default, and nothing is changed.
+# A failure means odd files are rewritten with another delimiter.
+@pytest.mark.parametrize("data", [b"Nothing to split here\n", b"a,b;c\n\nTitle\nd,e;f\n"])
+def test_separator_fallback_default(tmp_path, scrubber, data):
+    assert _most_regular_dialect(data.decode()).delimiter == ","
+    out, result = run(tmp_path, scrubber, data)
+    assert out == data and result.replacements == []
+
+
+# Scenario: an export with two title rows and an empty row above its header.
+# Protects: every account below the header is replaced, with letters too;
+# titles, header and amounts are unchanged; the report names the header.
+# A failure means new account numbers in bank exports are missed.
+def test_header_below_titles(tmp_path, scrubber):
+    top = "First Example Bank,,\nExport of 2026-01-15,,\n,,\nClient,Account Number,Amount\n"
+    data = top + "T0,000012345,10.50\nT1,9988001122,10.50\nT2,CD1122334,10.50\n"
+    out, result = run(tmp_path, scrubber, data.encode())
+    assert out.decode() == top + "T0,ACCT1,10.50\nT1,ACCT4,10.50\nT2,ACCT5,10.50\n"
+    assert [r.location for r in result.replacements] == [
+        f"row {row}, column B (Account Number)" for row in (5, 6, 7)]
+
+
+# Scenario: a title holding an account number, above the header, and a
+# row-1 header cell holding one.
+# Protects: titles and header cells are still scrubbed as text, header labels
+# stay intact, and the report's locations never show an original number.
+# A failure means a number in a title survives or is printed in the report.
+@pytest.mark.parametrize("data, expected", [
+    ("Statement for account 87654321\n\nClient,Account Number\nT0,9988001122\n",
+     "Statement for account ACCT4\n\nClient,Account Number\nT0,ACCT5\n"),
+    ("Client,Account 87654321\nT0,9988001122\n", "Client,Account ACCT4\nT0,ACCT5\n"),
+])
+def test_title_and_header_cells(tmp_path, scrubber, data, expected):
+    out, result = run(tmp_path, scrubber, data.encode())
+    assert out.decode() == expected
+    assert len(result.replacements) == 2
+    assert not any("87654321" in r.location for r in result.replacements)
