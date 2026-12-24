@@ -441,24 +441,25 @@ def test_second_scrub_changes_nothing(tmp_path, rows, mode):
 
 
 # Scenario: 40 made-up tables: random columns, order, alignment and values.
-# Protects: every planted account is listed and replaced once approved, and
-# every SSN is replaced, whatever the layout; a second scrub finds nothing.
+# Protects: the planted accounts, and nothing else (but see the note below), are
+# listed as likely and replaced once approved, and every SSN is replaced, whatever the layout; a
+# second scrub finds nothing.
 # A failure means some table layout still leaks numbers.
 @pytest.mark.parametrize("seed", range(40))
 def test_random_tables(tmp_path, seed):
     rng = random.Random(seed)
-    planted = []
+    accounts, ssns = [], []
 
     def account():
         """A new account number of 8, 10 or 12 digits."""
         length = rng.choice([8, 10, 12])
-        planted.append(str(rng.randrange(10 ** (length - 1), 10 ** length)))
-        return planted[-1]
+        accounts.append(str(rng.randrange(10 ** (length - 1), 10 ** length)))
+        return accounts[-1]
 
     def ssn():
         """A plain 9-digit number that is a possible SSN."""
-        planted.append(f"2{rng.randrange(100):02d}4{rng.randrange(1, 10)}{rng.randrange(1, 10000):04d}")
-        return planted[-1]
+        ssns.append(f"2{rng.randrange(100):02d}4{rng.randrange(1, 10)}{rng.randrange(1, 10000):04d}")
+        return ssns[-1]
 
     values = {
         "Account Number": account, "SSN": ssn,
@@ -477,8 +478,13 @@ def test_random_tables(tmp_path, seed):
     columns = [50 + 130 * n + {"l": 0, "r": 90, "c": 45}[side] for n, side in enumerate(align)]
     source = table_pdf(tmp_path / "in.pdf", rows, columns, align)
 
-    scrubbed, _ = scrub_run(tmp_path, source)
-    assert not set(planted) & set(all_text(scrubbed).split())
+    scrubbed, approved = scrub_run(tmp_path, source)
+    # Exactly the accounts were offered: no order number, amount or SSN. One
+    # known limit: the page is read as one text, so the first cell below the
+    # headings follows the last of them, and "Account Number" there labels it.
+    assert set(accounts) <= set(approved)
+    assert set(approved) - set(accounts) <= {rows[1][0]} - set(ssns)
+    assert not {*accounts, *ssns} & set(all_text(scrubbed).split())
     assert_second_scrub_changes_nothing(tmp_path, scrubbed)
 
 

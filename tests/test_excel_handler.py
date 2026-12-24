@@ -254,7 +254,8 @@ def test_unreadable_content_warnings():
 # accounts and SSNs stored as text and numbers, and a second sheet with its
 # header in row 1 and a TRUE cell in it.
 # Protects: the header is found on each sheet by itself; new accounts, with
-# letters too, are listed (and replaced once approved) and a dropped SSN zero is restored below it.
+# letters too, are listed (and replaced once approved) and a dropped SSN zero
+# is restored below it.
 # A failure means new account numbers in bank exports are missed.
 def test_header_below_titles(tmp_path, scrubber):
     wb = openpyxl.Workbook()

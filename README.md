@@ -176,9 +176,9 @@ Download them first, then scrub the downloaded file:
 - An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
   digits into one number, except for an account already in the dictionary
   (`AB_7654321` is `AB7654321`).
-- In `last3` mode an account of 3 digits or fewer, leading zeros left out, is
-  never replaced or listed: its last 3 digits would show all of it. Use
-  `dictionary` mode for those.
+- `last3` mode can't hide an account of 3 digits or fewer. Written short (`345`) it is neither
+  replaced nor listed; with leading zeros (`000000345`) it becomes
+  `******345`, which still shows it. Use `dictionary` mode for such accounts.
 - **Nothing else is replaced**, in either mode. Other numbers can only be
   suspected.
 

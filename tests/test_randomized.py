@@ -1,8 +1,9 @@
 """
 WHAT IS UNDER TEST
     TextScrubber on randomly generated text: every planted SSN and account
-    number must be removed, new accounts once they are approved, and every look-alike distractor (phones, dates,
-    ZIP codes, money, order numbers) must survive exactly.
+    number must be removed, new accounts once they are approved, and every
+    look-alike distractor (phones, dates, ZIP codes, money, order numbers)
+    must survive exactly.
 
 HOW IT WORKS
     Each case is built from random.Random(seed), so it is fully reproducible.

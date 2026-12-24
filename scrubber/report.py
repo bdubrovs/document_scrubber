@@ -5,8 +5,8 @@ WHERE IT SITS
     cli.py hands the run's FileReports (one per input file) and Suspects (one
     per suspected number, see suspects.py) to format_report() (printed) and
     write_report_csv() (--report file), and the Suspects to
-    save_suspects_list() (the Excel list beside the dictionary). The page (ui.py) uses readable_note()
-    and the masking helpers for its own results.
+    save_suspects_list() (the Excel list beside the dictionary). The page
+    (ui.py) uses readable_note() and the masking helpers for its own results.
 
 DATA FLOW
     FileReport(name, FileResult or error)

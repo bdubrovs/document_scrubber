@@ -326,8 +326,9 @@ ACCOUNT_CANDIDATE = re.compile(
 # 15-01-2024 (year last; one of the first two parts is a month). Such a
 # value is never taken as a NEW account number: otherwise "Account opened
 # 2024-01-15" would list the date as a likely account, and an owner who
-# approved it would have it replaced in every file. Account numbers written in exactly this layout
-# are very unlikely; one that is can still be added to the dictionary.
+# approved it would have it replaced in every file. Account numbers written in
+# exactly this layout are very unlikely; one that is can still be added to the
+# dictionary.
 _MONTH = r"(?:0[1-9]|1[0-2])"
 _DAY = r"(?:0[1-9]|[12]\d|3[01])"
 _YEAR = r"(?:19|20)\d{2}"
