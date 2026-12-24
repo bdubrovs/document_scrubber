@@ -207,6 +207,10 @@ def in_group(suspects: Sequence[Suspect], group: str) -> List[Suspect]:
     return [s for s in suspects if s.group == group]
 
 
+# How the name of every Excel list of suspected accounts ends.
+SUSPECTS_SUFFIX: str = ".suspected.xlsx"
+
+
 def suspects_path(dictionary: Path) -> Path:
     """Path of the Excel list of suspected accounts, next to the dictionary.
 
@@ -214,4 +218,4 @@ def suspects_path(dictionary: Path) -> Path:
     always a plain .xlsx, also when the dictionary is an .xlsm: Excel refuses
     to open a workbook without macros under that name.
     """
-    return dictionary.with_name(dictionary.stem + ".suspected.xlsx")
+    return dictionary.with_name(dictionary.stem + SUSPECTS_SUFFIX)

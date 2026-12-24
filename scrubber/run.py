@@ -26,8 +26,8 @@ KEY RULES
     * Original files are never written to. The run refuses to start if an
       output file or the report file would land on an input file, the
       dictionary (or its lock/backups), the Excel list of suspected accounts
-      beside it (cli.py writes it, in full numbers) or the settings file. The
-      list is never an input either.
+      beside it (cli.py writes it, in full numbers) or the settings file. No
+      file named like such a list (*.suspected.xlsx) is ever an input.
     * SSNs and dictionary accounts in file and folder names are scrubbed too, so
       the output folder and the report never show them. A suspected number
       stays in the output's name; reports and error messages mask it.
@@ -74,6 +74,7 @@ from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
 from scrubber.suspects import (
     NO_ID_REASONS,
+    SUSPECTS_SUFFIX,
     Sighting,
     Suspect,
     collect_suspects,
@@ -430,14 +431,14 @@ def _walk(folder: Path, settings: Settings) -> List[Path]:
 def _is_excluded(path: Path, settings: Settings) -> bool:
     """Files that are never inputs.
 
-    Hidden files, Excel lock files, the dictionary, its backups and the list
-    of suspected accounts.
+    Hidden files, Excel lock files, the dictionary, its backups and every list
+    of suspected accounts, whichever dictionary it belongs to: each holds full
+    numbers of an earlier run.
     """
     name = path.name
     if name.startswith(".") or name.startswith("~$"):
         return True
-    if _path_key(path) in (_path_key(settings.dictionary),
-                           _path_key(suspects_path(settings.dictionary))):
+    if name.casefold().endswith(SUSPECTS_SUFFIX) or _path_key(path) == _path_key(settings.dictionary):
         return True
     return _is_dictionary_backup(path, settings)
 

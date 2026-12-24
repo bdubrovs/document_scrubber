@@ -583,7 +583,7 @@ def test_list_is_the_only_place_with_full_numbers(ws, capsys, quiet):
 
 
 # Scenario: the list lies in the folder being scrubbed, given as a file, or
-# where an output or the --report file would go.
+# where the --report file would go; and lists of other dictionaries as inputs.
 # Protects: it is never scrubbed, and nothing else may take its place.
 # A failure means full numbers are copied to the output folder, or another
 # file is lost when the list is written.
@@ -599,8 +599,11 @@ def test_suspects_list_is_protected(ws, capsys):
     other = ws.root / "elsewhere" / "accounts.suspected.xlsx"
     write_dictionary(other, SAMPLE_ROWS)
     before = found.read_bytes()
-    assert ws.run("--dictionary", str(inner), "--out", str(ws.inputs), inputs=[other]) == 2
-    assert "list of suspected accounts" in capsys.readouterr().err
+    # Another dictionary's list is no input either, given as a file or in a folder.
+    write_dictionary(other.with_name("Old.Suspected.XLSX"), SAMPLE_ROWS)
+    for given in (other, other.parent):
+        assert ws.run("--dictionary", str(inner), "--out", str(ws.inputs), inputs=[given]) == 0
+        assert "No files to scrub." in capsys.readouterr().out
     assert ws.run("--dictionary", str(inner), "--report", str(found)) == 2
     assert "--report would overwrite" in capsys.readouterr().err
     assert found.read_bytes() == before
