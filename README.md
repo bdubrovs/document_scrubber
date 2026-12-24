@@ -163,6 +163,17 @@ Download them first, then scrub the downloaded file:
   before it, when it follows another account number in a list
   (`Accounts: 12345678, 23456789`), or when it's in a column whose header
   mentions an account.
+- In a list, a comma, `;`, `&`, "and" or "or" always joins the next number. With
+  only a space or a new line between two numbers, the second counts only if
+  the first was itself labelled or in a list, and never across the cells of
+  one row in a PDF. So in `Paid 12345678 77001122`, where only the first is in
+  your dictionary, the second is listed for review.
+- **In a PDF table**, a number alone in its cell counts as an account number or
+  SSN when the first words straight above it, in a row of headings, name one
+  ("Account Number", "Acct No", "SSN"). The match stops at a title, another
+  heading or a wide blank space; anything unsure is left alone. A table that
+  goes on over the next page without its headings printed again is one of
+  those: its new account numbers are listed for review, not replaced.
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
@@ -332,8 +343,8 @@ your terminal and any saved report keep what's printed.
 ## Numbers to review
 
 A new account number is only replaced when something marks it as one: a
-keyword such as "account" just before it, an account column header, or a
-list of account numbers (see [What gets scrubbed](#what-gets-scrubbed)). So
+keyword such as "account" just before it, an account column header (in a PDF,
+the heading printed above it), or a list of account numbers (see [What gets scrubbed](#what-gets-scrubbed)). So
 the report also lists every **long number it left unchanged**, per file, with
 where it is:
 
@@ -343,6 +354,9 @@ where it is:
   `(555) 123-4567`, `+1 555 123 4567`); dates like `2024-01-15`; numbers
   right after an exclude word (phone, date, zip, amount, invoice, ...) or in a
   column whose header has one; money and decimals.
+- In a PDF, a number laid out like a phone number or ZIP+4 (`555-123-4567`,
+  `12345-6789`) under a heading such as "Account Number" is listed too, so you
+  can decide.
 - In dictionary mode every file is read before anything is written, so a
   number labelled in any file of the run is replaced everywhere and never
   listed.
@@ -362,7 +376,7 @@ To turn the list off, set `review_numbers = no` in `[report]`.
 | `.csv` | Every cell | Encoding (UTF-8, Windows/Latin-1, UTF-16/32 with a byte-order mark), delimiter and line endings kept. Quoting may be tidied. Files with NUL bytes and no byte-order mark are refused. |
 | `.xlsx` | Every cell on every sheet, numbers stored as numbers, formulas, cell comments, hyperlinks, sheet names, page headers/footers, data-validation lists, defined names, workbook properties | Formatting kept. A changed formula or renamed sheet gets a warning to check it. The saved file is re-checked part by part and deleted if anything is still readable. Charts may not survive (an openpyxl limit). |
 | `.docx` | Body, tables, text boxes, headers, footers, footnotes, endnotes, comments, tracked changes (old and new text), field codes, form-field defaults, hyperlink targets, picture alt text, document properties, content-control data, charts, SmartArt, embedded Excel/Word files | Numbers split across bold/plain text, tabs or line breaks are caught. Formatting kept. The page-1 thumbnail picture Word saves is removed, since it shows the original text. The saved file is re-checked part by part and deleted if anything is still readable. |
-| `.pdf` | Page text, form field names and values, comments (text, author, subject), link addresses, bookmarks, document properties, XMP metadata | **True redaction**: the original text is removed, not covered. The saved file is re-read: if any replaced value or any SSN-shaped number is still readable, it is deleted and the file is reported as failed. Pictures and attached files can't be checked; warnings name them. |
+| `.pdf` | Page text (tables too: numbers are matched to the column heading above them), form field names and values, comments (text, author, subject), link addresses, bookmarks, document properties, XMP metadata | **True redaction**: the original text is removed, not covered. The saved file is re-read: if any replaced value or any SSN-shaped number is still readable, it is deleted and the file is reported as failed. Pictures and attached files can't be checked; warnings name them. |
 
 Not handled:
 - **Scanned PDFs** (pictures of pages) need OCR. A PDF with no text at all is
@@ -434,6 +448,7 @@ scrubber/
   safety.py       the post-save check every handler runs on its output
   handlers/       one file per document type (csv, excel, word, pdf),
                   plus office_zip.py shared by Word and Excel
+    pdf_columns.py  finds a PDF table's cells and the heading above each number
 tests/            one test file per module, plus end-to-end and browser tests
   offline_guard/  blocks the network in the programs the end-to-end tests start
 ```
