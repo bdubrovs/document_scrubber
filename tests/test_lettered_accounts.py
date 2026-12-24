@@ -465,3 +465,32 @@ def test_is_id_does_not_search_the_whole_dictionary(tmp_path):
     assert dictionary.is_id("CUST-17") and not dictionary.is_id("INV1000001")
     new_id, _ = dictionary.id_for("87654321")
     assert dictionary.is_id(new_id)
+
+
+# Scenario: lettered accounts found by column, keyword and list, plus a value
+# listed only because it is beside a known account; each Finding carries the
+# matching reason.
+# Protects: suspects.py can group each finding correctly by its reason, so the
+# user sees "in an account column" rather than a generic description.
+# A failure means every suspect is shown as "unlabelled" or no group at all.
+def test_lettered_reasons():
+    def reasons_found_and_review(text, policy="review", column=False):
+        found, review = find_lettered_accounts(
+            text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+            is_known=lambda t: account_key(t) in KNOWN,
+            is_id=looks_like_new_id,
+            policy=policy, column_is_account_number=column)
+        return [f.reason for f in found], [r.reason for r in review]
+
+    # In an account-number column.
+    assert reasons_found_and_review("AB1234567", column=True)[0] == ["column"]
+    # After a keyword: keyword mode gives found, review mode gives review.
+    assert reasons_found_and_review("Account AB1234567", policy="keyword")[0] == ["label"]
+    assert reasons_found_and_review("Account AB1234567", policy="review")[1] == ["label"]
+    # In a list (second item): list reason.
+    found_r, _ = reasons_found_and_review("Account AB1234567, CD7654321", policy="keyword")
+    assert found_r == ["label", "list"]
+    # Beside a known account with only blanks (no keyword or list): beside reason.
+    # KX4455667 is in KNOWN, so it is a known account; AB1234567 follows it.
+    _, rev = reasons_found_and_review("KX4455667 AB1234567")
+    assert rev == ["beside"]

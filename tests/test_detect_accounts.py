@@ -369,3 +369,25 @@ def test_has_code(text, expected):
 ])
 def test_empty_value(text, expected):
     assert is_empty_value(text, _HEADING_KEYWORDS) == expected
+
+
+# Scenario: an account number found in a column, after a keyword, and in a
+# list; the reason field on each Finding records which context was used.
+# Protects: suspects.py can group each finding correctly, and the report can
+# show why each number was flagged without re-running the detection.
+# A failure means every suspect appears as "unlabelled" or no group at all.
+def test_reason_for_each_context():
+    def reasons(text, column=False):
+        findings = find_accounts(
+            text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+            is_known=lambda d: False, column_is_account=column,
+            skip=find_formatted_ssns(text))
+        return [f.reason for f in findings]
+
+    # Column context.
+    assert reasons("87654321", column=True) == ["column"]
+    # Label (keyword) context.
+    assert reasons("Account 87654321") == ["label"]
+    # List: first by keyword, second by list continuation.
+    r = reasons("Account 87654321, 76543210")
+    assert r == ["label", "list"]

@@ -395,7 +395,7 @@ class TextScrubber:
             value = text[cell.start:cell.end]
             if is_phone_or_zip(normalize_separators(value)):
                 # Could be an account written that way: a person decides.
-                found, listed = [], [Finding(0, len(value), "review", value)]
+                found, listed = [], [Finding(0, len(value), "review", value, reason="look_alike")]
             else:
                 found, listed = self._find(value, cell.header)
             review.extend(_moved(r, cell.start) for r in listed)

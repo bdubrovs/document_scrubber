@@ -98,6 +98,32 @@ def test_min_digits_respected():
     assert review("Ref 12345678", min_digits=8) == ["12345678"]
 
 
+# Scenario: a 9-digit number that could be a real SSN (no label), and
+# 9-digit numbers that cannot; a possible SSN even when min_digits is above 9.
+# Protects: possible SSNs get reason "nine_digits" so they are grouped
+# separately from other unlabelled numbers, and are listed even when
+# min_digits would otherwise suppress them.
+# A failure means a bare SSN stays readable and nobody is told.
+def test_nine_digits_marked_possible_ssn():
+    from scrubber.detectors import find_review_numbers, find_formatted_ssns
+
+    def reasons(text, min_digits=6):
+        found = find_review_numbers(text, taken=find_formatted_ssns(text),
+                                    exclude=EXCLUDE, min_digits=min_digits)
+        return [(f.text, f.reason) for f in found]
+
+    # 234567890: area 234, group 56, serial 7890 — valid SSN shape.
+    assert ("234567890", "nine_digits") in reasons("ref 234567890")
+    # 000123456: area 000 — not a valid SSN; treated as ordinary unlabelled.
+    assert ("000123456", "unlabelled") in reasons("ref 000123456")
+    # 912345678: area 9xx — not a valid SSN.
+    assert ("912345678", "unlabelled") in reasons("ref 912345678")
+    # With min_digits=10, the 9-digit possible SSN is still listed (never cut).
+    assert ("234567890", "nine_digits") in reasons("ref 234567890", min_digits=10)
+    # An 8-digit non-SSN number is not listed when min_digits=10.
+    assert reasons("ref 23456789", min_digits=10) == []
+
+
 # ---------------------------------------------------------------------------
 # Scrubber collection
 # ---------------------------------------------------------------------------

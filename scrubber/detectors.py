@@ -83,6 +83,16 @@ class Finding:
     kind        "ssn" or "account"
     text        the original characters, exactly as they appear
     known       True for an account number already in the dictionary
+    reason      why this value was found; "" for known accounts (always
+                replaced without needing context). Non-empty only for new
+                accounts and review findings:
+                  column       under an account column header
+                  label        after an account keyword
+                  list         following another account in a list
+                  look_alike   phone/ZIP shape in an account column (review)
+                  nine_digits  9 digits with no label (possible SSN, review)
+                  beside       right after an account with only blanks (review)
+                  unlabelled   long number, no context (review)
     """
 
     start: int
@@ -90,6 +100,7 @@ class Finding:
     kind: str
     text: str
     known: bool = False
+    reason: str = ""
 
 
 # Look-alike dashes and spaces, mapped to "-" and " " before detection.
@@ -451,7 +462,9 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         if (not known and not min_digits <= len(digits) <= max_digits) or not has_context:
             chain_end = None
             continue
-        findings.append(Finding(start, end, "account", raw, known=known))
+        # Reason reflects which kind of context was present.
+        _reason = "column" if column_is_account else "list" if in_list else "label"
+        findings.append(Finding(start, end, "account", raw, known=known, reason=_reason))
         chain_end = end
 
     return findings
@@ -805,11 +818,20 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             chain_end = end if by_keyword or beside else None
             continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
-            findings.append(Finding(start, end, "account", raw, known=known))
+            # Reason reflects which kind of context was present.
+            _acc_reason = "column" if column_is_account_number else "list" if in_list else "label"
+            findings.append(Finding(start, end, "account", raw, known=known, reason=_acc_reason))
             chain_end = end
         elif (by_keyword and policy == "review") or (
                 beside and policy in ("review", "keyword")):
-            review.append(Finding(start, end, "review", raw))
+            # "beside" only when the value has no context of its own.
+            if beside and not by_keyword:
+                _rev_reason = "beside"
+            elif in_list:
+                _rev_reason = "list"
+            else:
+                _rev_reason = "label"
+            review.append(Finding(start, end, "review", raw, reason=_rev_reason))
             chain_end = end
         else:
             chain_end = None
@@ -855,11 +877,17 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
     found = []
     for match in ACCOUNT_CANDIDATE.finditer(text):
         start, end = match.start(), match.end()
-        if len(digits_only(match.group(0))) < min_digits:
+        raw = match.group(0)
+        digits = digits_only(raw)
+        # A 9-digit number that could be a real SSN is a possible SSN; it is
+        # listed even when min_digits is above 9, so it is never silently dropped.
+        nine = bool(NINE_DIGITS.fullmatch(raw) and is_valid_ssn(digits))
+        if len(digits) < min_digits and not nine:
             continue
         if _overlaps(start, end, taken) or _overlaps(start, end, not_numbers):
             continue
         if exclude and keyword_before(text, start, exclude, ACCOUNT_KEYWORD_WINDOW):
             continue
-        found.append(Finding(start, end, "review", match.group(0)))
+        _reason = "nine_digits" if nine else "unlabelled"
+        found.append(Finding(start, end, "review", raw, reason=_reason))
     return found
