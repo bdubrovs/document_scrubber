@@ -18,8 +18,10 @@ import time
 import pymupdf
 import pytest
 
-from scrubber.handlers.pdf_columns import page_layout, split_cells
+from scrubber.handlers import pdf_columns, pdf_handler
+from scrubber.handlers.pdf_columns import SpanIndex, page_layout, split_cells
 from scrubber.handlers.pdf_handler import _page_chars
+from scrubber.scrub import TextScrubber
 from tests.conftest import draw_table
 
 X = (60, 210, 360)  # left edges of three columns
@@ -251,6 +253,13 @@ def scrubbed_heading(page):
                       ("01/02/2026", "77001122", "None")], (60, 210, 400))
 
 
+def heading_barely_touches(page):
+    """The end of the heading is only a hair over the number."""
+    draw_table(page, [("Date", "Account Number", "Notes")], (60, 160, 420))
+    end = 160 + pymupdf.get_text_length("Account Number", fontsize=10)
+    draw_table(page, [("01/02/2026", "77001122", "None")], (60, end - 1.5, 420), top=98)
+
+
 def neighbour_is_a_replacement(page):
     """An SSN replacement stands in the row of headings."""
     draw_table(page, [("", "Account", ""), ("XXX-XX-XXXX", "Number", "Order No")], X, pitch=12)
@@ -267,7 +276,7 @@ def neighbour_is_a_replacement(page):
     lone_number_below, section_after_title, label_tight_below, after_a_wide_blank,
     far_right_values, stands_in_text, scrubbed_heading, title_spaced_above,
     under_two_headings, heading_not_in_a_row, upper_line_is_a_value, four_lines,
-    neighbour_is_a_replacement,
+    neighbour_is_a_replacement, heading_barely_touches,
 ], ids=lambda draw: draw.__name__)
 def test_not_matched(make_settings, draw):
     page = new_page()
@@ -305,6 +314,30 @@ def test_rotated(make_settings, turn):
     page = new_page()
     page.show_pdf_page(page.rect, source, 0, rotate=turn)
     assert layout(page, make_settings())[0] == expected
+
+
+# Scenario: a row that also holds a number in big print, whose top is well
+# below the headings.
+# Protects: the space above big print is not taken for the end of the table.
+# A failure means accounts beside a large total or balance are missed.
+def test_big_number_in_the_row(make_settings):
+    page = new_page()
+    draw_table(page, [("Date", "Account Number", "Total")], X, size=6)
+    page.insert_text((360, 128), "88", fontsize=24)
+    draw_table(page, [("01/02/2026", "66001122")], X, top=120, size=6)
+    assert layout(page, make_settings())[0] == {"66001122": "Account Number"}
+
+
+# Scenario: a number far down the page, beside one huge letter that starts at
+# the top, with ordinary lines in between.
+# Protects: a cell much taller than the rest still counts as part of a row.
+# A failure means a number beside a large logo is taken to start its row.
+def test_huge_letter(make_settings):
+    page = new_page()
+    draw_table(page, [("Account notes",)] * 20, (400,), top=80)
+    page.insert_text((20, 700), "I", fontsize=700)
+    page.insert_text((420, 600), "66001122", fontsize=10)
+    assert layout(page, make_settings())[1] == ["66001122"]
 
 
 # Scenario: text drawn at a slant, such as a "PAID" stamp with a number.
@@ -374,3 +407,61 @@ def test_dense_pages_are_fast(make_settings):
         columns, _ = page_layout(chars, directions, settings)
     assert time.perf_counter() - started < 5
     assert len(columns) == 57
+
+
+def comparisons_on_crowded_page(monkeypatch, scrubber, cells, text_of):
+    """How many pairs of positions are compared to read one crowded page.
+
+    cells    how many cells the page holds, 20 in a row
+    text_of  text_of(n) -> the text of cell n
+    Counting is the same on every computer, which timing is not.
+    """
+    page = pymupdf.open().new_page(width=2000, height=60 + 7 * cells / 20)
+    page.insert_text((20, 20), "Account Number", fontsize=6)
+    for n in range(cells):
+        page.insert_text((20 + 95 * (n % 20), 40 + 7 * (n // 20)), text_of(n), fontsize=5)
+    count = [0]
+
+    def counted(real):
+        """The same function, counting its calls."""
+        def wrapper(*args):
+            count[0] += 1
+            return real(*args)
+        return wrapper
+
+    with monkeypatch.context() as patch:
+        for module, name in ((pdf_columns, "_same_row"), (pdf_columns, "_shared"),
+                             (pdf_handler, "_same_row")):
+            patch.setattr(module, name, counted(getattr(module, name)))
+        chars, directions = _page_chars(page, scrubber.is_own_replacement)
+        page_layout(chars, directions, scrubber.settings)
+    return count[0]
+
+
+# Scenario: a page crowded with numbers and words, and one where every other
+# cell is a replacement, as in a heavily scrubbed page; each at two sizes.
+# Protects: four times the cells take about four times the work, not sixteen.
+# A failure means a crowded page, or scrubbing a scrubbed file again, takes
+# many times longer than it should.
+@pytest.mark.parametrize("text_of", [
+    lambda n: str(60000000 + n) if n % 3 == 0 else "word",
+    lambda n: "XXX-XX-XXXX" if n % 2 else str(60000000 + n),
+], ids=["numbers", "replacements"])
+def test_work_grows_with_the_page(monkeypatch, make_settings, text_of):
+    scrubber = TextScrubber(make_settings(mode="last3"))
+    small, large = (comparisons_on_crowded_page(monkeypatch, scrubber, cells, text_of)
+                    for cells in (500, 2000))
+    assert 0 < large < 6 * small
+
+
+# Scenario: things of different lengths along a line, some past its ends.
+# Protects: everything that touches a stretch is among what SpanIndex gives.
+# A failure means a heading or a row is overlooked.
+def test_span_index_misses_nothing():
+    spans = [(0, 4), (3, 60), (60, 61), (-50, -40), (99, 500), (20, 20)]
+    index = SpanIndex(0, 100, 10)
+    for number, (low, high) in enumerate(spans):
+        index.add(low, high, number)
+    for low, high in [(0, 0), (4, 20), (60, 60), (-45, -41), (450, 460), (61, 98)]:
+        touching = {n for n, (a, b) in enumerate(spans) if a <= high and low <= b}
+        assert touching <= {n for part in index.near(low, high) for n in part}

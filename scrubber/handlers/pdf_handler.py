@@ -44,14 +44,14 @@ KEY RULES
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 import pymupdf
 
 from scrubber.handlers import FileResult
-from scrubber.handlers.pdf_columns import page_layout
+from scrubber.handlers.pdf_columns import SpanIndex, page_layout
 from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
@@ -70,11 +70,17 @@ _Direction = Tuple[float, float]
 
 @dataclass(eq=False)  # two lines are the same only if they are the same object
 class _Line:
-    """One line of page text: its id, which way it runs, its characters."""
+    """One line of page text: its id, which way it runs, its characters.
+
+    moved   True once its characters were put into another line
+    before  lines to read just before this one, in order
+    """
 
     line_id: int
     direction: _Direction
     chars: List[_Char]
+    moved: bool = False
+    before: List["_Line"] = field(default_factory=list)
 
     @property
     def is_horizontal(self) -> bool:
@@ -84,6 +90,11 @@ class _Line:
     def first_box(self) -> Optional[pymupdf.Rect]:
         """The box of the first visible character, or None if all blank."""
         return next((box for char, box, _, _ in self.chars
+                     if box is not None and not char.isspace()), None)
+
+    def last_box(self) -> Optional[pymupdf.Rect]:
+        """The box of the last visible character, or None if all blank."""
+        return next((box for char, box, _, _ in reversed(self.chars)
                      if box is not None and not char.isspace()), None)
 
 
@@ -164,40 +175,102 @@ def _page_chars(page, is_own: Callable[[str], bool]
             if text and is_own(text):
                 own_lines.append(line)
 
-    # Right to left: with two replacements in one row, the left one would
-    # otherwise be placed first and the right one could land before it.
-    own_lines.sort(key=lambda line: line.first_box().x0, reverse=True)
-    for own in own_lines:
-        _put_in_place(own, lines)
-
+    if own_lines:
+        _put_in_place(own_lines, lines)
     ordered: List[_Char] = []
-    for line in lines:
+    for line in _in_order(lines):
         ordered.extend(line.chars)
         ordered.append(("\n", None, 0.0, line.line_id))
     return ordered, {line.line_id: line.direction for line in lines}
 
 
-def _put_in_place(own: _Line, lines: List[_Line]) -> None:
-    """Move replacement text to where a reader sees it; changes lines.
+def _in_order(lines: List[_Line]) -> Iterator[_Line]:
+    """The lines in the order they are read, after _put_in_place."""
+    # Lines that go before another one are given there, not in their old place.
+    placed = {id(first) for line in lines for first in line.before}
+    waiting = [line for line in reversed(lines) if not line.moved and id(line) not in placed]
+    while waiting:
+        line = waiting.pop()
+        if line.before:
+            # First those that go before it, then the line itself.
+            waiting.append(line)
+            waiting.extend(reversed(line.before))
+            line.before = []  # so that the line itself is next time around
+        else:
+            yield line
 
-    It joins the line it is drawn in, if there is text to its left. If it
+
+class _Rows:
+    """Finds the horizontal lines that start or end in the same row as a box.
+
+    It holds the lines' numbers by height on the page, so a page full of
+    replacements isn't searched from top to bottom for each one.
+    """
+
+    def __init__(self, lines: List[_Line]):
+        self._lines = {line.line_id: line for line in lines}
+        visible = [line for line in lines if line.is_horizontal and line.first_box()]
+        boxes = [box for line in visible for box in (line.first_box(), line.last_box())]
+        low = min((box.y0 for box in boxes), default=0.0)
+        high = max((box.y1 for box in boxes), default=0.0)
+        self._starts = SpanIndex(low, high, 1000)
+        self._ends = SpanIndex(low, high, 1000)
+        for line in visible:
+            first = line.first_box()
+            self._starts.add(first.y0, first.y1, line.line_id)
+            self.note_end(line)
+
+    def note_end(self, line: _Line) -> None:
+        """Note where a line ends; again after text was added to it."""
+        last = line.last_box()
+        self._ends.add(last.y0, last.y1, line.line_id)
+
+    def _near(self, index: SpanIndex, own: _Line) -> List[_Line]:
+        """The lines near own's row in one index, in page order, without own."""
+        first = own.first_box()
+        numbers = {n for part in index.near(first.y0, first.y1) for n in part}
+        found = [self._lines[n] for n in sorted(numbers)]
+        return [line for line in found if line is not own and not line.moved]
+
+    def starting_near(self, own: _Line) -> List[_Line]:
+        """Lines whose first character may be in own's row."""
+        return self._near(self._starts, own)
+
+    def ending_near(self, own: _Line) -> List[_Line]:
+        """Lines whose last character may be in own's row."""
+        return self._near(self._ends, own)
+
+
+def _put_in_place(own_lines: List[_Line], lines: List[_Line]) -> None:
+    """Move replacement text to where a reader sees it; changes the lines.
+
+    own_lines  the lines (all in lines) that are replacement text
+
+    Each joins the line it is drawn in, if there is text to its left. If it
     starts its row, it goes just before the next text in that row. Otherwise
     "Account Number / Check No / ACCT4 / 100392" would be read as "Check No,
-    100392, ACCT4", or a number would follow the wrong heading.
+    100392, ACCT4", or a number would follow the wrong heading. Only
+    horizontal text is moved.
     """
-    home = _home_of(own, lines)
-    if home is not None:
-        line, index = home
-        # One space each side, so it never joins up with its neighbours.
-        space: _Char = (" ", None, 0.0, line.line_id)
-        moved = [(char, box, size, line.line_id) for char, box, size, _ in own.chars]
-        line.chars[index:index] = [space, *moved, space]
-        lines.remove(own)
-        return
-    right = _line_right_of(own, lines)
-    if right is not None:
-        lines.remove(own)
-        lines.insert(lines.index(right), own)
+    rows = _Rows(lines)
+    # Right to left: with two replacements in one row, the left one would
+    # otherwise be placed first and the right one could land before it.
+    for own in sorted(own_lines, key=lambda line: line.first_box().x0, reverse=True):
+        if not own.is_horizontal:
+            continue
+        home = _home_of(own, rows.ending_near(own))
+        if home is not None:
+            line, index = home
+            # One space each side, so it never joins up with its neighbours.
+            space: _Char = (" ", None, 0.0, line.line_id)
+            joined = [(char, box, size, line.line_id) for char, box, size, _ in own.chars]
+            line.chars[index:index] = [space, *joined, space]
+            own.moved = True
+            rows.note_end(line)
+            continue
+        right = _line_right_of(own, rows.starting_near(own))
+        if right is not None:
+            right.before.append(own)
 
 
 def _same_row(a: pymupdf.Rect, b: pymupdf.Rect) -> bool:
@@ -205,19 +278,15 @@ def _same_row(a: pymupdf.Rect, b: pymupdf.Rect) -> bool:
     return min(a.y1, b.y1) - max(a.y0, b.y0) >= 0.5 * min(a.height, b.height)
 
 
-def _home_of(own: _Line, lines: List[_Line]) -> Optional[Tuple[_Line, int]]:
+def _home_of(own: _Line, nearby: List[_Line]) -> Optional[Tuple[_Line, int]]:
     """The line replacement text belongs in, and where in it, or None.
 
     That is right after the nearest visible character to its left in the same
-    row. Only horizontal text is handled.
+    row. nearby holds the lines that may end in that row.
     """
-    if not own.is_horizontal:
-        return None
     first = own.first_box()
     home, nearest = None, 0.0
-    for line in lines:
-        if line is own or not line.is_horizontal:
-            continue
+    for line in nearby:
         # From the line's end back to the first character left of own.
         for index in range(len(line.chars) - 1, -1, -1):
             char, box, _, _ = line.chars[index]
@@ -232,15 +301,16 @@ def _home_of(own: _Line, lines: List[_Line]) -> Optional[Tuple[_Line, int]]:
     return home
 
 
-def _line_right_of(own: _Line, lines: List[_Line]) -> Optional[_Line]:
-    """The nearest line that starts to the right of own in its row, or None."""
-    if not own.is_horizontal:
-        return None
+def _line_right_of(own: _Line, nearby: List[_Line]) -> Optional[_Line]:
+    """The nearest line that starts to the right of own in its row, or None.
+
+    nearby holds the lines that may start in that row.
+    """
     first = own.first_box()
     best, best_left = None, 0.0
-    for line in lines:
-        box = line.first_box() if line.is_horizontal and line is not own else None
-        if box is None or not _same_row(box, first) or box.x0 <= first.x0:
+    for line in nearby:
+        box = line.first_box()
+        if not _same_row(box, first) or box.x0 <= first.x0:
             continue
         if best is None or box.x0 < best_left:
             best, best_left = line, box.x0

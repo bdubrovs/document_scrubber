@@ -28,6 +28,9 @@ KEY RULES
       is a title or a sentence.
     * A number needs another cell in its row, and none that labels it
       ("Order number  99887701").
+    * Time grows with the page, not with its square: SpanIndex finds what is
+      near a position, so nothing is compared with everything else on the
+      page. It only narrows the search; every rule is still checked exactly.
     * Distances are measured in heights of the number itself, so the rules
       fit any print size.
 """
@@ -37,7 +40,7 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
 import pymupdf
 
@@ -139,6 +142,37 @@ def _shared(a: _Cell, b: _Cell) -> float:
     return min(a.right, b.right) - max(a.left, b.left)
 
 
+class SpanIndex:
+    """Finds the numbered things near a position along one direction.
+
+    The stretch from low to high is cut into equal parts, and each thing is
+    noted in every part it reaches into. Two things that touch always share
+    a part, so looking there misses none; it can give things that don't
+    touch, which the caller must check.
+    """
+
+    def __init__(self, low: float, high: float, parts: int):
+        self._low = low
+        self._parts = parts
+        self._width = max((high - low) / parts, 1.0)
+        self._numbers: Dict[int, List[int]] = {}
+
+    def _reach(self, low: float, high: float) -> range:
+        """The parts between two positions, both included."""
+        first, last = (min(max(int((at - self._low) / self._width), 0), self._parts)
+                       for at in (low, high))
+        return range(first, last + 1)
+
+    def add(self, low: float, high: float, number: int) -> None:
+        """Note thing `number`, which reaches from low to high."""
+        for part in self._reach(low, high):
+            self._numbers.setdefault(part, []).append(number)
+
+    def near(self, low: float, high: float) -> List[List[int]]:
+        """The numbers noted near low..high: a list per part, as added."""
+        return [self._numbers[part] for part in self._reach(low, high) if part in self._numbers]
+
+
 # ---------------------------------------------------------------------------
 # Characters to cells
 # ---------------------------------------------------------------------------
@@ -211,23 +245,88 @@ class _Block:
     own    the SSN replacement text
     above  per cell, the blank band above it: its top minus the lowest bottom
            of all earlier cells (negative beside a cell of its own row)
-    marks  indexes of the cells that matter when looking upwards: words, and
-           cells with a clear blank band above. Skipping the rest (mostly
-           numbers) keeps long tables fast.
     """
+
+    # How many parts the block's width is cut into for finding words above.
+    _PARTS = 100
 
     def __init__(self, cells: List[_Cell], own: str):
         self.cells = cells
         self.own = own
-        self._tallest = max(cell.height for cell in cells)
         self._mates: Dict[int, List[_Cell]] = {}  # answers of mates()
+        # A few huge letters (a watermark) would make every row search run
+        # over the whole page, so they are kept apart and always looked at.
+        heights = sorted(cell.height for cell in cells)
+        usual = 4 * heights[len(heights) // 2]
+        self._huge = [cell for cell in cells if cell.height > usual]
+        self._tallest = max((h for h in heights if h <= usual), default=0.0)
+
         self.above: List[float] = []
         lowest = float("-inf")
         for cell in cells:
             self.above.append(cell.top - lowest)
             lowest = max(lowest, cell.bottom)
-        self.marks = [i for i, cell in enumerate(cells)
-                      if _is_words(cell.text, own) or self.above[i] > cell.height]
+        # The bands that can end a table: above words, or as tall as the cell
+        # below them. A smaller one above a big number is just line spacing.
+        self._bands = [blank if blank > cell.height or _is_words(cell.text, own)
+                       else float("-inf") for blank, cell in zip(self.above, cells)]
+        # Per cell, the nearest earlier cell with a wider band above it (-1 if
+        # none), so gap_before() can jump instead of walking.
+        self._wider: List[int] = []
+        for index, blank in enumerate(self._bands):
+            earlier = index - 1
+            while earlier >= 0 and self._bands[earlier] <= blank:
+                earlier = self._wider[earlier]
+            self._wider.append(earlier)
+
+        # Words by their sideways position: all of them, and only those that
+        # are not a value in a row of values. Titles in page order.
+        left, right = min(c.left for c in cells), max(c.right for c in cells)
+        self.words = SpanIndex(left, right, self._PARTS)
+        self.possible_headings = SpanIndex(left, right, self._PARTS)
+        self._titles: List[int] = []
+        for index, cell in enumerate(cells):
+            if not _is_words(cell.text, own):
+                continue
+            self.words.add(cell.left, cell.right, index)
+            if not self.is_data(index):
+                self.possible_headings.add(cell.left, cell.right, index)
+            if self.is_title(index):
+                self._titles.append(index)
+
+    def gap_before(self, index: int, blank: float) -> int:
+        """The nearest cell before this one with a band wider than blank above.
+
+        The first cell has an endless band above it, so there is always one,
+        except before the first cell itself (-1).
+        """
+        at = index - 1
+        while at >= 0 and self._bands[at] <= blank:
+            at = self._wider[at]
+        return at
+
+    def title_before(self, index: int) -> int:
+        """The nearest title before this cell, or -1."""
+        at = bisect.bisect_left(self._titles, index)
+        return self._titles[at - 1] if at else -1
+
+    def over(self, value: _Cell, before: int, words: SpanIndex) -> Iterator[int]:
+        """Words straight above a number, nearest first, from an index of them.
+
+        before  only cells before this index are given
+        """
+        lists = [(numbers, bisect.bisect_left(numbers, before))
+                 for numbers in words.near(value.left, value.right)]
+        while True:
+            # The last one left in any of the lists comes next.
+            at = max((numbers[end - 1] for numbers, end in lists if end), default=-1)
+            if at < 0:
+                return
+            lists = [(numbers, end - 1 if end and numbers[end - 1] == at else end)
+                     for numbers, end in lists]
+            cell = self.cells[at]
+            if _shared(cell, value) > MIN_TOUCH * value.height and not _same_row(cell, value):
+                yield at
 
     def mates(self, index: int) -> List[_Cell]:
         """The other cells in this cell's row."""
@@ -251,15 +350,17 @@ class _Block:
             if self.cells[at].top > box.bottom:
                 break
             found.append(self.cells[at])
+        # Huge cells from further up; those met above are not taken twice.
+        found.extend(cell for cell in self._huge if cell not in found)
         return [cell for cell in found if cell not in skip and _same_row(cell, box)]
 
     def below(self, index: int) -> float:
         """The blank band under this cell, or infinity if nothing follows."""
         cell = self.cells[index]
         middle = (cell.top + cell.bottom) / 2
-        for later in self.cells[index + 1:]:
-            if later.top >= middle:
-                return later.top - cell.bottom
+        for at in range(index + 1, len(self.cells)):
+            if self.cells[at].top >= middle:
+                return self.cells[at].top - cell.bottom
         return float("inf")
 
     def is_data(self, index: int) -> bool:
@@ -296,31 +397,27 @@ def _lines_above(block: _Block, index: int) -> Tuple[List[_Cell], int]:
     Returns (lines, index of the lowest one); no lines if there is none.
     """
     value = block.cells[index]
-    height = value.height
-    lines: List[_Cell] = []
-    lowest = index
-    # Walk up over the marks, starting with the last one before the number.
-    for position in range(bisect.bisect_left(block.marks, index) - 1, -1, -1):
-        mark = block.marks[position]
-        cell = block.cells[mark]
-        if _is_words(cell.text, block.own) and not _same_row(cell, value):
-            over = _shared(cell, value) > MIN_TOUCH * height
-            if lines:
-                # A further line of the same heading must be tight above it.
-                if over and not any(_same_row(cell, line) for line in lines):
-                    if (lines[0].top - cell.bottom > TIGHT * height
-                            or len(lines) == MAX_HEADING_LINES):
-                        break
-                    lines.insert(0, cell)
-            elif over:
-                # The first words over the number, unless they are a value in
-                # an earlier row ("N/A", "Closed"): then look further up.
-                if not block.is_data(mark):
-                    lines, lowest = [cell], mark
-            elif block.is_title(mark):
-                return [], index  # another table's title: this one has no heading
-        if block.above[mark] > MAX_BLANK * height:
-            break  # nothing above a wide blank band belongs to this table
+    # Nothing above a wide blank band belongs to this table: the cell just
+    # under the band is the last one that can.
+    last = block.gap_before(index, MAX_BLANK * value.height)
+    # The first words over the number, passing over values in earlier rows
+    # ("N/A", "Closed").
+    lowest = next(block.over(value, index, block.possible_headings), -1)
+    # A title that comes first belongs to another table: this one has no
+    # heading. (A title right over the number is itself the first words.)
+    if lowest < max(last, block.title_before(index), 0):
+        return [], index
+    lines = [block.cells[lowest]]
+    # Further lines of the same heading must be tight above it, so this can't
+    # cross a wide blank band either.
+    for at in block.over(value, lowest, block.words):
+        cell = block.cells[at]
+        if any(_same_row(cell, line) for line in lines):
+            continue
+        if (lines[0].top - cell.bottom > TIGHT * value.height
+                or len(lines) == MAX_HEADING_LINES):
+            break
+        lines.insert(0, cell)
     return lines, lowest
 
 
