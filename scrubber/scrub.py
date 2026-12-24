@@ -78,7 +78,7 @@ from scrubber.detectors import (
     is_new_lettered,
     is_phone_or_zip,
     keyword_before,
-    normalize_separators,
+    reading_form,
 )
 from scrubber.dictionary import AccountDictionary
 from scrubber.settings import Settings
@@ -200,7 +200,7 @@ class TextScrubber:
         written     as for _find
         """
         s = self.settings
-        normalised = normalize_separators(text)
+        normalised = reading_form(text)
         suspected = list(listed)
         # A column headed "Phone", "Amount", ... holds no account numbers.
         excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
@@ -289,7 +289,7 @@ class TextScrubber:
         uses it to keep a label and the number under it together.
         """
         s = self.settings
-        text = normalize_separators(text)
+        text = reading_form(text)
         return (keyword_before(text, len(text), s.account_keywords,
                                ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
                 or keyword_before(text, len(text), s.ssn_keywords, SSN_KEYWORD_WINDOW))
@@ -398,9 +398,9 @@ class TextScrubber:
         """
         s = self.settings
         original = text
-        # Detect on a copy with look-alike dashes/spaces made plain. It has the
-        # same length, so every position also fits the original text.
-        text = normalize_separators(text)
+        # Detect on a copy with look-alike dashes/spaces made plain, and dashes
+        # that are punctuation set apart. It has the same length, so every position also fits the original text.
+        text = reading_form(text)
         column_is_ssn, column_is_account = self._column_kinds(column_header)
 
         # 1. Formatted SSNs win over everything.
@@ -475,7 +475,7 @@ class TextScrubber:
         review = list(review)
         for cell in columns:
             value = text[cell.start:cell.end]
-            if is_phone_or_zip(normalize_separators(value)):
+            if is_phone_or_zip(reading_form(value)):
                 # Could be an account written that way: a person decides.
                 found, listed = [], [Finding(0, len(value), "review", value, reason="look_alike")]
             else:
@@ -504,7 +504,7 @@ class TextScrubber:
         kept = [f for i, f in enumerate(findings) if i not in replaced]
         if replaced:
             # A longer number may have held a second account besides the cell's.
-            plain = normalize_separators(text)
+            plain = reading_form(text)
             added += self._outside_ids(plain, find_inside(
                 blank_out(plain, kept + added), self._is_known, self.settings.min_digits))
         result = sorted(kept + added, key=lambda f: f.start)
@@ -613,7 +613,7 @@ class TextScrubber:
                  and not self.dictionary.in_id(name, span.start, span.end)]
         reading = spaced
         if codes:
-            loose = find_review_numbers(normalize_separators(spaced), taken=replaced,
+            loose = find_review_numbers(reading_form(spaced), taken=replaced,
                                         exclude=self.settings.exclude_keywords,
                                         min_digits=self.settings.min_digits)
             for code in codes:

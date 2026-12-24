@@ -647,3 +647,42 @@ def test_no_id_listed_beside_a_table_cell(make_settings, tmp_path):
     planned = scrubber.plan(text, "page 1", columns=[ColumnCell(0, 8, "Account Number")])
     assert [new for _, _, new, _ in planned] == ["ACC170015"]
     assert scrubber.take_suspects() == []
+
+
+# Every dash a document may hold: hyphen, non-breaking hyphen, en and em dash, bar.
+DASHES = "-\u2011\u2013\u2014\u2015"
+
+
+# Scenario: an SSN and a dictionary account with a dash beside them that is
+# punctuation: at the end, before a space, before the number, and for long
+# dashes also right against a word.
+# Protects: the number is replaced and the dash stays; a second scrub changes nothing.
+# A failure means an SSN stays readable because of a dash, and nobody is told.
+@pytest.mark.parametrize("number, new", [
+    ("123-45-6789", "XXX-XX-XXXX"), ("123\u201345\u20136789", "XXX-XX-XXXX"),
+    ("123 45 6789", "XXX-XX-XXXX"), ("123456789", "XXX-XX-XXXX"),
+    ("44332211", "ACCT1"), ("4433-2211", "ACCT1"), ("AB-7654321", "ACCT2"), ("AB\u20147654321", "ACCT2")])
+def test_dash_as_punctuation(scrub_text, number, new):
+    label = "SSN" if new.startswith("X") else "Account"
+    texts = [text.replace("-", dash) for dash in DASHES
+             for text in ("{} {}-", "{} {}- x", "{}: -{}", "{} -{}-", "{} {}--on file")]
+    texts += [text.replace("-", dash) for dash in DASHES[2:]
+              for text in ("{} {}-on file", "{} {}-PAID", "{}-{}")]
+    for text in texts:
+        assert scrub_text("dictionary", text.format(label, number)) == (text.format(label, new), []), text
+        assert scrub_text("dictionary", text.format(label, new)) == (text.format(label, new), []), text
+
+
+# Scenario: new account numbers beside such dashes, and codes whose dashes
+# belong to them.
+# Protects: the number alone is listed, never with the word after it; a real code
+# is listed whole; letters before a long dash give no ID, as before a space.
+# A failure means the owner is asked to approve an account that doesn't exist.
+def test_new_account_beside_a_dash(scrub_text):
+    for text in ("{}- closed", "{}\u2014transferred", "{}\u2014paid", "{}\u2013on file", "-{}", "{}-"):
+        for number in ("87654321", "8765-4321", "CD-7654321", "12-AB-34567"):
+            out, listed = scrub_text("dictionary", f"Account {text.format(number)}")
+            assert (out, listed) == (f"Account {text.format(number)}", [(number, "label")]), text
+    assert scrub_text("dictionary", "Account XY\u20149988776")[1] == [("9988776", "after_letters")]
+    # An ordinary hyphen between a known number and a word may join them.
+    assert scrub_text("dictionary", "Account 44332211-closed")[1] == [("44332211-closed", "contains")]

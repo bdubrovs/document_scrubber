@@ -24,6 +24,7 @@ from scrubber.detectors import (
     find_spaced_known,
     has_letters,
     normalize_separators,
+    reading_form,
 )
 from scrubber.scrub import Replacement
 
@@ -154,15 +155,16 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
              is. SSNs are looked for in the strings themselves.
     The reason never contains the value itself.
     """
-    text = normalize_separators("\n".join(strings))
+    raw = "\n".join(strings)
+    raw_without = raw if without is None else "\n".join(without)
+    text = normalize_separators(raw)
     checked = {}  # value as written -> its kind ("ssn" / "account")
     for record in replacements:
         if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
-    without = text if without is None else normalize_separators("\n".join(without))
     left = (found_whole(text, [v for v, kind in checked.items() if kind == "ssn"])
-            | found_whole(without, [v for v, kind in checked.items() if kind != "ssn"]))
+            | found_whole(normalize_separators(raw_without), [v for v, kind in checked.items() if kind != "ssn"]))
     if left:
         value, kind = next((v, k) for v, k in checked.items() if v in left)
         reason = f"a replaced {kind} value is still readable"
@@ -171,8 +173,9 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
             reason += " (the same 9 digits also appear without an SSN label)"
         return reason
     account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
-    if found_account_keys(without, account_keys, min_digits):
+    # Read as the scrubber reads it, so both agree on where a number ends.
+    if found_account_keys(reading_form(raw_without), account_keys, min_digits):
         return "a replaced account value is still readable"
-    if find_formatted_ssns(text):
+    if find_formatted_ssns(reading_form(raw)):
         return "an SSN is still readable"
     return None

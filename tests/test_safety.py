@@ -112,6 +112,9 @@ def test_leftover_reason():
     assert leftover_reason(["078-05-1120 87654321"], replaced, 6) == \
         "a replaced account value is still readable"
     assert leftover_reason(["078\u201105\u20111120"], replaced, 6) == "a replaced ssn value is still readable"
+    # A dash that is punctuation hides nothing: these were never replaced.
+    for text in ("212-34-5678\u2014on file", "212-34-5678- x", ": -212-34-5678", "212\u201334\u20135678\u2013"):
+        assert leftover_reason([text], replaced, 6) == "an SSN is still readable", text
     assert leftover_reason(["new 219-09-9999"], replaced, 6) == "an SSN is still readable"
 
 

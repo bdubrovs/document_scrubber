@@ -16,6 +16,9 @@ KEY RULES
     * A number glued to letters or '-' (ABC123456789, ID-123-45-6789) is
       never matched: it is part of a larger code, not a standalone number.
       Only a dictionary account in such a code is listed (find_inside).
+    * A dash belongs to a number only when it joins two parts of it. In
+      "123-45-6789- x", ": -44332211" and "44332211—closed" it is punctuation,
+      so callers pass text through reading_form() first.
     * An underscore ends a number like a space does, as in file names: in
       "ref_44332211" the number stands by itself. It never joins groups of
       digits into a NEW number and never continues a list; only a dictionary
@@ -141,6 +144,28 @@ _LOOKALIKES = str.maketrans({
 def normalize_separators(text: str) -> str:
     """Replace look-alike dashes and spaces with "-" and " " (same length)."""
     return text.translate(_LOOKALIKES)
+
+
+# Stands for a dash that is punctuation, not part of a number. Nothing else in
+# this module looks for it, except where a dictionary entry may hold one.
+_LOOSE_DASH = "\u2e3a"
+# A long dash (en, em, horizontal bar) beside a letter: "6789—on file".
+_LONG_DASH_BY_WORD = re.compile("(?<=[^\\W\\d_])[\u2013-\u2015]|[\u2013-\u2015](?=[^\\W\\d_])")
+# A dash with no letter or digit on one of its sides: "6789- x", ": -123". A "*"
+# counts as one: it is a digit masked earlier ("****-**345").
+_DASH_AT_EDGE = re.compile(r"(?<![^\W_]|\*)-|-(?![^\W_]|\*)")
+
+
+def reading_form(text: str) -> str:
+    """The text as the detectors read it: the same length, so positions fit.
+
+    As normalize_separators, but a dash that doesn't join two parts of a number
+    becomes _LOOSE_DASH, so a number beside it stands by itself: a dash at the
+    edge of a word, and a long dash between a number and a word. A long dash
+    between two digits still joins them: Word may write 123–45–6789 so.
+    """
+    return _DASH_AT_EDGE.sub(
+        _LOOSE_DASH, normalize_separators(_LONG_DASH_BY_WORD.sub(_LOOSE_DASH, text)))
 
 
 def digits_only(text: str) -> str:
@@ -437,10 +462,10 @@ class SpanLookup:
         return self._ends[index] if index >= 0 else None
 
 
-# Up to 3 capitals right before a number, only a space or "_" between: "AB 1234567"
-# may be the account AB1234567 or 1234567. Small letters are not looked at: too
+# Up to 3 capitals right before a number, only a space, "_" or long dash between:
+# "AB 1234567" may be the account AB1234567 or 1234567. Small letters are not looked at: too
 # many ordinary words in too many languages are that short ("de", "von", "til").
-_LETTERS_BEFORE = re.compile(r"(?<![^\W_]|[/.&'])([A-Z]{1,3})[ _]$")
+_LETTERS_BEFORE = re.compile(rf"(?<![^\W_]|[/.&'])([A-Z]{{1,3}})[ _{_LOOSE_DASH}]$")
 # The same few capitals when they are a word of their own.
 _SHORT_WORDS = frozenset(
     ("a", "and", "as", "at", "by", "for", "id", "in", "is", "my", "new", "nr", "of", "old",
@@ -645,12 +670,12 @@ LETTERED_CANDIDATE = re.compile(
     r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
-# Codes (as in LETTERED_CANDIDATE) separated by single spaces or "_". Only used
+# Codes (as in LETTERED_CANDIDATE) separated by single spaces, "_" or long dashes. Only used
 # to find DICTIONARY entries written that way ("AB 1234567"): a new number
 # is never read across one, since "Account AB 1234567" may be two things.
 _SPACED_RUN = re.compile(
     r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
-    r"[^\W_]+(?:[- _][^\W_]+)*"
+    rf"[^\W_]+(?:[- _{_LOOSE_DASH}][^\W_]+)*"
     r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
@@ -852,10 +877,10 @@ def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
 
 def find_spaced_known(text: str, is_known: Callable[[str], bool],
                       min_digits: int) -> List[Finding]:
-    """Find dictionary entries with letters that are written with spaces or "_".
+    """Find dictionary entries with letters written with spaces, "_" or long dashes.
 
     "AB 1234567" and "AB 1234 567" are the dictionary's AB1234567. Each run
-    of codes separated by single spaces or "_" is tried piece by piece, the longest
+    of codes separated by one of those is tried piece by piece, the longest
     match first; a match starts and ends at whole pieces, so "XAB 1234567"
     is not one. Only values of at least min_digits letters and digits, with
     both kinds in them, are looked up.
@@ -864,7 +889,7 @@ def find_spaced_known(text: str, is_known: Callable[[str], bool],
     for run in _SPACED_RUN.finditer(text):
         # (start, end, letters and digits) of each separated piece.
         pieces, at = [], run.start()
-        for piece in re.split("[ _]", run.group(0)):
+        for piece in re.split(f"[ _{_LOOSE_DASH}]", run.group(0)):
             pieces.append((at, at + len(piece), account_chars(piece)))
             at += len(piece) + 1
         if len(pieces) < 2 or not any(ch.isdigit() for _, _, chars in pieces for ch in chars):

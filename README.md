@@ -174,6 +174,11 @@ Download them first, then scrub the downloaded file:
   else, such as a card number (`4433 2211 5566 7788`), a reference
   (`44332211-2026`, `Stmt44332211`) or an amount (`$44332211`, `44332211.50`),
   so it is left as it is and listed.
+- A dash counts as part of a number only when it joins two parts of it. At the
+  edge of a word (`44332211- closed`), or as a long dash before a word
+  (`44332211—closed`), it is punctuation: the number is replaced or listed by
+  itself, SSNs too. With an ordinary hyphen (`44332211-closed`) the whole is
+  listed.
 - An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
   digits into one number, except for an account already in the dictionary
   (`AB_7654321` is `AB7654321`).
