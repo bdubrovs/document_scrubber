@@ -169,14 +169,19 @@ def test_hide_numbers(text, expected):
 
 # Scenario: listed numbers 1234567 and 0000012 beside longer numbers, codes,
 # row numbers and masks; and no listed number at all.
-# Protects: a listed number is never masked inside a longer one, a short one
-# doesn't blank out row numbers, and masked text is not masked again.
+# Protects: a listed number is never masked inside more digits, a short one
+# doesn't blank out row numbers, and masked text is not masked again. Glued to
+# letters it is masked: a file name like "Stmt1234567.csv" shows it in full.
 # A failure means the report damages places the user needs to find a cell.
 def test_hide_numbers_leaves_the_rest():
     keys = {account_key("1234567"), account_key("0000012")}
-    for text in ("ref 12345678.csv", "X1234567Y", "91234567", "row 12, column A (Ref)", "page 12",
+    for text in ("ref 12345678.csv", "Stmt12345678.csv", "91234567", "X91234567Y", "row 12, column A (Ref)", "page 12",
                  "****567", ""):
         assert hide_numbers(text, keys) == text
+    assert hide_numbers("Stmt1234567.csv", keys) == "Stmt****567.csv"
+    assert hide_numbers("X1234567Y 01234567Z", keys) == "X****567Y *****567Z"
+    assert hide_numbers("AB1234567", {account_key("AB1234567")}) == "******567"
+    assert hide_numbers("XAB1234567", {account_key("AB1234567")}) == "XAB1234567"
     assert hide_numbers("ref 0000012", keys) == "ref ****012"
     assert hide_numbers("ref 1234567", set()) == "ref 1234567"
 

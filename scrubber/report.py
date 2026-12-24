@@ -67,6 +67,7 @@ GROUP_TYPE = {"likely": "suspected account", "possible_ssn": "possible SSN", "un
 
 # A piece of a number: letters and digits with nothing between them.
 _PIECE = re.compile(r"[^\W_]+")
+_DIGITS = re.compile(r"\d+")
 # What may join two pieces of one number, in a name or in a text.
 _JOINERS = frozenset("-_/\\ ")
 # Most pieces one number is read across: the longest account number allowed
@@ -143,7 +144,9 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
     names "_", "/" and "\\" stand between numbers too. So the text is read as
     pieces, and pieces with a single joiner between them are tried together,
     the longest match first ("x-ab-1234567" holds AB1234567). Only whole
-    pieces match: a listed number is never masked inside a longer one.
+    pieces match, but a digits-only number also matches a whole run of digits
+    glued to letters ("Stmt87654321"). A listed number is never masked inside
+    more digits.
     """
     if not keys:
         return text
@@ -162,6 +165,12 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
             if (sum(ch.isalnum() for ch in whole) >= _SHORTEST_HIDDEN
                     and any(ch.isdecimal() for ch in whole) and account_key(whole) in keys):
                 matched = last - first + 1  # keep going: a longer one wins
+        if not matched:
+            # Its digits by themselves, between letters: only digits-only keys fit.
+            for run in _DIGITS.finditer(text, *pieces[first]):
+                if len(run.group(0)) >= _SHORTEST_HIDDEN and account_key(run.group(0)) in keys:
+                    out += [text[done:run.start()], mask_account(run.group(0))]
+                    done = run.end()
         if matched:
             end = pieces[first + matched - 1][1]
             out += [text[done:start], mask_account(text[start:end])]
