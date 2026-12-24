@@ -207,6 +207,17 @@ table, as in many bank exports, don't hide its header.
   row. A second table without an account column (say, orders) is left alone if
   the first header was below row 1; if it was in row 1, that header still
   applies to the whole sheet.
+  The first header can still cover a second table that holds no accounts.
+  Numbers under the old account column are then replaced and added to the
+  dictionary. This happens when:
+  - there is no empty row between the two tables;
+  - after the empty row comes a total row with a number or formula in it, and
+    the second table's headings directly below that;
+  - the second table has a column headed "Account Closed" right where the
+    account column was.
+
+  After scrubbing a sheet with several tables, check the new rows in your
+  dictionary.
 - **Empty rows inside a titled table:** the header stays in force, unless the
   next row of two or more cells holds only labels. A row with a number, a
   formula, "n/a", "none" or "unknown" in it, or with "Account closed" in the
