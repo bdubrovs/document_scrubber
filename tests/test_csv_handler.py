@@ -17,7 +17,12 @@ import io
 import pytest
 
 from scrubber.dictionary import AccountDictionary
-from scrubber.handlers.csv_handler import _column_name, scrub_csv
+from scrubber.handlers.csv_handler import (
+    _column_name,
+    _detect_dialect,
+    _most_regular_dialect,
+    scrub_csv,
+)
 from scrubber.scrub import TextScrubber
 
 
@@ -135,3 +140,34 @@ def test_unreadable_encodings_refused(tmp_path, scrubber, data, message):
     source.write_bytes(data)
     with pytest.raises(ValueError, match=message):
         scrub_csv(source, tmp_path / "out.csv", scrubber)
+
+
+# Scenario: semicolon, tab and pipe files with two plain title lines and an
+# empty line above the header, and amounts written with a decimal comma.
+# Protects: the file is split at its real delimiter, which the output keeps.
+# A failure means such a file is read as one column (or split inside its
+# amounts), so its account column is never recognised.
+@pytest.mark.parametrize("delimiter", [";", "\t", "|"])
+def test_separator_with_title_lines(tmp_path, scrubber, delimiter):
+    table = [["Client", "Account Number", "Amount"], ["Ann", "000012345", "10,50"],
+             ["Bob", "000023456", "11,50"], ["Cy", "000034567", "12,50"]]
+    lines = ["First Example Bank", "Export of 2026-01-15", ""]
+    lines += [delimiter.join(row) for row in table]
+    text = "\n".join(lines) + "\n"
+    assert _detect_dialect(text).delimiter == delimiter
+    out, _ = run(tmp_path, scrubber, text.encode())
+    expected = text
+    for number, ident in (("000012345", "ACCT1"), ("000023456", "ACCT2"), ("000034567", "ACCT3")):
+        expected = expected.replace(number, ident)
+    assert out.decode() == expected
+
+
+# Scenario: one line of plain text with no delimiter, and lines that commas
+# and semicolons split equally well.
+# Protects: a comma stays the default, and nothing is changed.
+# A failure means odd files are rewritten with another delimiter.
+@pytest.mark.parametrize("data", [b"Nothing to split here\n", b"a,b;c\n\nTitle\nd,e;f\n"])
+def test_separator_fallback_default(tmp_path, scrubber, data):
+    assert _most_regular_dialect(data.decode()).delimiter == ","
+    out, result = run(tmp_path, scrubber, data)
+    assert out == data and result.replacements == []

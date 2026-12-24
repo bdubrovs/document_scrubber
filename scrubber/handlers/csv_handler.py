@@ -12,6 +12,9 @@ DATA FLOW
       -> rows written back with the same encoding, delimiter and line endings
 
 KEY RULES
+    * Delimiter: Python's own detection comes first. When it gives up (title
+      lines above the table often cause that), the delimiter that splits the
+      most lines into equally many cells is used; a comma wins a tie.
     * Encoding: UTF-8 (with or without a byte-order mark) is tried first,
       then Windows-1252, then Latin-1 (which can read any bytes). The output
       uses the same encoding, so special characters survive.
@@ -23,11 +26,15 @@ from __future__ import annotations
 
 import csv
 import io
+from collections import Counter
 from pathlib import Path
 from typing import List, Tuple
 
 from scrubber.handlers import FileResult
 from scrubber.scrub import TextScrubber
+
+# The delimiters looked for, the preferred one first.
+DELIMITERS = ",;\t|"
 
 
 def _decode(data: bytes) -> Tuple[str, str]:
@@ -59,9 +66,31 @@ def _decode(data: bytes) -> Tuple[str, str]:
 def _detect_dialect(text: str):
     """Guess the delimiter from the first lines; default to a comma."""
     try:
-        return csv.Sniffer().sniff(text[:8192], delimiters=",;\t|")
+        return csv.Sniffer().sniff(text[:8192], delimiters=DELIMITERS)
     except csv.Error:
-        return csv.excel
+        # Title lines above the table often confuse Python's own detection.
+        return _most_regular_dialect(text[:8192])
+
+
+def _most_regular_dialect(sample: str):
+    """Pick the delimiter that splits the most lines into equally many cells.
+
+    Each delimiter is scored by how many rows share its most common width
+    (rows of a single cell don't count), then by that width. The first in
+    DELIMITERS wins a tie, so a comma does; it is also the default when no
+    delimiter splits anything.
+    """
+    best, best_score = csv.excel, (0, 0)
+    for delimiter in DELIMITERS:
+        # A class rather than an instance, like the Sniffer's own answer.
+        dialect = type("Guessed", (csv.excel,), {"delimiter": delimiter})
+        rows = csv.reader(io.StringIO(sample, newline=""), dialect)
+        widths = Counter(len(row) for row in rows if len(row) > 1)
+        # (rows with this width, width): the most rows, then the widest.
+        score = max(((count, width) for width, count in widths.items()), default=(0, 0))
+        if score > best_score:
+            best, best_score = dialect, score
+    return best
 
 
 def _column_name(index: int) -> str:
