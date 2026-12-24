@@ -460,3 +460,54 @@ def test_known_account_in_a_cell_beats_the_page_text(make_settings, tmp_path):
     planned = scrubber.plan(text, "page 1", columns=[ColumnCell(0, 9, "Account Number")])
     assert [(start, end, new) for start, end, new, _ in planned] == [(0, 9, "ACCT1")]
     assert [s.original for s in scrubber.take_suspects()] == ["5566 7788"]
+
+
+# Scenario: dictionary accounts joined to other words, or written, with
+# underscores.
+# Protects: they are replaced in a text as they are in a file name.
+# A failure means "ref_44332211" stays readable without a word.
+@pytest.mark.parametrize("mode", MODES)
+def test_known_account_beside_an_underscore(scrub_text, mode):
+    digits, letters = written(mode, "ACCT1", "*****211"), written(mode, "ACCT2", "**_****321")
+    assert scrub_text(mode, "ref_44332211") == (f"ref_{digits}", [])
+    assert scrub_text(mode, "x_44332211_y") == (f"x_{digits}_y", [])
+    assert scrub_text(mode, "AB_7654321") == (letters, [])
+    assert scrub_text(mode, "Account AB_7654321") == (f"Account {letters}", [])
+    assert scrub_text(mode, "4433_2211") == (written(mode, "ACCT1", "****_*211"), [])
+    # Part of a longer number: listed, as with any other separator.
+    assert scrub_text(mode, "4433_2211_2026") == ("4433_2211_2026", [("4433_2211_2026", "contains")])
+    assert scrub_text(mode, "x_44332211-1") == ("x_44332211-1", [("44332211-1", "contains")])
+
+
+# Scenario: numbers that are not in the dictionary beside underscores.
+# Protects: they are listed and never replaced, each by itself: an
+# underscore neither makes one number of two nor continues a list.
+# A failure means a made-up number is offered for the dictionary.
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("text, listed", [
+    ("Account_87654321", [("87654321", "label")]),
+    ("Account 87654321_99887766", [("87654321", "label"), ("99887766", "unlabelled")]),
+    ("order_87654321", [("87654321", "unlabelled")]),
+    ("Account 8765_4321", []),
+    ("batch_212345678", [("212345678", "nine_digits")]),
+])
+def test_new_number_beside_an_underscore(scrub_text, mode, text, listed):
+    assert scrub_text(mode, text) == (text, listed)
+
+
+# Scenario: a labelled new number with a few capitals before it, which may or
+# may not belong to the account; and the same with ordinary short words.
+# Protects: the digits are listed with a reason that says so. With an
+# account word or heading right before them elsewhere, that reason wins.
+# A failure means the owner approves 9988776 when the account is XY9988776.
+def test_letters_before_a_new_number(scrub_text):
+    for text in ("Account XY 9988776", "Account XY_9988776"):
+        assert ("9988776", "after_letters") in scrub_text("dictionary", text)[1], text
+    assert scrub_text("dictionary", "XY 9988776", "Account Number")[1] == [
+        ("9988776", "after_letters")]
+    for text in ("ACCT NO 9988776", "ACCOUNT ID 9988776", "A/C 9988776", "Account for 9988776",
+                 "ACCOUNTS 87654321 AND 9988776"):
+        assert ("9988776", "after_letters") not in scrub_text("dictionary", text)[1], text
+        assert "9988776" in [number for number, _ in scrub_text("dictionary", text)[1]], text
+    assert scrub_text("dictionary", "Account XY 9988776. Account 9988776")[1] == [
+        ("9988776", "label")]

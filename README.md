@@ -173,6 +173,9 @@ Download them first, then scrub the downloaded file:
   the groups are all dictionary accounts. Otherwise the longer number may be a
   different one, such as a card number (`4433 2211 5566 7788`) or a reference
   (`44332211-2026`), so it is left as it is and listed.
+- An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
+  digits into one number, except for an account already in the dictionary
+  (`AB_7654321` is `AB7654321`).
 - **Nothing else is replaced**, in either mode. Other numbers can only be
   suspected.
 
@@ -422,7 +425,7 @@ with the reason and where it is:
 
 | Group | Reasons shown | What it means |
 |---|---|---|
-| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
+| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
 | **Possible SSNs** | 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; long number with no label | Usually something else, such as an order number |
 
@@ -437,6 +440,9 @@ with the reason and where it is:
 - A number that **contains an account number from your dictionary** gets no
   suggested ID, because the longer number may be something else. If the whole of
   it should be hidden, add it to the dictionary yourself.
+- With **letters before it that may be part of the number** (`Account AB 7654321`), only
+  the digits are listed, with no suggested ID: look at the document to see
+  whether the account is `7654321` or `AB7654321`, and add that one.
 - `review_numbers = no` leaves out only the long numbers with no label.
 - **What is not listed:** phone numbers (`555-123-4567`), dates, money and
   decimals (also when the digits equal a dictionary account), numbers right after an exclude word (phone, date, zip, amount,

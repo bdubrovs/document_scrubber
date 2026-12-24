@@ -63,6 +63,16 @@ def test_not_ssns(text):
     assert found(text) == []
 
 
+# Scenario: SSNs joined to other words with underscores.
+# Protects: "_" doesn't hide a clear SSN, in a text as in a file name; it
+# never joins groups of digits into one.
+# A failure means "form_123-45-6789" keeps the SSN readable without a word.
+def test_ssns_beside_underscores():
+    assert found("form_123-45-6789_final") == ["123-45-6789"]
+    assert found("SSN_123456789") == ["123456789"]
+    assert found("form_123456789") == [] and found("123_45_6789") == []
+
+
 # Scenario: plain 9-digit numbers with an SSN keyword before them.
 # Protects: unformatted SSNs are caught when labelled, in any case.
 # A failure means "SSN: 123456789" stays in the document.

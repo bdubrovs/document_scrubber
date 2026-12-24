@@ -37,7 +37,7 @@ from scrubber.detectors import account_chars, account_key
 
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
-    "contains", "column", "label", "list", "look_alike",   # likely accounts
+    "contains", "column", "label", "list", "after_letters", "look_alike",   # likely accounts
     "nine_digits",                              # possible SSN
     "beside", "unlabelled",                    # unsure
 )
@@ -55,6 +55,7 @@ REASON_TEXT: Dict[str, str] = {
     "column":      "under an account heading",
     "label":       "after an account word",
     "list":        "in a list of account numbers",
+    "after_letters": "the letters before it may be part of the number",
     "look_alike":  "under an account heading, but looks like a phone or ZIP",
     "nine_digits": "9 digits with no label",
     "beside":      "right after another number",
@@ -67,6 +68,7 @@ _REASON_GROUP: Dict[str, str] = {
     "column":      "likely",
     "label":       "likely",
     "list":        "likely",
+    "after_letters": "likely",
     "look_alike":  "likely",
     "nine_digits": "possible_ssn",
     "beside":      "unsure",
@@ -74,7 +76,7 @@ _REASON_GROUP: Dict[str, str] = {
 }
 
 # Reasons that say the number may not be an account by itself.
-NO_ID_REASONS: Tuple[str, ...] = ("contains", "nine_digits")
+NO_ID_REASONS: Tuple[str, ...] = ("contains", "after_letters", "nine_digits")
 
 
 @dataclass(frozen=True)

@@ -109,11 +109,19 @@ def test_policies(policy, after_keyword, in_column):
     "87654321",               # digits only: find_accounts' job
     "AB12",                   # too short
     "ABCDEFGHIJ12345678901",  # too long
-    "ref_AB1234567",          # glued with _
+    "refAB1234567-",          # a dash ends no number
     "078-05-1120",            # an SSN
 ])
 def test_not_lettered_accounts(text):
     assert lettered(text, policy="keyword", column=True) == ([], [])
+
+
+# Scenario: a value with letters next to an underscore, in an account column.
+# Protects: "_" ends a value like a space does; here the column labels it.
+# A failure means an account written like this is not listed.
+def test_lettered_beside_an_underscore():
+    assert lettered("ref_AB1234567", policy="keyword", column=True) == (["AB1234567"], [])
+    assert lettered("ref_AB1234567", policy="keyword") == ([], [])
 
 
 # Scenario: an exclude word between the keyword and a lettered value.

@@ -13,8 +13,12 @@ DATA FLOW
       -> a list of Finding(start, end, kind, text), in text order
 
 KEY RULES
-    * A number glued to letters, '-' or '_' (ABC123456789, ID-123-45-6789) is
+    * A number glued to letters or '-' (ABC123456789, ID-123-45-6789) is
       never matched: it is part of a larger code, not a standalone number.
+    * An underscore ends a number like a space does, as in file names: in
+      "ref_44332211" the number stands by itself. It never joins groups of
+      digits into a NEW number and never continues a list; only a dictionary
+      account is read across it ("AB_7654321", "4433_2211").
     * Formatted SSNs (123-45-6789, 123 45 6789) are found anywhere. A plain
       9-digit number is an SSN only when an SSN keyword is just before it, or
       the caller says it sits under an SSN column header.
@@ -78,12 +82,13 @@ _WORD = re.compile(r"[^\W\d_]+")
 _SENTENCE_BREAK = re.compile(r"[.!?]\s+[A-Z]")
 
 # 3 digits, separator, 2 digits, the SAME separator, 4 digits.
-# (?<![\w-]) / (?![\w-]) stop matches inside longer codes such as
+# (?<![^\W_]|-) / (?![^\W_]|-): no letter, digit or "-" may touch it (a "_"
+# may), which stops matches inside longer codes such as
 # "ID-123-45-6789" or "123-45-67890".
-SSN_FORMATTED = re.compile(r"(?<![\w-])(\d{3})([- ])(\d{2})\2(\d{4})(?![\w-])")
+SSN_FORMATTED = re.compile(r"(?<![^\W_]|-)(\d{3})([- ])(\d{2})\2(\d{4})(?![^\W_]|-)")
 
 # Exactly 9 digits standing alone.
-NINE_DIGITS = re.compile(r"(?<![\w-])\d{9}(?![\w-])")
+NINE_DIGITS = re.compile(r"(?<![^\W_]|-)\d{9}(?![^\W_]|-)")
 
 
 @dataclass(frozen=True)
@@ -101,6 +106,8 @@ class Finding:
                   column       under an account column header
                   label        after an account keyword
                   list         following another account in a list
+                  after_letters  as one of the three above, but a few letters
+                               before it may be part of it
                   look_alike   phone/ZIP shape in an account column (review)
                   nine_digits  9 digits with no label (possible SSN, review)
                   beside       right after a number that was found or listed
@@ -305,14 +312,14 @@ ACCOUNT_KEYWORD_WINDOW = 40
 #     only case where spaces may sit inside a number, so "account 12345678
 #     2024" is not read as one 12-digit number;
 #   * digits, optionally joined by single dashes (12345678, 0000-12345).
-# Before it: no letter/digit/_, '-', '/' or currency sign; not a thousands
+# Before it: no letter/digit, '-', '/' or currency sign; not a thousands
 # group ("1,234,567"); not the decimals of a number ("1.5"). A '.' after a
-# word is fine ("No.12345678"). After it: no letter/digit/_, '-', '/', and no
+# word is fine ("No.12345678"). After it: no letter/digit, '-', '/', and no
 # decimal or thousands part (".89", ",567").
 ACCOUNT_CANDIDATE = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
     r"(?:\d{4}(?: \d{4})+(?: \d{1,4})?|\d+(?:-\d+)*)"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
 # A date written with dashes: 2024-01-15 (year first), or 01-15-2024 /
@@ -423,6 +430,25 @@ class SpanLookup:
         """Where the nearest finding ending at or before position ends, or None."""
         index = bisect.bisect_right(self._ends, position) - 1
         return self._ends[index] if index >= 0 else None
+
+
+# Up to 3 capitals right before a number, only a space or "_" between: "AB 1234567"
+# may be the account AB1234567 or 1234567.
+_LETTERS_BEFORE = re.compile(r"(?<![^\W_]|[/.&'])([A-Z]{1,3})[ _]$")
+# The same few capitals when they are a word of their own.
+_SHORT_WORDS = frozenset(
+    ("a", "and", "as", "at", "by", "for", "id", "in", "is", "my", "new", "of", "old", "on",
+     "or", "ref", "the", "to", "was"))
+
+
+def _after_letters(text: str, start: int, words: Iterable[str]) -> bool:
+    """True if letters that may be part of the number stand right before start.
+
+    words  the keywords from settings: those are labels, not part of a number
+    """
+    match = _LETTERS_BEFORE.search(text, max(start - 4, 0), start)
+    return bool(match) and match.group(1).lower() not in _SHORT_WORDS and not contains_keyword(
+        match.group(1), (*words, *NUMBER_WORDS))
 
 
 def _split_groups(raw: str, is_known: Callable[[str], bool],
@@ -570,6 +596,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             continue
         # Reason reflects which kind of context was present.
         _reason = "column" if column_is_account else "list" if in_list else "label"
+        if not known and _after_letters(text, start, (*keywords, *exclude)):
+            _reason = "after_letters"
         findings.append(Finding(start, end, "account", raw, known=known, reason=_reason))
         chain_end = end
 
@@ -598,20 +626,20 @@ LETTERED_MIN_DIGITS = 4
 
 # A run of letters and digits, optionally joined by single dashes. The same
 # boundaries as ACCOUNT_CANDIDATE, so money ($AB...) and decimals are left
-# alone; "_" counts as part of a word, so "ref_AB12345" is never matched.
+# alone, and "ref_AB12345" holds the code AB12345.
 LETTERED_CANDIDATE = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
     r"[^\W_]+(?:-[^\W_]+)*"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
-# Codes (as in LETTERED_CANDIDATE) separated by single spaces. Only used to
-# find DICTIONARY entries written with spaces ("AB 1234567"): a new number
-# is never read across a space, since "Account AB 1234567" may be two things.
+# Codes (as in LETTERED_CANDIDATE) separated by single spaces or "_". Only used
+# to find DICTIONARY entries written that way ("AB 1234567"): a new number
+# is never read across one, since "Account AB 1234567" may be two things.
 _SPACED_RUN = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
-    r"[^\W_]+(?:[- ][^\W_]+)*"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"[^\W_]+(?:[- _][^\W_]+)*"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
 # Most space-separated pieces one account number is read across. An IBAN
@@ -812,19 +840,19 @@ def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
 
 def find_spaced_known(text: str, is_known: Callable[[str], bool],
                       min_digits: int) -> List[Finding]:
-    """Find dictionary entries with letters that are written with spaces.
+    """Find dictionary entries with letters that are written with spaces or "_".
 
     "AB 1234567" and "AB 1234 567" are the dictionary's AB1234567. Each run
-    of codes separated by single spaces is tried piece by piece, the longest
+    of codes separated by single spaces or "_" is tried piece by piece, the longest
     match first; a match starts and ends at whole pieces, so "XAB 1234567"
     is not one. Only values of at least min_digits letters and digits, with
     both kinds in them, are looked up.
     """
     findings = []
     for run in _SPACED_RUN.finditer(text):
-        # (start, end, letters and digits) of each space-separated piece.
+        # (start, end, letters and digits) of each separated piece.
         pieces, at = [], run.start()
-        for piece in run.group(0).split(" "):
+        for piece in re.split("[ _]", run.group(0)):
             pieces.append((at, at + len(piece), account_chars(piece)))
             at += len(piece) + 1
         if len(pieces) < 2 or not any(ch.isdigit() for _, _, chars in pieces for ch in chars):
@@ -981,7 +1009,10 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
 
 # Letters and digits with what can join them into one number written in parts.
 _PIECE = re.compile(r"[^\W_]+")
-_PIECE_RUN = re.compile(r"[^\W_]+(?:[- ][^\W_]+)*")
+_PIECE_RUN = re.compile(r"[^\W_]+(?:[- _][^\W_]+)*")
+
+# Groups of 4 digits, as in ACCOUNT_CANDIDATE, but also separated by "_".
+_FOURS = re.compile(r"(?<![^\W_])\d{4}(?:[ _]\d{4})+(?:[ _]\d{1,4})?(?![^\W_])")
 
 # What belongs to one written value: pieces joined by "-" or "/", or by "." or
 # "," between two digits (44332211-2026, 44332211/2026).
@@ -1031,7 +1062,7 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
         return []
 
     values = [match.span() for match in _WRITTEN_VALUE.finditer(text)]
-    groups = [match.span() for match in ACCOUNT_CANDIDATE.finditer(text) if " " in match.group(0)]
+    groups = [match.span() for match in _FOURS.finditer(text)]
     found = []
     for start, end in matches:
         if (_AMOUNT_BEFORE.fullmatch(text, max(start - 1, 0), start)
@@ -1059,7 +1090,7 @@ def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],
                   is_known: Callable[[str], bool], min_digits: int) -> bool:
     """True if these neighbouring pieces, read as one number, are in the dictionary.
 
-    Digits alone are read across spaces only in groups of 4, as in
+    Digits alone are read across spaces or "_" only in groups of 4, as in
     ACCOUNT_CANDIDATE: "0 12345" is a quantity and a ZIP code, not 012345.
     """
     whole = text[pieces[0][0]:pieces[-1][1]]
@@ -1084,11 +1115,11 @@ def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],
 # ("Account 555-123-4567") it is, since labelled numbers are always found
 # whatever their layout.
 PHONE_SHAPE = re.compile(
-    r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
+    r"(?<![^\W_]|-)(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![^\W_]|-)")
 
 # ISO dates such as 2024-01-15, and dashed dates with the year last
 # (01-15-2024). Never listed when unlabelled.
-ISO_DATE = re.compile(r"(?<![\w\-])(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![\w\-])")
+ISO_DATE = re.compile(r"(?<![^\W_]|-)(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![^\W_]|-)")
 
 
 def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterable[str],
