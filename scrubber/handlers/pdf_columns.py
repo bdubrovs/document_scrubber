@@ -19,8 +19,9 @@ KEY RULES
     * A PDF has no tables, only text at positions, and lines can't be relied
       on: many statements draw none. So only positions are used.
     * When unsure, no heading is given: the number is then treated as it
-      always was (listed for review if long). A wrong heading would put an
-      order number into the dictionary, and from there into every later file.
+      always was (listed as unsure if long). A wrong heading would list an
+      order number as a likely account, and an owner who approved it would
+      have it replaced in every later file.
     * The first words straight above a number decide. The search stops at a
       title, at another heading and at a wide blank band, so a table never
       borrows the heading of the table above it.

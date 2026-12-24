@@ -38,8 +38,10 @@ KEY RULES
       ("Account Open Date"); only a dictionary entry can match one.
     * Account numbers with letters (AB1234567) follow find_lettered_accounts'
       stricter rules: a dictionary entry is found anywhere, a new one needs
-      at least 4 digits and, by default, a column headed "Account Number"
-      (after just a keyword it is listed for review instead).
+      at least 4 digits and a column headed "Account Number", an account
+      keyword or a list, as the with_letters setting allows.
+    * Finding a new account number doesn't replace it: scrub.py replaces only
+      SSNs and dictionary entries, and lists the rest as suspected.
     * On a PDF page a heading is found by position, so it is judged more
       strictly than a spreadsheet's header: names_number_column() accepts
       only one that names the number itself, never "Account Summary".
@@ -311,8 +313,8 @@ ACCOUNT_CANDIDATE = re.compile(
 # A date written with dashes: 2024-01-15 (year first), or 01-15-2024 /
 # 15-01-2024 (year last; one of the first two parts is a month). Such a
 # value is never taken as a NEW account number: otherwise "Account opened
-# 2024-01-15" would put the date into the dictionary, after which it would
-# be replaced in every file. Account numbers written in exactly this layout
+# 2024-01-15" would list the date as a likely account, and an owner who
+# approved it would have it replaced in every file. Account numbers written in exactly this layout
 # are very unlikely; one that is can still be added to the dictionary.
 _MONTH = r"(?:0[1-9]|1[0-2])"
 _DAY = r"(?:0[1-9]|[12]\d|3[01])"
@@ -510,11 +512,12 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
 # [accounts] with_letters. A value with letters is far more often something
 # else (an invoice, a product code, a reference) than a digits-only one, so
 # the rules are stricter than for digits:
+# (Found means suspected and listed, never replaced.)
 #   off      never found as new (dictionary entries are still replaced)
 #   column   only in a column headed "Account Number" / "Acct No" / "Account #"
-#   review   column as above; after an account keyword it is NOT replaced
-#            but listed under "numbers to review" for a person to check
-#   keyword  like digits: column, account keyword, or a list of accounts
+#   review   like digits: column, account keyword, or a list of accounts
+#   keyword  the same result, kept for older settings files. Inside this
+#            module it returns such a value with the accounts, not under review
 LETTERED_POLICIES = ("off", "column", "review", "keyword")
 
 # A new account number with letters needs at least this many digits, so
@@ -779,8 +782,9 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                            cell_starts: Sequence[int] = ()) -> tuple:
     """Find account numbers that mix letters and digits.
 
-    Returns (findings, review): findings are replaced; review are kind
-    "review", left alone and listed for a person to check.
+    Returns (findings, review), in both of which new numbers are only listed:
+    findings are kind "account" (dictionary entries, marked known, and new
+    numbers); review are new ones of kind "review".
 
     min_digits/max_digits  length range (letters + digits) for NEW numbers
     is_known               is_known(text) -> True if the dictionary has it
@@ -869,7 +873,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
         # Right after an account with only blanks between, but no list: too
-        # little to replace it, enough to ask a person (rule 6).
+        # little to call it likely, enough to ask a person (rule 6).
         beside = (not by_keyword and chain_end is not None
                   and LIST_CONNECTOR.fullmatch(text[chain_end:start]) is not None)
         # Only a value with context of its own passes it on to the next.
@@ -900,28 +904,28 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
 
 
 # ---------------------------------------------------------------------------
-# Numbers to review
+# Numbers with no label
 # ---------------------------------------------------------------------------
 
 # US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567,
-# +1 555 123 4567. Never listed for review. Trade-off: an account number
-# written in the same 3-3-4 layout is not listed either; giving it a label
-# ("Account 555-123-4567") gets it scrubbed, since labelled numbers are
-# always found whatever their layout.
+# +1 555 123 4567. Never listed when unlabelled. Trade-off: an account number
+# written in the same 3-3-4 layout is not listed either; with a label
+# ("Account 555-123-4567") it is, since labelled numbers are always found
+# whatever their layout.
 PHONE_SHAPE = re.compile(
     r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
 
 # ISO dates such as 2024-01-15, and dashed dates with the year last
-# (01-15-2024). Never listed for review.
+# (01-15-2024). Never listed when unlabelled.
 ISO_DATE = re.compile(r"(?<![\w\-])(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![\w\-])")
 
 
 def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterable[str],
                         min_digits: int) -> List[Finding]:
-    """Long numbers that were NOT replaced, for a person to check.
+    """Long numbers nothing else was found for, for a person to check.
 
     text        the (normalised) text that was scrubbed
-    taken       the findings that are being replaced (never listed)
+    taken       what was already found: replaced, or listed with a better reason
     exclude     exclude words from settings (phone, date, ...): a number
                 right after one is not listed
     min_digits  shortest number listed (the same minimum as new accounts)
@@ -931,7 +935,7 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
     findings of kind "review".
     """
     exclude = tuple(exclude)
-    # Everything a number here must not touch: replaced values, phones, dates.
+    # Everything a number here must not touch: found values, phones, dates.
     off_limits = SpanLookup([*taken, *(
         Finding(m.start(), m.end(), "other", m.group(0))
         for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text))])

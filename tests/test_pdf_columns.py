@@ -121,7 +121,7 @@ def number_in_two_fonts(page):
 # Protects: both accounts get the heading of their column, whichever row
 # they are in, and no order number does.
 # A failure means accounts in that kind of table are missed, or an order
-# number is put into the dictionary.
+# number is listed as a likely account.
 @pytest.mark.parametrize("draw", [
     plain, right_aligned, centred, centred_heading, wrapped, wrapped_beside_one_line,
     not_available_between, two_line_description, dated_headings, fixed_width,
@@ -270,8 +270,8 @@ def neighbour_is_a_replacement(page):
 # Scenario: numbers that line up with "Account Number" or "Account ..." but
 # belong to something else, or can't be judged safely.
 # Protects: unsure means no heading, so the number is only listed.
-# A failure means order numbers and references get into the dictionary, and
-# from there are replaced in every later file.
+# A failure means order numbers and references are listed as likely accounts,
+# and if approved, replaced in every later file.
 @pytest.mark.parametrize("draw", [
     account_summary_title, account_summary_title_over_values, account_type,
     lone_number_below, section_after_title, label_tight_below, after_a_wide_blank,

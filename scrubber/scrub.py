@@ -29,7 +29,7 @@ KEY RULES
       from a column label.
     * Priority when two rules want the same digits: a formatted SSN first,
       then a number already in the dictionary, then a plain keyword-marked
-      SSN, then a new account number.
+      SSN, then a suspected account number.
     * A PDF page is read as one text, and its table cells are then looked at
       once more on their own, with the heading printed above them. A cell can
       add a finding or say what kind it is, but never undoes a known account.

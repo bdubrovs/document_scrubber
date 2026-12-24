@@ -70,14 +70,14 @@ class Settings:
     mode: str                    # "dictionary" or "last3"
     account_keywords: tuple      # words that mark a number as an account number
     exclude_keywords: tuple      # words that mean "this number is not an account"
-    min_digits: int              # shortest new account number
-    max_digits: int              # longest new account number
-    backup_dictionary: bool      # back up the dictionary before adding rows
+    min_digits: int              # shortest suspected account number
+    max_digits: int              # longest suspected account number
+    backup_dictionary: bool      # back up the dictionary when rows are added (no run does)
     ssn_replacement: str         # text that replaces every SSN
     ssn_keywords: tuple          # words that mark a 9-digit number as an SSN
     show_originals: bool         # print full original numbers in the report
-    review_numbers: bool = True  # list long numbers left unchanged, for review
-    with_letters: str = "review"  # new account numbers with letters: see LETTERED_POLICIES
+    review_numbers: bool = True  # also list long numbers with no label
+    with_letters: str = "review"  # which ones with letters are listed: see LETTERED_POLICIES
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +140,7 @@ def _parse_mode(raw: str) -> str:
 
 
 def _parse_with_letters(raw: str) -> str:
-    """How new account numbers with letters are found (LETTERED_POLICIES)."""
+    """Which new account numbers with letters are listed (LETTERED_POLICIES)."""
     value = raw.strip().lower()
     if value not in LETTERED_POLICIES:
         raise ValueError(f"must be one of: {', '.join(LETTERED_POLICIES)}")

@@ -1,17 +1,17 @@
 # document_scrubber
 
-Removes **Social Security numbers** and **account numbers** from CSV, Excel,
-Word and PDF files. It runs entirely on your own computer and never connects
+Removes **Social Security numbers** and **the account numbers you list** from
+CSV, Excel, Word and PDF files. It runs entirely on your own computer and never connects
 to the internet. Your original files are never changed; scrubbed copies go to
 an output folder.
 
 - SSNs become `XXX-XX-XXXX`.
-- Account numbers become their ID from your Excel dictionary (`ACCT1`).
-  New account numbers get the next ID, which is added to the dictionary. You
-  can choose to keep only the last 3 digits (`*****789`) instead.
+- Account numbers **in your Excel dictionary** become their ID (`ACCT1`). You
+  can choose to keep only their last 3 digits (`*****789`) instead.
+- **Any other account number stays readable.** The scrubber lists the ones it
+  suspects, warns you, and writes them to an Excel list. You decide which are
+  accounts, copy those into the dictionary and run again.
 - Every change is listed on screen, with the original numbers masked.
-- Long numbers it left alone are listed too, so you can check whether any is
-  an account number nobody labelled.
 - Use it from the command line, or from a simple page in your browser
   (`python -m scrubber.ui`) that works the same on Windows, macOS and Linux.
 
@@ -25,7 +25,7 @@ an output folder.
 - [The account dictionary](#the-account-dictionary)
 - [Settings](#settings)
 - [The report](#the-report)
-- [Numbers to review](#numbers-to-review)
+- [Suspected account numbers](#suspected-account-numbers)
 - [Supported files and limits](#supported-files-and-limits)
 - [Running the tests](#running-the-tests)
 - [How the code is organised](#how-the-code-is-organised)
@@ -54,28 +54,33 @@ python -m scrubber path/to/folder
 
 You can pass files, folders, or several of each. Folders are searched
 including sub-folders, and the scrubbed copies keep the same sub-folder
-layout in the output folder. SSNs and account numbers in file and folder
+layout in the output folder. SSNs and dictionary accounts in file and folder
 names are scrubbed too (`Bob 234-56-7890.csv` becomes
 `Bob XXX-XX-XXXX.csv`).
 
 The tool refuses to start, and changes nothing, if an output file or the
 `--report` file would land on an input file, the dictionary (or its
-backups) or the settings file.
+backups), the list of suspected accounts or the settings file.
 
 | Option | What it does |
 |---|---|
 | `--out FOLDER` | Output folder (default from settings: `data/scrubbed`) |
 | `--dictionary FILE` | Account dictionary to use for this run |
-| `--mode dictionary` / `--mode last3` | Replace account numbers with dictionary IDs, or keep the last 3 digits |
+| `--mode dictionary` / `--mode last3` | Replace the accounts in the dictionary with their IDs, or keep their last 3 digits. Both need the dictionary |
 | `--settings FILE` | Use a different settings file |
 | `--report FILE.csv` | Also save the report as a CSV file |
 | `--show-originals` / `--no-show-originals` | Show full original numbers in the report, or mask them even if settings.ini says to show them |
-| `--quiet` | Print only failures and the summary |
+| `--quiet` | Print only failures, the summary, the warning and where the Excel list is |
 
-Exit codes: `0` everything scrubbed, `1` some files failed (the rest were
-scrubbed) or the `--report` file couldn't be written, `2` nothing was done
-(bad settings, dictionary or paths, or another run changed the dictionary
-at the same time), `130` stopped with Ctrl+C.
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| `0` | Every file scrubbed or skipped. Possible SSNs or unsure numbers may be listed |
+| `1` | Some files failed (the rest were scrubbed), or the `--report` file or the Excel list couldn't be written |
+| `2` | Nothing was done (bad settings, dictionary or paths), or the scrubbed files couldn't all be put in the output folder |
+| `3` | As `0`, but likely account numbers are **still readable** in the scrubbed copies (see [Suspected account numbers](#suspected-account-numbers)) |
+| `130` | Stopped with Ctrl+C |
 
 Links (symlinks) inside a folder are not followed, so the files they point
 to are not scrubbed and don't appear in the output. Pass such a file
@@ -98,10 +103,14 @@ Your browser opens a page where you can:
    setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
 3. Choose this run's account-number mode and whether to show original numbers.
-4. Click **Scrub**. Each file's results appear: replacements (masked), warnings,
-   numbers to review, and a **Download scrubbed copy** link. The scrubbed
-   copies are also saved in the output folder, exactly as the command line
-   saves them, and new account numbers are added to the dictionary.
+4. Click **Scrub**. A warning and the
+   [suspected account numbers](#suspected-account-numbers) come first, then
+   each file's results: replacements (masked), warnings and a **Download
+   scrubbed copy** link. The scrubbed copies are also saved in the output
+   folder, exactly as the command line saves them. The page shows suspected
+   numbers masked and doesn't write the Excel list. To get their full numbers, tick
+   **Show original numbers in the results**, or run the command line on the same
+   files.
 5. When you're done, press Ctrl+C in the terminal window you started it
    from. Closing the browser tab doesn't stop it.
 
@@ -156,55 +165,62 @@ Download them first, then scrub the downloaded file:
 - Any number already in your dictionary, written with at least 6 digits
   (`000012345`, `0000-12345`): always, wherever it appears.
 - A dictionary number written shorter (`12345`, because leading zeros were
-  dropped): only with account context, like a new number below. This stops
+  dropped): only with account context, as described below. This stops
   ZIP codes and quantities that happen to equal a short entry being replaced.
-- A new 6–17 digit number (dashes allowed, or groups of 4 separated by
-  spaces): when a word like "account", "acct", "a/c" or "routing" is just
-  before it, when it follows another account number in a list
-  (`Accounts: 12345678, 23456789`), or when it's in a column whose header
-  mentions an account.
+- **Nothing else is replaced**, in either mode. Other numbers can only be
+  suspected.
+
+**Suspected account numbers: listed, not replaced**
+- A 6–17 digit number (dashes allowed, or groups of 4 separated by
+  spaces) that isn't in the dictionary: when a word like "account", "acct",
+  "a/c" or "routing" is just before it, when it follows another account number
+  in a list (`Accounts: 12345678, 23456789`), or when it's in a column whose
+  header mentions an account. This is what "account context" means.
 - In a list, a comma, `;`, `&`, "and" or "or" always joins the next number. With
   only a space or a new line between two numbers, the second counts only if
   the first was itself labelled or in a list, and never across the cells of
   one row in a PDF (a list down a column is fine). So in
   `Paid 12345678 77001122`, where only the first is in your dictionary, the
-  second is listed for review.
-- **In a PDF table**, a number alone in its cell counts as an account number or
-  SSN when the first words straight above it, in a row of headings, name one
+  second is listed as unsure.
+- **In a PDF table**, a number alone in its cell counts as a suspected account
+  or an SSN when the first words straight above it, in a row of headings, name one
   ("Account Number", "Acct No", "SSN"). The match stops at a title, another
-  heading or a wide blank space; anything unsure is left alone. A table that
-  goes on over the next page without its headings printed again is one of
-  those: its new account numbers are listed for review, not replaced.
+  heading or a wide blank space; past that, long numbers are listed as unsure.
+  The same goes for a table that goes on over the next page without its
+  headings printed again.
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
 **Account numbers with letters** (`AB1234567`, `12-AB-34567`)
 
 Letters and digits together are often something else (an invoice, a product
-code, a reference), so these are handled more carefully:
+code, a reference), so there are extra rules:
 - Any one already in your dictionary, written with at least 6 letters and
-  digits: always, wherever it appears. Case, dashes and spaces don't matter
+  digits: always replaced, wherever it appears. Case, dashes and spaces don't matter
   (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
   the same account as `1234567`.
-- A new one needs 6–17 letters and digits, at least 4 of them digits (so
-  `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
+- Any other can only be listed. It needs 6–17 letters and digits, at least 4 of
+  them digits (so `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
   the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
   such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
 
 | `with_letters` | In a column headed "Account Number", "Acct No" or "Account #" | After a word like "account" |
 |---|---|---|
-| `off` | left alone | left alone |
-| `column` | replaced | left alone |
-| `review` (default) | replaced | left alone, but listed under [Numbers to review](#numbers-to-review) |
-| `keyword` | replaced | replaced |
+| `off` | not listed | not listed |
+| `column` | listed | not listed |
+| `review` (default) | listed | listed |
+| `keyword` (older name) | listed | listed |
+
+  "Not listed" means nobody tells you: such a number stays readable without a
+  warning. So does one with letters that has no such column or word near it,
+  under every setting.
 
   In a list (`Accounts: AB1234567, 12345678, CD7654321`), every value counts as
-  being after the word: digits-only numbers are replaced, and ones with letters
-  follow the table.
+  being after the word. Digits-only numbers in it are always listed.
 
   One right after another account with only a space between, and no such word
-  (`Paid AB1234567 CD7654321`), is listed for review under `review` and
-  `keyword`, not replaced.
+  (`Paid AB1234567 CD7654321`), is listed as unsure under `review` and
+  `keyword`.
 
   Only a header naming the *number* counts: "Account ID", "Account Type" or
   "Account Holder" columns hold IDs, words and names, so letters in them are
@@ -224,38 +240,39 @@ table, as in many bank exports, don't hide its header.
   the first header was below row 1; if it was in row 1, that header still
   applies to the whole sheet.
   The first header can still cover a second table that holds no accounts.
-  Numbers under the old account column are then replaced and added to the
-  dictionary. This happens when:
+  Numbers under the old account column are then listed as likely accounts,
+  wrongly. This happens when:
   - there is no empty row between the two tables;
   - after the empty row comes a total row with a number or formula in it, and
     the second table's headings directly below that;
   - the second table has a column headed "Account Closed" right where the
     account column was.
 
-  After scrubbing a sheet with several tables, check the new rows in your
-  dictionary.
+  So for a sheet with several tables, look at the place given in the list
+  before you add a number to the dictionary.
 - **Empty rows inside a titled table:** the header stays in force, unless the
   next row of two or more cells holds only labels. A row with a number, a
   formula, "n/a", "none" or "unknown" in it, or with "Account closed" in the
   account column, is not one. A row of ordinary words ("Eve / moved / ok") looks
-  the same as labels, so it ends the header: new account numbers below it are
-  only listed for you to check, and ones with letters are not listed. A note
+  the same as labels, so it ends the header: digits-only accounts below it are
+  listed as unsure, and ones with letters are not listed. A note
   such as "Account frozen" there is taken for a new header, so ones with
   letters below it can be missed too.
 - **Rows below the table** still count as part of it: a footer such as
-  "Phone / 5551234567" under an account column is replaced and added to the
-  dictionary.
+  "Phone / 5551234567" under an account column is listed as a likely account.
 - **Not recognised below a title:** a header spread over two lines, one with a
   full date in a label ("Balance 01/31/2026"), or one whose first row of data
   has no numbers at all. The same goes for a CSV that separates cells with
   semicolons, tabs or pipes but has commas in both its titles and its amounts.
-  New account numbers there are not replaced: digits-only ones are listed for
-  you to check, ones with letters are not (see
-  [Numbers to review](#numbers-to-review)).
+  Digits-only accounts there are listed as unsure; ones with letters are not
+  listed.
 
-**Left alone:** phone numbers, dates, money amounts (`$12345678`,
-`1,234,567.89`), and numbers with no account word nearby. Long ones of those
-are listed for you to check (see [Numbers to review](#numbers-to-review)).
+These rules decide what is listed and how sure the list is, and where a plain
+9-digit SSN is found. Accounts in the dictionary are replaced anywhere.
+
+**Left alone and not listed:** phone numbers, dates, money amounts
+(`$12345678`, `1,234,567.89`) and short numbers. Other long numbers with no
+account word nearby are listed as unsure.
 
 ## The account dictionary
 
@@ -272,8 +289,8 @@ other columns are ignored):
 `data/accounts.xlsx` (or wherever `[paths] dictionary` points) and type in
 the accounts you already know, one per row. Its Account Number column is
 formatted as text so leading zeros stay, and its second sheet explains each
-rule below. Left empty, it works too: every account found gets a new ID
-from `ACCT1`.
+rule below. Left empty, it works too: no account number is replaced, and the
+suspected ones are listed.
 
 ```bash
 mkdir -p data && cp -n accounts.template.xlsx data/accounts.xlsx
@@ -282,37 +299,37 @@ mkdir -p data && cp -n accounts.template.xlsx data/accounts.xlsx
 This creates the `data/` folder if needed and never overwrites a dictionary
 that is already there (`-n`).
 
+- **A run never changes the dictionary.** It only reads it, in both modes. You
+  add the accounts, by hand or from the
+  [list of suspected ones](#suspected-account-numbers).
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
   Every other comparison works the same way. After `000123456` is replaced,
   the re-check of the saved file fails it if the same account is still
   readable written another way (`123456`, `0000123456`, `000-123456`; 6+
-  digits). The review list shows one number written two ways in one place
+  digits). The list of suspected accounts shows a number written several ways
   only once.
-- **New numbers** always get an ID of `ACCT` plus a plain number with no
-  leading zeros (`ACCT1`, `ACCT2` ... `ACCT10`), counting on from the highest
-  `ACCT` number already in the file (`ACCT4` after `ACCT3`). Zero-padded
-  `ACCT` IDs you typed count by their number (`ACCT0005` is 5). IDs in
-  another format (`ACC001`, `CUST-7`) are kept as they are and don't affect
-  the numbering. New numbers are added as new rows at the bottom, stored
-  as text so their leading zeros stay. Existing rows are never changed.
-- The same new number found in several files gets **one** ID. Every file
-  is read once before any is written, so once a number is labelled as an
-  account anywhere, every copy of it in every file is replaced, even
-  unlabelled copies in files read earlier.
-- Before adding rows, a dated **backup** is saved next to the file
-  (`accounts.backup-20261213-153000.xlsx`).
-- The dictionary is written **once, at the end**. Scrubbed files are only
-  placed in the output folder after it's saved, so the two always agree. If
-  the run is interrupted, nothing is written at all.
+- **IDs** can be any text; `ACCT` plus a number is what the scrubber suggests.
+  Its suggestions count on from the highest `ACCT` number in the file (`ACCT4`
+  after `ACCT3`; `ACCT0005` counts as 5). IDs in another format (`ACC001`,
+  `CUST-7`) don't affect them.
+- **An account in the dictionary is replaced everywhere**, with or without a
+  label, in every file. So add a number only when you're sure: a wrong one is
+  replaced in every later file too.
+- **Rows added by earlier versions.** They added every number that looked like an
+  account by themselves, so some may be wrong guesses. Those rows are at the
+  bottom, with `ACCT` IDs; the oldest backup
+  (`accounts.backup-20261213-153000.xlsx`) shows what was there before. You can
+  delete wrong rows, but not the one with the highest `ACCT` number: its ID
+  would be suggested again for another account.
+- Scrubbed files are placed in the output folder only at the end of a run. If
+  it is interrupted before that, nothing is written there.
 - **Close the dictionary in Excel** before running; the tool stops if Excel
   has it open.
 - **Two runs at once** (two terminals, or the command line and the page) are
-  safe: only one can save the dictionary. The other stops with "changed while
-  the run was going" (exit code 2), writes no files, and can simply be run
-  again. This uses a small hidden file next to the dictionary
-  (`.accounts.xlsx.scrubber-lock`); leave it there.
+  safe, since neither changes the dictionary. Two command-line runs write the
+  same Excel list, though: the last one to finish wins.
 - If the file has a problem (missing columns, one number with two IDs, one ID
   for two numbers, a row with only a number or only an ID, a note next to a
   number such as `12345678 (closed)`), the tool stops
@@ -343,19 +360,19 @@ which setting to fix.
 |---|---|---|---|
 | `[paths]` | `dictionary` | `data/accounts.xlsx` | Account dictionary |
 | | `output_folder` | `data/scrubbed` | Where scrubbed copies go |
-| `[accounts]` | `mode` | `dictionary` | `dictionary` or `last3` |
+| `[accounts]` | `mode` | `dictionary` | `dictionary` (IDs) or `last3`; either way only for accounts in the dictionary |
 | | `keywords` | `account, acct, a/c, routing` | Words marking an account number |
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
-| | `min_digits` / `max_digits` | `6` / `17` | Length range for new account numbers |
-| | `with_letters` | `review` | New account numbers with letters: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
-| | `backup_dictionary` | `yes` | Back up before adding rows |
+| | `min_digits` / `max_digits` | `6` / `17` | Length range for suspected account numbers. A labelled number that is shorter is not listed |
+| | `with_letters` | `review` | Which suspected account numbers with letters are listed: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
+| | `backup_dictionary` | `yes` | Back up before the scrubber adds rows. No run adds any now, so it has no effect |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the report |
-| | `review_numbers` | `yes` | List long numbers left unchanged, for review |
+| | `review_numbers` | `yes` | Also list long numbers with no label |
 
 The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
-new IDs are always `ACCT1`, `ACCT2` and so on. A settings file that still
+suggested IDs are always `ACCT1`, `ACCT2` and so on. A settings file that still
 has them loads fine; their values are ignored.
 
 A misspelled setting or bad value stops the run and names the setting.
@@ -366,21 +383,24 @@ A misspelled setting or bad value stops the run and names the setting.
 Scrubbing 3 files with settings.ini (dictionary: data/accounts.xlsx)
 
 statements.xlsx
-  Sheet1!B4  account  ******345   -> ACCT1
-  Sheet2!C9  account  *****891    -> ACCT4  (new, added to dictionary)
-  Sheet1!E4  SSN      ***-**-6789 -> XXX-XX-XXXX
+  Sheet1!B2  account  ******345   -> ACCT1
+  Sheet1!C2  SSN      ***-**-6789 -> XXX-XX-XXXX
+  Sheet1!C3  SSN      ***-**-7890 -> XXX-XX-XXXX
 
 letter.docx
-  body, paragraph 3             SSN      ***-**-1120 -> XXX-XX-XXXX
-  body, table 1, row 2, cell 2  account  ******345   -> ACCT1
-
-  Long numbers left unchanged (check whether any are account numbers):
-    body, paragraph 7  *****432
+  body, paragraph 3  SSN  ***-**-1120 -> XXX-XX-XXXX
 
 notes.pdf   SKIPPED: image-only PDF (needs OCR)
 
-Summary: 2 scrubbed, 1 skipped | 2 SSNs, 3 account numbers (1 new ID added) | 1 long number to review
-Dictionary: 1 new row added to data/accounts.xlsx (backup: accounts.backup-20261213-153000.xlsx)
+Suspected account numbers: NOT replaced
+  Likely accounts (1)
+    *****891  under an account heading   statements.xlsx: Sheet1!B3; letter.docx: body, paragraph 4
+  Unsure (1)
+    *****432  long number with no label   letter.docx: body, paragraph 7
+
+Summary: 2 scrubbed, 1 skipped | 3 SSNs, 1 account number
+WARNING: 1 likely account number is STILL READABLE in the scrubbed copies.
+Full numbers, to copy into the dictionary: data/accounts.suspected.xlsx (keep it private)
 Output: data/scrubbed
 ```
 
@@ -388,34 +408,57 @@ Originals are masked: SSNs show the last 4 digits, account numbers the last 3.
 `--show-originals` prints them in full (with a warning line). Remember that
 your terminal and any saved report keep what's printed.
 
-## Numbers to review
+## Suspected account numbers
 
-A new account number is only replaced when something marks it as one: a
-keyword such as "account" just before it, an account column header (in a PDF,
-the heading printed above it), or a list of account numbers (see [What gets scrubbed](#what-gets-scrubbed)). So
-the report also lists every **long number it left unchanged**, per file, with
-where it is:
+An account number that isn't in the dictionary is **not replaced**. After each
+run, the numbers the scrubber noticed are listed once for the whole run, each
+with the reason and where it is:
 
-- Listed: numbers with at least `min_digits` digits (6 by default), plain or
-  with dashes or groups of 4 (`98765432`, `4455-667788`, `1234 5678 9012`).
-- Not listed: numbers that were replaced; phone numbers (`555-123-4567`,
-  `(555) 123-4567`, `+1 555 123 4567`); dates like `2024-01-15`; numbers
-  right after an exclude word (phone, date, zip, amount, invoice, ...) or in a
-  column whose header has one; money and decimals.
-- In a PDF, a number laid out like a phone number or ZIP+4 (`555-123-4567`,
-  `12345-6789`) under a heading such as "Account Number" is listed too, so you
-  can decide.
-- In dictionary mode every file is read before anything is written, so a
-  number labelled in any file of the run is replaced everywhere and never
-  listed.
-- Masked like everything else (last 3 digits) unless you show originals.
-- At most 200 per file, then "...and N more".
-- In the `--report` CSV each one is a row of type `review`; on the page they
-  appear under **Numbers to review**.
+| Group | Reasons shown | What it means |
+|---|---|---|
+| **Likely accounts** | under an account heading; after an account word; in a list of account numbers; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
+| **Possible SSNs** | 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
+| **Unsure** | right after another number; long number with no label | Usually something else, such as an order number |
 
-If one is an account number: add it to the dictionary, or add its label (for
-example `ref` or `member id`) to `keywords` in `settings.ini`, then run again.
-To turn the list off, set `review_numbers = no` in `[report]`.
+- Numbers are masked (last 3 digits) on screen, on the page and in the
+  `--report` file, also where they are part of a file name, unless you show
+  originals.
+- The screen shows the first 50 of each group and 3 places for each number; the
+  page 1,000 and 5. A line or a total always says how many more there are.
+- In the `--report` file each number and file is a row of type `suspected
+  account`, `possible SSN` or `long number`. Likely accounts and possible SSNs
+  are all there; after 1,000 unsure ones a row says how many are left out.
+- `review_numbers = no` leaves out only the long numbers with no label.
+- **What is not listed:** phone numbers (`555-123-4567`), dates, money and
+  decimals, numbers right after an exclude word (phone, date, zip, amount,
+  invoice ...) or in a column headed with one, numbers shorter than
+  `min_digits` (6), numbers with letters and no label, and anything in pictures
+  or in files that failed or were skipped.
+
+**The Excel list.** The command line also writes `accounts.suspected.xlsx` next to
+the dictionary (named after it). It holds the **full numbers**, so keep it
+private and don't share it with the scrubbed files. On macOS and Linux only you
+can open it. Each run replaces it, and a run that finds nothing deletes it.
+The scrubber never scrubs it, and refuses to put another file in its place.
+
+**To approve accounts:**
+
+1. Open `accounts.suspected.xlsx` and find the rows that really are accounts.
+2. Copy their **Account Number** and **Account ID** cells (columns A and B) to the
+   bottom of your dictionary, under the same headers. Leading zeros stay. Never
+   add an SSN; that is why possible SSNs have no ID there.
+3. Save and close the dictionary, and run the scrubber again on the **original**
+   files.
+4. If the place was a **file name** or folder name, delete the earlier scrubbed
+   copy: the new one has a new name, and the old name still holds the number.
+
+The IDs are suggestions for the dictionary as it was during that run. Once you
+have added other rows to it, run again for a fresh list before you copy more.
+Numbers you don't add are listed again after every run; the scrubber doesn't
+remember that you rejected them.
+
+If a kind of label is missing, add it (for example `member id`) to
+`keywords` in `settings.ini`; numbers after it are then listed as likely.
 
 ## Supported files and limits
 
@@ -433,7 +476,8 @@ Not handled:
 - Password-protected PDFs, old `.xls` and `.doc` files, and images.
 - Pictures, embedded objects other than Excel/Word files, and other
   unrecognised parts: a warning names them, and if such a part visibly holds
-  an SSN or account number the whole file fails instead.
+  an SSN or an account in the dictionary the whole file fails instead.
+  Labelled accounts that aren't in the dictionary are listed.
 - Word files containing an embedded HTML/RTF chunk (shown by Word as body
   text, but often encoded): the file fails, since the chunk can't be checked
   reliably. Open it in Word and save it again to turn the chunk into normal
@@ -457,8 +501,8 @@ below 90%.
 `python -m scrubber.ui`) as separate processes over a realistic made-up set
 of files of every type, with the network blocked inside those processes too
 (`tests/offline_guard/`). It checks every part of every output for leftover
-numbers, that look-alikes (phones, dates, amounts) survive, ID consistency
-across files and runs, two runs at once, large files, broken files, and a
+numbers, that look-alikes (phones, dates, amounts) survive, that unlisted
+accounts are listed and left alone, ID consistency across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
 `tests/test_browser.py` uses the page in real browsers: choosing files,
@@ -490,10 +534,11 @@ scrubber/
   run.py          one scrub run, shared by cli.py and ui.py
   settings.py     reads and checks settings.ini
   detectors.py    finds SSNs and account numbers in text
-  dictionary.py   the Excel account dictionary (read, look up, add, save)
+  dictionary.py   the Excel account dictionary (read, look up; runs never add or save)
   tables.py       finds the header row of a table
   scrub.py        decides each replacement and applies it to text
-  report.py       the on-screen report and the CSV report
+  suspects.py     merges suspected account numbers of all files into one list
+  report.py       the on-screen report, the CSV report and the Excel list
   safety.py       the post-save check every handler runs on its output
   handlers/       one file per document type (csv, excel, word, pdf),
                   plus office_zip.py shared by Word and Excel

@@ -98,7 +98,7 @@ def test_policies(policy, after_keyword, in_column):
 # Scenario: values with letters that are not account numbers.
 # Protects: words, short codes, our own IDs, digits-only numbers (handled
 # elsewhere), SSNs, glued codes and exclude words are never taken.
-# A failure means ordinary text is scrubbed or added to the dictionary.
+# A failure means ordinary text is listed as an account.
 @pytest.mark.parametrize("text", [
     "Checking",               # no digits
     "SAVINGS2",               # too few digits
@@ -351,7 +351,7 @@ def test_mixed_list(make_settings, lettered_dictionary, policy):
 # Scenario: dates with letters after an account keyword, in a column and in
 # a list.
 # Protects: they are never new account numbers, and a list goes on past one.
-# A failure means a date gets into the dictionary and is then replaced in
+# A failure means a date is listed as an account, and if approved, replaced in
 # every file.
 @pytest.mark.parametrize("date", [
     "15-Jan-2024", "5-sept-24", "15JAN2024", "1st-March-2024", "2024-Jan-15",

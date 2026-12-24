@@ -387,7 +387,7 @@ def test_number_beside_a_known_account(tmp_path):
 # Scenario: one table with an account, an account with letters and a plain
 # SSN in their own columns.
 # Protects: each kind is found by its heading and replaced as that kind.
-# A failure means one of them stays readable, or an SSN gets an account ID.
+# A failure means one of them stays readable, or an SSN is listed as an account.
 def test_table_values_under_headings(tmp_path, scrubber):
     source = table_pdf(tmp_path / "in.pdf", [
         ("Date", "SSN", "Account Number", "Order No"),

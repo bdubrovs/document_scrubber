@@ -56,7 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
     """The command-line options. Every option overrides settings.ini for one run."""
     parser = argparse.ArgumentParser(
         prog="python -m scrubber",
-        description="Remove SSNs and account numbers from CSV, Excel, Word and PDF files. "
+        description="Remove SSNs and the account numbers in your dictionary from CSV, Excel, "
+                    "Word and PDF files. Other suspected account numbers are listed. "
                     "Runs fully offline. Originals are never changed.")
     parser.add_argument("inputs", nargs="+", type=Path, help="files or folders to scrub")
     parser.add_argument("--settings", type=Path, help="settings file (default: settings.ini)")

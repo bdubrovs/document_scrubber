@@ -24,7 +24,8 @@ KEY RULES
       replacement (ACCT1, ****789) is never a label, and always counts as a
       number below one.
     * The answer is worked out before any cell is changed.
-    * Nothing here replaces anything or adds a dictionary ID.
+    * Nothing here replaces or lists anything. It does ask the scrubber which
+      cells hold numbers, new account numbers included.
     * Once a header is found, it stays in force past empty rows. Only the first
       row of two or more cells after an empty row can end it, and only if all
       its cells are labels. A row of words with "n/a" or "Account closed" in it

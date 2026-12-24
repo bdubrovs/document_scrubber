@@ -53,7 +53,7 @@ def test_header_below_titles(scrubber, text, expected):
 # Scenario: a title mentioning an account alone in row 1, above a table of
 # orders or a table with no labels at all.
 # Protects: a title is not taken for the header of the column below it.
-# A failure means order numbers are replaced and added to the dictionary.
+# A failure means order numbers are listed as likely accounts.
 @pytest.mark.parametrize("text", [
     "Account Activity Report\nOrder No|Date|Amount\n33000001|2026-01-15|10.50",
     "Account Statement 2026\nOrder No|Date|Amount\n33000001|2026-01-15|10.50",
@@ -170,7 +170,7 @@ def test_same_answer_after_scrubbing(make_settings, dictionary_path, mode, text)
 
 # Scenario: the header row is worked out for a table with new accounts.
 # Protects: looking for headers never adds a dictionary ID.
-# A failure means IDs are handed out for numbers nobody replaced.
+# A failure means numbers nobody approved get IDs.
 def test_no_ids_made(make_settings, dictionary_path):
     dictionary = AccountDictionary.load(dictionary_path)
     scrubber = TextScrubber(make_settings(min_digits=4), dictionary)

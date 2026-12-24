@@ -95,9 +95,9 @@ def test_not_new_accounts(text):
 # Scenario: a date written with dashes after an account keyword, in a list
 # or under an account column header ("Account Open Date").
 # Protects: dates are never taken as NEW account numbers. Before this rule,
-# "Account opened 2026-07-12" put the date into the dictionary, after which
-# that date was replaced in every file of every later run.
-# A failure means dates are destroyed and pollute the dictionary.
+# "Account opened 2026-07-12" counted as an account, so that date could be
+# replaced in every file of every later run.
+# A failure means dates are listed as accounts for the owner to approve.
 @pytest.mark.parametrize("text, column, expected", [
     ("Account opened 2026-07-12", False, []),
     ("Acct since 2024-01-15.", False, []),
