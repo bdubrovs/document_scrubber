@@ -176,6 +176,9 @@ Download them first, then scrub the downloaded file:
 - An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
   digits into one number, except for an account already in the dictionary
   (`AB_7654321` is `AB7654321`).
+- In `last3` mode an account of 3 digits or fewer, leading zeros left out, is
+  never replaced or listed: its last 3 digits would show all of it. Use
+  `dictionary` mode for those.
 - **Nothing else is replaced**, in either mode. Other numbers can only be
   suspected.
 
@@ -427,7 +430,7 @@ with the reason and where it is:
 |---|---|---|
 | **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has; gives exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
-| **Unsure** | right after another number; long number with no label | Usually something else, such as an order number |
+| **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label | Usually something else, such as an order number |
 
 - Numbers are masked (last 3 digits) on screen, on the page and in the
   `--report` file, also where they are part of a file name, unless you show

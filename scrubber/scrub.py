@@ -188,12 +188,14 @@ class TextScrubber:
         return sightings
 
     def _collect(self, text: str, findings: List[Finding], listed: List[Finding],
-                 location: str, column_header: str, unlabelled: bool) -> None:
+                 location: str, column_header: str, unlabelled: bool,
+                 columns: Sequence[ColumnCell] = ()) -> None:
         """Add the suspected numbers in text that are not being replaced.
 
         findings    what was found in text: replaced, or in listed too
         listed      suspected numbers already found by their context
         unlabelled  also look for long numbers that have no label
+        columns     as for plan()
         """
         s = self.settings
         normalised = normalize_separators(text)
@@ -202,11 +204,15 @@ class TextScrubber:
         excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
         if unlabelled and not excluded:
             taken = SpanLookup(listed)
-            suspected += [
-                f for f in find_review_numbers(normalised, taken=findings,
-                                               exclude=s.exclude_keywords, min_digits=s.min_digits)
-                if not taken.overlaps(f.start, f.end)
-                and (s.review_numbers or f.reason != "unlabelled")]
+            for f in find_review_numbers(normalised, taken=findings,
+                                         exclude=s.exclude_keywords, min_digits=s.min_digits):
+                if taken.overlaps(f.start, f.end):
+                    continue
+                if (len(digits_only(f.text)) > s.max_digits
+                        and self._has_label(normalised, f, column_header, columns)):
+                    f = replace(f, reason="too_long")
+                if s.review_numbers or f.reason != "unlabelled":
+                    suspected.append(f)
         # Last, because it needs to know every number replaced or listed.
         if s.with_letters in ("review", "keyword") and not excluded:
             suspected += find_beside_lettered(
@@ -217,6 +223,15 @@ class TextScrubber:
             self._add_sighting(Sighting(number, location, item.reason))
             if item.reason == "contains":
                 self.left_inside.add(number)
+
+    def _has_label(self, text: str, number: Finding, column_header: str,
+                   columns: Sequence[ColumnCell]) -> bool:
+        """True if number follows an account word or is under an account heading."""
+        s = self.settings
+        headers = [column_header] + [c.header for c in columns
+                                     if c.start <= number.start and number.end <= c.end]
+        return any(self._column_kinds(header)[1] for header in headers) or keyword_before(
+            text, number.start, s.account_keywords, ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
 
     def _add_sighting(self, new: Sighting) -> None:
         """Add one suspected number, or merge it into the same one in that place.
@@ -532,7 +547,8 @@ class TextScrubber:
         if columns:
             findings, listed = self._add_columns(text, findings, listed, columns)
         replaced, suspected = _split(findings)
-        self._collect(text, findings, suspected + listed, location, column_header, unlabelled)
+        self._collect(text, findings, suspected + listed, location, column_header, unlabelled,
+                      columns)
         return self._plan_replacements(replaced, location)
 
     def _plan_replacements(self, replaced: List[Finding],

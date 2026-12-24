@@ -511,3 +511,21 @@ def test_letters_before_a_new_number(scrub_text):
         assert "9988776" in [number for number, _ in scrub_text("dictionary", text)[1]], text
     assert scrub_text("dictionary", "Account XY 9988776. Account 9988776")[1] == [
         ("9988776", "label")]
+
+
+# Scenario: a number longer than any account, after an account word, under an
+# account heading, in a cell of a PDF table under one, and with no label.
+# Protects: the reason never says "no label" when there is one; it stays listed
+# as unsure, also with review_numbers off.
+# A failure means the owner is told something the document contradicts.
+def test_labelled_number_too_long_for_an_account(make_settings, scrub_text, scrubber):
+    number = "123456789012345678"
+    assert scrub_text("dictionary", f"Account {number}") == (
+        f"Account {number}", [(number, "too_long")])
+    assert scrub_text("dictionary", number, "Account Number")[1] == [(number, "too_long")]
+    assert scrub_text("dictionary", number)[1] == [(number, "unlabelled")]
+    scrubber.plan(f"Note {number}", "page 1", columns=[ColumnCell(5, 23, "Account Number")])
+    assert [s.reason for s in scrubber.take_suspects()] == ["too_long"]
+    scrubber = TextScrubber(make_settings(review_numbers=False), scrubber.dictionary)
+    scrubber.scrub(f"Account {number}, order 99887766", "x")
+    assert [s.original for s in scrubber.take_suspects()] == [number]

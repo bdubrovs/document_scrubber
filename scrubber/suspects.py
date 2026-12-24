@@ -39,7 +39,7 @@ from scrubber.detectors import account_chars, account_key
 REASONS: Tuple[str, ...] = (
     "contains", "column", "label", "list", "after_letters", "look_alike",   # likely accounts
     "ssn_elsewhere", "nine_digits",             # possible SSN
-    "beside", "unlabelled",                    # unsure
+    "beside", "too_long", "unlabelled",        # unsure
 )
 
 # The three groups, in display order.
@@ -60,6 +60,7 @@ REASON_TEXT: Dict[str, str] = {
     "ssn_elsewhere": "the same digits were replaced as an SSN elsewhere in this run",
     "nine_digits": "9 digits with no label",
     "beside":      "right after another number",
+    "too_long":    "labelled as an account, but longer than one usually is",
     "unlabelled":  "long number with no label",
 }
 
@@ -74,6 +75,7 @@ _REASON_GROUP: Dict[str, str] = {
     "ssn_elsewhere": "possible_ssn",
     "nine_digits": "possible_ssn",
     "beside":      "unsure",
+    "too_long":    "unsure",
     "unlabelled":  "unsure",
 }
 
