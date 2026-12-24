@@ -30,7 +30,7 @@ from scrubber.report import (
     write_report_csv,
 )
 from scrubber.scrub import Replacement
-from scrubber.suspects import Sighting, collect_suspects
+from scrubber.suspects import Sighting, Suspect, collect_suspects
 from tests.conftest import zip_text
 
 RECORDS = [
@@ -322,3 +322,23 @@ def test_suspects_list_failure_leaves_nothing(tmp_path, monkeypatch):
     with pytest.raises(PermissionError):
         save_suspects_list(path, collect_suspects([("a", [Sighting("99887766", "x", "column")])]))
     assert [p.name for p in tmp_path.iterdir()] == ["list.xlsx"] and path.read_bytes() == before
+
+
+# Scenario: half-written lists beside the dictionary: an old one and a young
+# one of this dictionary, an old one of another, and files named much alike.
+# Protects: only the old one of this dictionary goes, also when the run has
+# nothing to list.
+# A failure means full numbers stay behind after a crash, or a file is deleted
+# that is in use or not ours.
+def test_old_half_written_lists_are_removed(tmp_path):
+    old = tmp_path / ".accounts.suspected-ab12_xyz.xlsx"
+    kept = [tmp_path / name for name in (
+        ".accounts.suspected-young123.xlsx", ".other.suspected-ab12_xyz.xlsx",
+        ".accounts.suspected-notes.xlsx", "accounts.suspected-ab12_xyz.xlsx")]
+    for suspects in ([], [Suspect("87654321", "87654321", "label", [("a.csv", "row 2")], 1)]):
+        for path in (old, *kept):
+            path.write_bytes(b"x")
+            if "young" not in path.name:
+                os.utime(path, (0, 0))
+        save_suspects_list(tmp_path / "accounts.suspected.xlsx", suspects)
+        assert not old.exists() and all(path.exists() for path in kept)

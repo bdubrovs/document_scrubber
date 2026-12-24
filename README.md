@@ -453,7 +453,8 @@ with the reason and where it is:
 **The Excel list.** The command line also writes `accounts.suspected.xlsx` next to
 the dictionary (named after it). It holds the **full numbers**, so keep it
 private and don't share it with the scrubbed files. On macOS and Linux only you
-can open it. Each run replaces it, and a run that finds nothing deletes it.
+can open it. Each run replaces it, and a run that finds nothing deletes it. A run that makes no
+scrubbed copy leaves it as it is.
 The scrubber never scrubs any file whose name ends in `.suspected.xlsx`, whichever
 dictionary it belongs to, and refuses to put another file in the place of the current one.
 

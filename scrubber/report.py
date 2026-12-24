@@ -47,6 +47,7 @@ import csv
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set
@@ -86,6 +87,8 @@ MAX_UNSURE_ROWS = 1000
 
 # Excel sheets end at row 1,048,576; the list stops a little earlier.
 MAX_LIST_ROWS = 1_000_000
+# A half-written list older than this belongs to no running program.
+OLD_PART_SECONDS = 60 * 60
 LIST_NOTE = ("FULL numbers, still readable in the scrubbed copies. Keep this file private. "
              "The next run replaces it.")
 LIST_HEADERS = ("Account Number", "Account ID", "Why", "Group", "Files", "Where", "Places")
@@ -425,14 +428,16 @@ def save_suspects_list(path: Path, suspects: Sequence[Suspect]) -> bool:
     """Write the Excel list of suspected accounts; return True if there is one.
 
     With no suspects an earlier list is deleted, since it would be about
-    another run. Raises OSError if the file can't be written; the earlier list
+    another run. So are half-written ones a crashed run left. Raises OSError if the file can't be written; the earlier list
     is then still there.
     """
+    prefix = f".{path.stem}-"  # .accounts.suspected-
+    _remove_old_parts(path.parent, prefix)
     if not suspects:
         path.unlink(missing_ok=True)
         return False
     # Hidden, so it is never an input, and readable only by its owner.
-    handle, name = tempfile.mkstemp(prefix=".suspected-", suffix=".xlsx", dir=path.parent)
+    handle, name = tempfile.mkstemp(prefix=prefix, suffix=".xlsx", dir=path.parent)
     os.close(handle)
     try:
         _suspects_workbook(suspects).save(name)
@@ -440,6 +445,22 @@ def save_suspects_list(path: Path, suspects: Sequence[Suspect]) -> bool:
     finally:
         Path(name).unlink(missing_ok=True)  # only still there if something failed
     return True
+
+
+def _remove_old_parts(folder: Path, prefix: str) -> None:
+    """Delete the half-written lists of this dictionary that a crash left behind.
+
+    They hold full numbers. Only ones over an hour old go: a younger one may be
+    another run's, still being written.
+    """
+    for path in folder.iterdir():
+        # What mkstemp puts between prefix and suffix: 8 letters, digits or "_".
+        if re.fullmatch(re.escape(prefix) + r"[a-z0-9_]{8}\.xlsx", path.name):
+            try:
+                if time.time() - path.lstat().st_mtime > OLD_PART_SECONDS:
+                    path.unlink()
+            except OSError:
+                pass  # gone already, or in use
 
 
 def _suspects_workbook(suspects: Sequence[Suspect]) -> openpyxl.Workbook:

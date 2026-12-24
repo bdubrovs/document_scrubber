@@ -101,7 +101,9 @@ def main(argv: Optional[List[str]] = None) -> int:
               f"(dictionary: {settings.dictionary}{', last 3 digits' if settings.mode == 'last3' else ''})")
     list_path, list_note, code = suspects_path(settings.dictionary), "", result.exit_code
     try:
-        if save_suspects_list(list_path, result.suspects):
+        # With no new copies the earlier list still tells about the ones there.
+        if (any(report.copied for report in result.reports)
+                and save_suspects_list(list_path, result.suspects)):
             list_note = f"Full list: {clean(list_path)} (holds FULL numbers: keep it private)"
         list_error = ""
     except OSError as exc:  # for example the earlier list is open in Excel on Windows

@@ -609,6 +609,25 @@ def test_suspects_list_is_protected(ws, capsys):
     assert found.read_bytes() == before
 
 
+# Scenario: a run finds suspects, then a run makes no copy: only a file of a type
+# that isn't supported, or one that fails.
+# Protects: the earlier list stays, since the earlier copies do; a later run
+# that copies a clean file deletes it.
+# A failure means the full numbers of what is still readable are lost.
+def test_list_kept_when_nothing_was_copied(ws, capsys):
+    assert ws.run() == 3
+    found = ws.root / "accounts.suspected.xlsx"
+    before = found.read_bytes()
+    (ws.root / "note.txt").write_text("x")
+    (ws.root / "broken.docx").write_bytes(b"not a zip")
+    assert ws.run(inputs=[ws.root / "note.txt"]) == 0
+    assert ws.run(inputs=[ws.root / "broken.docx"]) == 1
+    assert found.read_bytes() == before and "Full list" not in capsys.readouterr().out.split("note.txt")[-1]
+    (ws.root / "clean.csv").write_text("Note\nhello\n")
+    assert ws.run(inputs=[ws.root / "clean.csv"]) == 0
+    assert not found.exists()
+
+
 # Scenario: the list can't be written (it is open in Excel on Windows), with
 # an account number in the error.
 # Protects: exit code 1 and an error with no full number; the report with its
