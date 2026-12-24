@@ -10,7 +10,9 @@ DATA FLOW
          reading order (so a label in one block and its number in the next
          still count as "nearby"); replacement text from an earlier scrub is
          read where it is drawn, next to the text it sits beside
-      -> TextScrubber.plan() finds what to replace
+      -> pdf_columns.page_layout() finds the numbers with a heading printed
+         above them ("Account Number") and where table cells start
+      -> TextScrubber.plan() finds what to replace, from both
       -> a redaction box is placed over each finding (one per text line it
          covers) carrying the replacement text
       -> apply_redactions() REMOVES the original characters from the page,
@@ -30,6 +32,9 @@ KEY RULES
       stored apart from the line it is drawn in, so read as stored, a number
       could seem to follow a label it doesn't belong to. _page_chars puts it
       back in its place first.
+    * In reading order a table's heading is far from its values: other
+      headings and columns come in between. That's why positions are needed
+      as well as the page text.
     * Pages with no text layer (scanned images) cannot be read without OCR.
       A PDF with no text at all is skipped and not written; otherwise every
       page holding pictures is named in a warning, and so are attached files
@@ -46,6 +51,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import pymupdf
 
 from scrubber.handlers import FileResult
+from scrubber.handlers.pdf_columns import page_layout
 from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
@@ -92,7 +98,7 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
         text_pages, image_only_pages, picture_pages = 0, [], []
         for page in document:
             location = f"page {page.number + 1}"
-            chars, _ = _page_chars(page, scrubber.is_own_replacement)
+            chars, directions = _page_chars(page, scrubber.is_own_replacement)
             has_text = any(box is not None for _, box, _, _ in chars)
             if page.get_images():
                 (picture_pages if has_text else image_only_pages).append(page.number + 1)
@@ -100,7 +106,7 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
             _scrub_form_fields(page, location, scrubber, result)
             _scrub_annotations(page, location, scrubber, result)
             _scrub_links(page, location, scrubber, result)
-            _redact_page_text(page, chars, location, scrubber, result)
+            _redact_page_text(page, chars, directions, location, scrubber, result)
 
         if text_pages == 0 and image_only_pages:
             result.skipped = "image-only PDF (needs OCR)"
@@ -241,11 +247,15 @@ def _line_right_of(own: _Line, lines: List[_Line]) -> Optional[_Line]:
     return best
 
 
-def _redact_page_text(page, chars: List[_Char], location: str,
-                      scrubber: TextScrubber, result: FileResult) -> None:
-    """Find sensitive values in the page text and redact them."""
+def _redact_page_text(page, chars: List[_Char], directions: Dict[int, _Direction],
+                      location: str, scrubber: TextScrubber, result: FileResult) -> None:
+    """Find sensitive values in the page text and redact them.
+
+    chars, directions  what _page_chars returned for this page
+    """
     text = "".join(c for c, _, _, _ in chars)
-    planned = scrubber.plan(text, location)
+    columns, cell_starts = page_layout(chars, directions, scrubber.settings)
+    planned = scrubber.plan(text, location, columns=columns, cell_starts=cell_starts)
     if not planned:
         return
 

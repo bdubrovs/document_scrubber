@@ -7,10 +7,13 @@ HOW IT WORKS
     fields, sticky notes, bookmarks, properties, image-only pages), scrubs
     it, and re-extracts ALL text from the output to prove the originals are
     gone and the replacements are present. Source bytes are compared before
-    and after.
+    and after. The table tests go through run_scrub, because only a whole run
+    shows what the second read of a file does once its accounts are known.
 """
 
 from __future__ import annotations
+
+import random
 
 import pymupdf
 import pytest
@@ -309,12 +312,168 @@ def test_replacements_read_where_drawn(tmp_path, scrubber):
     assert {(round(x), round(y)) for x, y in directions.values()} == {(1, 0), (0, -1)}
 
 
-# Scenario: a labelled account in the middle of a line, then a reference.
-# Protects: scrubbing the scrubbed copy again changes nothing, in both modes.
-# A failure means the reference is replaced the second time.
+# Tables with accounts (66...) and look-alikes (77..., 1250000), as
+# (rows, column positions). "Account Number" is never the last heading: then
+# the older "nearest word" rule already takes the first number of the row
+# below it, whatever that number is.
+THREE, FOUR = (60, 210, 360), (60, 180, 310, 440)
+TABLES = {
+    "order": ([("Date", "Account Number", "Order No"),
+               ("01/02/2026", "66001122", "77001122"),
+               ("01/03/2026", "66001133", "77001133")], THREE),
+    "amount": ([("Date", "Account Number", "Amount"),
+                ("01/02/2026", "66001122", "$5.00"),
+                ("01/03/2026", "66001133", "1250000")], THREE),
+    "reference_first": ([("Date", "Reference", "Account Number", "Order No"),
+                         ("01/02/2026", "77005511", "66001122", "77001122"),
+                         ("01/03/2026", "77005522", "66001133", "77001133")], FOUR),
+    "order_first": ([("Date", "Order No", "Account Number", "Amount"),
+                     ("01/02/2026", "77001122", "66001122", "$5.00"),
+                     ("01/03/2026", "77001133", "66001133", "1250000")], FOUR),
+    "account_first": ([("Account Number", "Order No", "Amount"),
+                       ("66001122", "77001122", "$5.00"),
+                       ("66001133", "77001133", "1250000")], THREE),
+    "check": ([("Account Number", "Check No"),
+               ("66001122", "100392"), ("66001133", "100393")], THREE),
+    "two_accounts": ([("Date", "From Account", "To Account", "Order No"),
+                      ("01/02/2026", "66001122", "66001133", "77001122"),
+                      ("01/03/2026", "66001133", "66001122", "77001133")], FOUR),
+}
+ACCOUNTS = ["66001122", "66001133"]
+
+
+def table_pdf(path, rows, columns, align=""):
+    """Write a one-page PDF holding a title and one table."""
+    document = pymupdf.open()
+    page = document.new_page()
+    page.insert_text((60, 50), "Statement", fontsize=14)
+    draw_table(page, rows, columns, top=100, align=align)
+    document.save(path)
+    document.close()
+    return path
+
+
+# Scenario: tables with accounts beside orders, references, checks and plain
+# amounts, scrubbed by a whole run, with the accounts new or known before.
+# Protects: every account is replaced and nothing else is; the dictionary
+# gets exactly the new accounts; scrubbing the copy again changes nothing.
+# A failure means accounts stay readable, or an order number is written into
+# the dictionary and replaced in every later file.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
-def test_second_scrub_of_a_line(tmp_path, mode):
-    source = make_pdf(tmp_path / "in.pdf", ["Transfer to acct 70023456 ref 99887766"])
-    scrubbed, _ = scrub_run(tmp_path, source, mode)
-    assert "70023456" not in all_text(scrubbed) and "99887766" in all_text(scrubbed)
+@pytest.mark.parametrize("known", [False, True], ids=["new", "known"])
+@pytest.mark.parametrize("name", TABLES)
+def test_tables_through_run_scrub(tmp_path, name, known, mode):
+    rows, columns = TABLES[name]
+    source = table_pdf(tmp_path / "in.pdf", rows, columns)
+    scrubbed, added = scrub_run(tmp_path, source, mode, known=ACCOUNTS if known else ())
+    words = all_text(scrubbed).split()
+    for text in " ".join(cell for row in rows for cell in row).split():
+        assert (text in words) == (text not in ACCOUNTS), text
+    assert sorted(added) == ([] if known or mode == "last3" else ACCOUNTS)
     assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
+
+
+# Scenario: the same known and new account next to each other in a sentence,
+# with only a space in between.
+# Protects: the number after a known account is left alone.
+# A failure means a value beside any known account gets into the dictionary.
+def test_number_beside_a_known_account(tmp_path):
+    source = make_pdf(tmp_path / "in.pdf", ["Paid 66001122 77001133"])
+    scrubbed, added = scrub_run(tmp_path, source, known=ACCOUNTS)
+    assert added == [] and "77001133" in all_text(scrubbed)
+
+
+# Scenario: one table with an account, an account with letters and a plain
+# SSN in their own columns.
+# Protects: each kind is found by its heading and replaced as that kind.
+# A failure means one of them stays readable, or an SSN gets an account ID.
+def test_table_values_under_headings(tmp_path, scrubber):
+    source = table_pdf(tmp_path / "in.pdf", [
+        ("Date", "SSN", "Account Number", "Order No"),
+        ("01/02/2026", "212345678", "66001122", "77001122"),
+        ("01/03/2026", "212345679", "QX7654321", "77001133")], FOUR)
+    target, result = run(tmp_path, scrubber, source)
+    assert [(r.kind, r.original) for r in result.replacements] == [
+        ("ssn", "212345678"), ("account", "66001122"),
+        ("ssn", "212345679"), ("account", "QX7654321")]
+    text = all_text(target)
+    assert "77001122" in text and "77001133" in text and "ACCT5" in text
+
+
+# Scenario: phone-shaped text and a next page without headings.
+# Protects: what can't be judged is listed for review, not replaced and not
+# passed over in silence.
+# A failure means the user never hears about an account that was missed.
+def test_unsure_values_are_listed(tmp_path, scrubber):
+    document = pymupdf.open()
+    draw_table(document.new_page(), [("Date", "Account Number", "Order No"),
+                                     ("01/02/2026", "555-123-4567", "None")], THREE)
+    draw_table(document.new_page(), [("01/03/2026", "66001133", "None")], THREE)
+    source = tmp_path / "in.pdf"
+    document.save(source)
+    scrubber.start_review()
+    _, result = run(tmp_path, scrubber, source)
+    assert result.replacements == []
+    listed = {(item.original, item.location) for item in scrubber.take_review()[0]}
+    assert {("555-123-4567", "page 1"), ("66001133", "page 2")} <= listed
+
+
+# Scenario: replacements in the middle of a line, and two in one row before
+# an order number, scrubbed twice by whole runs in both modes.
+# Protects: a scrubbed PDF is stable: nothing more is found in it.
+# A failure means running the tool again damages files.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+@pytest.mark.parametrize("rows", [
+    [("Transfer to acct 70023456 ref 99887766",)],
+    [("Account Number", "Account Number", "Order No"), ("66001122", "66001133", "77001122")],
+    [("Date", "Account Number", "SSN", "Check No"), ("01/02/2026", "66001122", "212345678", "100392")],
+], ids=["line", "two_in_a_row", "account_and_ssn"])
+def test_second_scrub_changes_nothing(tmp_path, rows, mode):
+    source = table_pdf(tmp_path / "in.pdf", rows, FOUR)
+    scrubbed, _ = scrub_run(tmp_path, source, mode)
+    words = all_text(scrubbed).split()
+    assert not {"70023456", "66001122", "66001133", "212345678"} & set(words)
+    assert {"99887766", "77001122", "100392"} & set(words)
+    assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
+
+
+# Scenario: 40 made-up tables: random columns, order, alignment and values.
+# Protects: every planted account and SSN is replaced, whatever the layout,
+# and a second scrub adds nothing to the dictionary.
+# A failure means some table layout still leaks numbers.
+@pytest.mark.parametrize("seed", range(40))
+def test_random_tables(tmp_path, seed):
+    rng = random.Random(seed)
+    planted = []
+
+    def account():
+        """A new account number of 8, 10 or 12 digits."""
+        length = rng.choice([8, 10, 12])
+        planted.append(str(rng.randrange(10 ** (length - 1), 10 ** length)))
+        return planted[-1]
+
+    def ssn():
+        """A plain 9-digit number that is a possible SSN."""
+        planted.append(f"2{rng.randrange(100):02d}4{rng.randrange(1, 10)}{rng.randrange(1, 10000):04d}")
+        return planted[-1]
+
+    values = {
+        "Account Number": account, "SSN": ssn,
+        "Order No": lambda: f"77{rng.randrange(10 ** 6):06d}",
+        "Amount": lambda: rng.choice(["$25.00", "1250000"]),
+        "Statement Date": lambda: f"01/{rng.randrange(1, 29):02d}/2026",
+        "Notes": lambda: rng.choice(["Transfer", "N/A", "Closed"]),
+    }
+    others = rng.sample(["Order No", "Amount", "Statement Date", "Notes"], 2)
+    # The last heading is never a number to replace (see TABLES).
+    front = ["Account Number", "SSN", others[0]]
+    rng.shuffle(front)
+    headings = [*front, others[1]]
+    rows = [headings] + [[values[h]() for h in headings] for _ in range(rng.randint(1, 8))]
+    align = "".join(rng.choice("lrc") for _ in headings)
+    columns = [50 + 130 * n + {"l": 0, "r": 90, "c": 45}[side] for n, side in enumerate(align)]
+    source = table_pdf(tmp_path / "in.pdf", rows, columns, align)
+
+    scrubbed, _ = scrub_run(tmp_path, source)
+    assert not set(planted) & set(all_text(scrubbed).split())
+    assert_second_scrub_changes_nothing(tmp_path, scrubbed)
