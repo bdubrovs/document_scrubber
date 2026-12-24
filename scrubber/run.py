@@ -16,7 +16,9 @@ DATA FLOW
     5. Save new dictionary rows (once, with a backup).
     6. Only then move the scrubbed files from staging into the output folder.
     7. Return a RunResult: one FileReport per file, where each output went,
-       and the exit code. The caller prints or shows it.
+       the suspected numbers still readable in those outputs (one entry per
+       number, whatever file it is in), and the exit code. The caller prints
+       or shows it.
 
 KEY RULES
     * Original files are never written to. The run refuses to start if an
@@ -64,8 +66,9 @@ from typing import List, Optional
 from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
 from scrubber.handlers import FileResult, handler_for, supported_extensions
 from scrubber.report import FileReport, clean, safe_error
-from scrubber.scrub import Replacement, ReviewItem, TextScrubber
+from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
+from scrubber.suspects import Sighting, Suspect, collect_suspects
 
 EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE = 0, 1, 2
 
@@ -166,6 +169,8 @@ class RunResult:
                      (failed or skipped files have no output)
     dictionary_used  True in dictionary mode
     dictionary_note  line about new dictionary rows ("" if none)
+    suspects         the suspected numbers still readable in the outputs, one
+                     entry per number. Files with no output add nothing.
     """
 
     exit_code: int
@@ -174,6 +179,7 @@ class RunResult:
     outputs: List[Optional[Path]] = field(default_factory=list)
     dictionary_used: bool = False
     dictionary_note: str = ""
+    suspects: List[Suspect] = field(default_factory=list)
 
 
 def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = None) -> RunResult:
@@ -245,12 +251,15 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
         heartbeat.stop()
         shutil.rmtree(staging, ignore_errors=True)
 
-    outputs = [settings.output_folder / job.output
-               if r.error is None and r.result is not None and not r.result.skipped else None
+    outputs = [settings.output_folder / job.output if r.copied else None
                for job, r in zip(jobs, reports)]
+    # Only files with a scrubbed copy: nothing is readable in a copy that
+    # doesn't exist.
+    suspects = collect_suspects((r.name, r.suspects) for r in reports if r.copied)
     code = EXIT_SOME_FAILED if any(r.error for r in reports) else EXIT_OK
     return RunResult(code, reports=reports, outputs=outputs,
-                     dictionary_used=dictionary is not None, dictionary_note=dictionary_note)
+                     dictionary_used=dictionary is not None, dictionary_note=dictionary_note,
+                     suspects=suspects)
 
 
 def load_dictionary(settings: Settings) -> Optional[AccountDictionary]:
@@ -268,13 +277,13 @@ class Job:
     output   where its scrubbed copy goes, relative to the output folder
              (sensitive values are removed from it by scrub_names())
     renamed  Replacements made in the file/folder names (for the report)
-    name_review  long numbers left in the names, for the review list
+    name_suspects  suspected numbers left in the names
     """
 
     source: Path
     output: Path
     renamed: List[Replacement] = field(default_factory=list)
-    name_review: List[ReviewItem] = field(default_factory=list)
+    name_suspects: List[Sighting] = field(default_factory=list)
 
 
 def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
@@ -313,9 +322,9 @@ def scrub_names(jobs: List[Job], scrubber: TextScrubber) -> None:
     """
     used = set()
     for job in jobs:
-        scrubber.start_review()
+        scrubber.start_suspects()
         job.output, job.renamed = _scrubbed_path(job.output, scrubber)
-        job.name_review, _ = scrubber.take_review()
+        job.name_suspects = scrubber.take_suspects()
         # Two names can become the same once scrubbed ("SSN 123-45-6789.csv"
         # and "SSN 234-56-7890.csv"); number the later ones " (2)", " (3)".
         base, count = job.output, 1
@@ -450,7 +459,8 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     """Scrub one file into its staging path; never raises.
 
     The report shows the scrubbed output name, and name changes are listed
-    first among the file's replacements.
+    first among the file's replacements. The same goes for suspected numbers;
+    a file that fails or is skipped has only the ones in its name.
     """
     name = str(job.output)
     target = staging / job.output
@@ -458,20 +468,21 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     if handler is None:
         return FileReport(name, FileResult(
             replacements=list(job.renamed),
-            skipped=f"unsupported file type (supported: {', '.join(supported_extensions())})"))
+            skipped=f"unsupported file type (supported: {', '.join(supported_extensions())})"),
+            suspects=job.name_suspects)
     target.parent.mkdir(parents=True, exist_ok=True)
-    scrubber.start_review()
+    scrubber.start_suspects()
     try:
         result = handler(job.source, target, scrubber)
     except Exception as exc:  # one bad file must not stop the run
         target.unlink(missing_ok=True)
-        return FileReport(name, error=f"{type(exc).__name__}: {exc}")
-    review, more = scrubber.take_review()
+        return FileReport(name, error=f"{type(exc).__name__}: {exc}", suspects=job.name_suspects)
+    content_suspects = scrubber.take_suspects()
     if result.skipped:
         target.unlink(missing_ok=True)  # nothing unscrubbed reaches the output
-        return FileReport(name, result)
+        return FileReport(name, result, suspects=job.name_suspects)
     result.replacements[:0] = job.renamed
-    return FileReport(name, result, review=job.name_review + review, review_more=more)
+    return FileReport(name, result, suspects=job.name_suspects + content_suspects)
 
 
 def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
@@ -495,7 +506,7 @@ def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
             handler(job.source, folder / f"{number}{job.source.suffix}", scrubber)
         except Exception:  # reported by the real pass
             pass
-    scrubber.start_review()  # this pass's review list is thrown away too
+    scrubber.start_suspects()  # this pass's suspected numbers are thrown away too
     shutil.rmtree(folder, ignore_errors=True)
 
 

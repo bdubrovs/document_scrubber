@@ -46,6 +46,11 @@ KEY RULES
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
+    * find_beside_lettered() runs last, once everything else is known: a value
+      with letters right after a number that was found or listed is listed
+      too, since nobody would hear of it otherwise.
+    * A PDF page can hold thousands of numbers, so the two functions above
+      never compare each one with all the others (see SpanLookup).
 """
 
 from __future__ import annotations
@@ -91,7 +96,8 @@ class Finding:
                   list         following another account in a list
                   look_alike   phone/ZIP shape in an account column (review)
                   nine_digits  9 digits with no label (possible SSN, review)
-                  beside       right after an account with only blanks (review)
+                  beside       right after a number that was found or listed
+                               (review)
                   unlabelled   long number, no context (review)
     """
 
@@ -367,6 +373,32 @@ def _continues_list(text: str, last: Optional[int], start: int,
 def _overlaps(start: int, end: int, spans: Iterable[Finding]) -> bool:
     """True if [start, end) overlaps any finding's span."""
     return any(start < f.end and f.start < end for f in spans)
+
+
+class SpanLookup:
+    """Answers questions about many findings without looking at each of them.
+
+    The start and end positions are sorted once; each question is then a
+    binary search. The findings may overlap each other.
+    """
+
+    def __init__(self, findings: Iterable[Finding]):
+        findings = list(findings)
+        self._starts = sorted(f.start for f in findings)
+        self._ends = sorted(f.end for f in findings)
+
+    def overlaps(self, start: int, end: int) -> bool:
+        """True if [start, end) overlaps any of the findings.
+
+        Of the findings that start before `end`, the ones that also end at or
+        before `start` don't touch it. If there are others, they overlap.
+        """
+        return bisect.bisect_left(self._starts, end) > bisect.bisect_right(self._ends, start)
+
+    def last_end(self, position: int) -> Optional[int]:
+        """Where the nearest finding ending at or before position ends, or None."""
+        index = bisect.bisect_right(self._ends, position) - 1
+        return self._ends[index] if index >= 0 else None
 
 
 def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
@@ -658,6 +690,30 @@ def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
             and digit_count >= LETTERED_MIN_DIGITS)
 
 
+def _lettered_kind(raw: str, is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                   min_digits: int, max_digits: int) -> str:
+    """What one LETTERED_CANDIDATE is, whatever stands around it.
+
+    Shared by find_lettered_accounts (rules 1 to 5) and find_beside_lettered,
+    so both judge a value the same way. Gives:
+      "none"   not a mix of letters and digits: a word or a plain number
+      "known"  in the dictionary
+      "date"   a date with letters in it (LETTERED_DATE)
+      "other"  one of our own IDs, or the wrong length for an account
+      "new"    could be an account number that isn't in the dictionary
+    """
+    chars = account_chars(raw)
+    if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
+        return "none"
+    if is_known(raw):
+        return "known"
+    if LETTERED_DATE.fullmatch(raw) is not None:
+        return "date"
+    if is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits):
+        return "other"
+    return "new"
+
+
 def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
     """True if an account of the other kind ends just before start, in a list.
 
@@ -784,11 +840,11 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                 chain_end = taken.end
         if _overlaps(start, end, spaced):
             continue  # part of a dictionary entry written with spaces
-        chars = account_chars(raw)
-        if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
+        kind = _lettered_kind(raw, is_known, is_id, min_digits, max_digits)
+        if kind == "none":
             continue
-        known = is_known(raw)
-        if known and len(chars) >= min_digits:
+        known = kind == "known"
+        if known and len(account_chars(raw)) >= min_digits:
             # Compute context before accepting, so the next number knows
             # whether this known number was itself labelled.
             in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
@@ -797,9 +853,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
-        is_date = not known and LETTERED_DATE.fullmatch(raw) is not None
-        if not known and not is_date and (
-                is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits)):
+        if kind == "other":
             chain_end = None
             continue
         if policy == "off" and not known:
@@ -814,7 +868,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                   and LIST_CONNECTOR.fullmatch(text[chain_end:start]) is not None)
         # Only a value with context of its own passes it on to the next.
         chain_context = bool(column_is_account_number or by_keyword)
-        if is_date:
+        if kind == "date":
             chain_end = end if by_keyword or beside else None
             continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
@@ -870,10 +924,11 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
     never listed; phone numbers and ISO dates are skipped too. Returns
     findings of kind "review".
     """
-    taken = tuple(taken)
     exclude = tuple(exclude)
-    not_numbers = [Finding(m.start(), m.end(), "other", m.group(0))
-                   for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text)]
+    # Everything a number here must not touch: replaced values, phones, dates.
+    off_limits = SpanLookup([*taken, *(
+        Finding(m.start(), m.end(), "other", m.group(0))
+        for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text))])
     found = []
     for match in ACCOUNT_CANDIDATE.finditer(text):
         start, end = match.start(), match.end()
@@ -884,10 +939,51 @@ def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterabl
         nine = bool(NINE_DIGITS.fullmatch(raw) and is_valid_ssn(digits))
         if len(digits) < min_digits and not nine:
             continue
-        if _overlaps(start, end, taken) or _overlaps(start, end, not_numbers):
+        if off_limits.overlaps(start, end):
             continue
         if exclude and keyword_before(text, start, exclude, ACCOUNT_KEYWORD_WINDOW):
             continue
         _reason = "nine_digits" if nine else "unlabelled"
         found.append(Finding(start, end, "review", raw, reason=_reason))
+    return found
+
+
+def find_beside_lettered(text: str, *, covered: Iterable[Finding],
+                         is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                         min_digits: int, max_digits: int) -> List[Finding]:
+    """Values with letters right after a number that was found or listed.
+
+    text     the (normalised) text that was scrubbed
+    covered  everything already replaced or listed in it, in any order
+    The rest is as for find_lettered_accounts.
+
+    In "Paid 66001122 11112222, EF7700113" only the first number is in the
+    dictionary. find_lettered_accounts doesn't know that the second one gets
+    listed, so the third would be neither replaced nor listed. Here a value
+    counts when only a LIST_CONNECTOR stands between it and the nearest
+    covered number before it. It then counts as covered itself, so the rest of
+    a list is followed too. A date in the list is not returned but keeps it
+    going, as in find_lettered_accounts.
+
+    Returns findings of kind "review" with reason "beside".
+    """
+    spans = SpanLookup(covered)
+    found = []
+    chain_end = -1  # where the last value taken here ends; -1 for none yet
+    for match in LETTERED_CANDIDATE.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        if spans.overlaps(start, end):
+            continue
+        # Only the nearest number before it can be next to it. It is matched in
+        # place: copying the text in between is slow when it is far away.
+        before = spans.last_end(start)
+        nearest = chain_end if before is None else max(before, chain_end)
+        if nearest < 0 or LIST_CONNECTOR.fullmatch(text, nearest, start) is None:
+            continue
+        kind = _lettered_kind(raw, is_known, is_id, min_digits, max_digits)
+        if kind in ("none", "other"):
+            continue
+        chain_end = end
+        if kind != "date":
+            found.append(Finding(start, end, "review", raw, reason="beside"))
     return found

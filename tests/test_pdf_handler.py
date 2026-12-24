@@ -411,10 +411,10 @@ def test_unsure_values_are_listed(tmp_path, scrubber):
     draw_table(document.new_page(), [("01/03/2026", "66001133", "None")], THREE)
     source = tmp_path / "in.pdf"
     document.save(source)
-    scrubber.start_review()
+    scrubber.start_suspects()
     _, result = run(tmp_path, scrubber, source)
     assert result.replacements == []
-    listed = {(item.original, item.location) for item in scrubber.take_review()[0]}
+    listed = {(item.original, item.location) for item in scrubber.take_suspects()}
     assert {("555-123-4567", "page 1"), ("66001133", "page 2")} <= listed
 
 
@@ -493,10 +493,10 @@ def test_accounts_label_before_a_row(tmp_path, scrubber):
     # The row comes first: the later pages make the numbers known.
     for name, expected in (("row", numbers[:1]), ("down", numbers), ("commas", numbers)):
         source = table_pdf(tmp_path / f"{name}.pdf", pages[name], FOUR)
-        scrubber.start_review()
+        scrubber.start_suspects()
         _, result = run(tmp_path, scrubber, source)
         assert tuple(r.original for r in result.replacements) == expected, name
-        listed = [item.original for item in scrubber.take_review()[0]]
+        listed = [item.original for item in scrubber.take_suspects()]
         assert set(numbers[1:]) <= set(listed) if name == "row" else not set(numbers) & set(listed)
 
 

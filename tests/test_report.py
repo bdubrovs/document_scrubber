@@ -97,7 +97,7 @@ def test_csv_report(tmp_path):
     reports = REPORTS + [FileReport("=HYPERLINK(1).csv", FileResult([
         Replacement("ssn", "123-45-6789", "XXX-XX-XXXX", "-x")]))]
     path = tmp_path / "r.csv"
-    write_report_csv(path, reports, show_originals=False)
+    write_report_csv(path, reports, [], show_originals=False)
     rows = list(csv.reader(path.open(encoding="utf-8")))
     assert rows[0] == ["file", "location", "type", "original", "replacement", "note"]
     assert rows[1] == ["statements.xlsx", "Sheet1!B4", "account", "******345", "ACCT1", ""]
@@ -114,7 +114,7 @@ def test_csv_report(tmp_path):
 # A failure means the file and screen disagree.
 def test_csv_report_show_originals(tmp_path):
     path = tmp_path / "r.csv"
-    write_report_csv(path, REPORTS, show_originals=True)
+    write_report_csv(path, REPORTS, [], show_originals=True)
     assert "000012345" in path.read_text()
 
 

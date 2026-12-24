@@ -89,6 +89,26 @@ def test_settings_tab_sends_only_changes():
     assert 'if (name === "settings" && changedCount() === 0) loadEdit(true);' in js
 
 
+# Scenario: the page's places for the warning and the list, and the script
+# that fills them.
+# Protects: the warning is an alert, hidden while empty; an earlier run's
+# warning and list are cleared before anything else is shown; the list has a
+# table with number, reason and place, and counts what it leaves out.
+# A failure means the page doesn't show what is still readable, or shows an
+# earlier run's.
+def test_page_shows_suspects():
+    html, js = text("index.html"), text("app.js")
+    order = [html.index(part) for part in (
+        'id="run-error"', '<p id="readable" class="error" role="alert" hidden></p>',
+        '<div id="suspects"></div>', '<div id="results"></div>')]
+    assert order == sorted(order)
+    show = js[js.index("function showResults"):js.index("function renderFile")]
+    assert show.index('$("suspects").replaceChildren();') < show.index("if (result.error)")
+    assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
+    assert '["Number", "Why", "Where"]' in show and "more, also still readable" in show
+    assert ".review" not in text("app.css") and "file.review" not in js
+
+
 # Scenario: scan each page file for the removed Quit button and its script.
 # Protects: the page offers no control the server doesn't have; Ctrl+C in
 # the terminal is the way to stop.

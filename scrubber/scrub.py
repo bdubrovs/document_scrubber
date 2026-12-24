@@ -27,10 +27,12 @@ KEY RULES
       add a finding or say what kind it is, but never undoes a known account.
     * Replacements never contain an original number, so scrubbing an
       already-scrubbed text changes nothing.
-    * While scrubbing, long numbers that were NOT replaced are collected
-      (when settings.review_numbers is on) for the "numbers to review" list.
-      The caller starts a fresh list per file (start_review) and takes it
-      when the file is done (take_review).
+    * While scrubbing, suspected account numbers that were NOT replaced are
+      collected as Sightings, each with the reason it is suspected. The caller
+      starts a fresh list per file (start_suspects) and takes it when the file
+      is done (take_suspects). Nothing is cut from it here.
+    * settings.review_numbers = no only leaves out long numbers with no label.
+      Likely accounts and possible SSNs are always collected.
 """
 
 from __future__ import annotations
@@ -38,17 +40,20 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass, replace
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_KEYWORD_WINDOW,
     SSN_KEYWORD_WINDOW,
     Finding,
+    SpanLookup,
+    account_chars,
     account_key,
     contains_keyword,
     digits_only,
     find_accounts,
     find_bare_ssns,
+    find_beside_lettered,
     find_formatted_ssns,
     find_lettered_accounts,
     find_review_numbers,
@@ -61,6 +66,7 @@ from scrubber.detectors import (
 )
 from scrubber.dictionary import AccountDictionary, looks_like_new_id
 from scrubber.settings import Settings
+from scrubber.suspects import Sighting, better_reason
 
 
 @dataclass(frozen=True)
@@ -93,22 +99,6 @@ class ColumnCell:
     start: int
     end: int
     header: str
-
-
-# Most numbers listed for review per file; the rest are only counted.
-MAX_REVIEW_PER_FILE = 200
-
-
-@dataclass(frozen=True)
-class ReviewItem:
-    """A long number left unchanged, listed so a person can check it.
-
-    original  the number as written (the report masks it before printing)
-    location  where in the file
-    """
-
-    original: str
-    location: str
 
 
 def mask_account(raw: str) -> str:
@@ -152,48 +142,64 @@ class TextScrubber:
             raise ValueError("dictionary mode needs a loaded AccountDictionary")
         self.settings = settings
         self.dictionary = dictionary if settings.mode == "dictionary" else None
-        self.start_review()
+        self.start_suspects()
 
-    # ------------------------------------------------------- review list
-    def start_review(self) -> None:
-        """Start a fresh "numbers to review" list (one per file)."""
-        self._review: List[ReviewItem] = []
-        self._review_seen = set()   # (location, account_key): each listed once
-        self._review_more = 0       # how many were over MAX_REVIEW_PER_FILE
+    # ------------------------------------------------- suspected numbers
+    def start_suspects(self) -> None:
+        """Start a fresh list of suspected numbers (one per file)."""
+        # (location, account_key) -> Sighting: each number once per place.
+        self._sightings: Dict[Tuple[str, str], Sighting] = {}
 
-    def take_review(self) -> Tuple[List[ReviewItem], int]:
-        """Return (listed items, count not listed) and start a fresh list."""
-        items, more = self._review, self._review_more
-        self.start_review()
-        return items, more
+    def take_suspects(self) -> List[Sighting]:
+        """Return the list, in the order the numbers were met, and start a fresh one."""
+        sightings = list(self._sightings.values())
+        self.start_suspects()
+        return sightings
 
-    def _collect_review(self, text: str, findings: List[Finding], location: str,
-                        column_header: str, lettered: List[Finding] = ()) -> None:
-        """Add the long numbers in text that are not being replaced.
+    def _collect(self, text: str, findings: List[Finding], listed: List[Finding],
+                 location: str, column_header: str, unlabelled: bool) -> None:
+        """Add the suspected numbers in text that are not being replaced.
 
-        lettered  account-like values with letters, found after an account
-                  keyword but not replaced (with_letters = review)
+        findings    what is being replaced in text
+        listed      suspected numbers already found by their context
+        unlabelled  also look for long numbers that have no label
         """
         s = self.settings
-        if not s.review_numbers:
-            return
-        # A column headed "Phone", "Amount", ... holds no account numbers.
-        if column_header and contains_keyword(column_header, s.exclude_keywords):
-            return
         normalised = normalize_separators(text)
-        items = find_review_numbers(normalised, taken=findings,
-                                    exclude=s.exclude_keywords, min_digits=s.min_digits)
-        items = sorted(items + list(lettered), key=lambda f: f.start)
-        for item in items:
-            # 000123456 and 123456 are the same number: list it once.
-            key = (location, account_key(item.text))
-            if key in self._review_seen:
-                continue  # e.g. Word reads tracked-change paragraphs twice
-            self._review_seen.add(key)
-            if len(self._review) < MAX_REVIEW_PER_FILE:
-                self._review.append(ReviewItem(text[item.start:item.end], location))
-            else:
-                self._review_more += 1
+        suspected = list(listed)
+        # A column headed "Phone", "Amount", ... holds no account numbers.
+        excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
+        if unlabelled and not excluded:
+            taken = SpanLookup(listed)
+            suspected += [
+                f for f in find_review_numbers(normalised, taken=findings,
+                                               exclude=s.exclude_keywords, min_digits=s.min_digits)
+                if not taken.overlaps(f.start, f.end)
+                and (s.review_numbers or f.reason != "unlabelled")]
+        # Last, because it needs to know every number replaced or listed.
+        if s.with_letters in ("review", "keyword") and not excluded:
+            suspected += find_beside_lettered(
+                normalised, covered=findings + suspected, is_known=self._is_known,
+                is_id=self._is_id, min_digits=s.min_digits, max_digits=s.max_digits)
+        for item in sorted(suspected, key=lambda f: f.start):
+            self._add_sighting(Sighting(text[item.start:item.end], location, item.reason))
+
+    def _add_sighting(self, new: Sighting) -> None:
+        """Add one suspected number, or merge it into the same one in that place.
+
+        A number can come up twice in one place: Word reads a paragraph with
+        tracked changes in several views, and everything on a PDF page is in
+        the place "page 1". Then the best reason is kept, so a label further
+        down the page counts, and the longest form, so leading zeros survive.
+        """
+        # 000123456 and 123456 are the same number.
+        key = (new.location, account_key(new.original))
+        old = self._sightings.get(key)
+        if old is not None:
+            longer = len(account_chars(new.original)) > len(account_chars(old.original))
+            new = Sighting(new.original if longer else old.original, old.location,
+                           better_reason(old.reason, new.reason))
+        self._sightings[key] = new
 
     def _is_known(self, number: str) -> bool:
         return self.dictionary is not None and self.dictionary.is_known(number)
@@ -462,7 +468,8 @@ class TextScrubber:
 
     def plan(self, text: str, location: str, column_header: str = "",
              columns: Sequence[ColumnCell] = (),
-             cell_starts: Sequence[int] = ()) -> List[Tuple[int, int, str, Replacement]]:
+             cell_starts: Sequence[int] = (),
+             unlabelled: bool = True) -> List[Tuple[int, int, str, Replacement]]:
         """Decide every replacement in text without changing it.
 
         Returns (start, end, new_text, Replacement) per finding, in reading
@@ -473,15 +480,15 @@ class TextScrubber:
         columns      table cells in text with a heading above them (PDF pages)
         cell_starts  sorted positions where a cell starts a new column; a
                      space there doesn't continue a list
+        unlabelled   False to not collect long numbers that have no label
         """
         if not text:
             return []
         planned = []
-        findings, lettered_review = self._find(text, column_header, cell_starts)
+        findings, listed = self._find(text, column_header, cell_starts)
         if columns:
-            findings, lettered_review = self._add_columns(
-                text, findings, lettered_review, columns)
-        self._collect_review(text, findings, location, column_header, lettered_review)
+            findings, listed = self._add_columns(text, findings, listed, columns)
+        self._collect(text, findings, listed, location, column_header, unlabelled)
         # Reading order, so new IDs are numbered in the order a person
         # reading the document would meet them.
         for finding in findings:

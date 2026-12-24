@@ -157,16 +157,16 @@ def test_lookalike_separators(scrubber, text, original):
 
 
 def plan_cells(scrubber, text, headers):
-    """Plan a page text with headed cells; return ([(kind, original)], review).
+    """Plan a page text with headed cells; return ([(kind, original)], listed).
 
     headers  {cell text: heading above it}; each cell text is in text once
     """
     cells = [ColumnCell(text.index(value), text.index(value) + len(value), header)
              for value, header in headers.items()]
-    scrubber.start_review()
+    scrubber.start_suspects()
     records = [record for *_, record in scrubber.plan(text, "page 1", columns=cells)]
     return ([(r.kind, r.original) for r in records],
-            [item.original for item in scrubber.take_review()[0]])
+            [s.original for s in scrubber.take_suspects()])
 
 
 # Scenario: one page text holding a labelled account, a known account, a new
@@ -236,7 +236,7 @@ def test_cell_starts_end_a_list(make_settings, dictionary_path, first, second):
 # labelled list is only half replaced.
 def test_number_beside_known_account_is_listed(scrubber):
     assert scrubber.scrub("Paid 000012345 77001133", "B2")[0] == "Paid ACCT1 77001133"
-    assert [item.original for item in scrubber.take_review()[0]] == ["77001133"]
+    assert [s.original for s in scrubber.take_suspects()] == ["77001133"]
     assert scrubber.scrub("Accounts 000012345 77001133", "B3")[0] == "Accounts ACCT1 ACCT4"
 
 

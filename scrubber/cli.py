@@ -10,7 +10,8 @@ DATA FLOW
     2. run_scrub() does the run: dictionary, discovery pass, names, path
        checks, scrubbing into staging, dictionary save, publishing (see
        run.py for each step).
-    3. Print the report (and write --report CSV if asked).
+    3. Print the report, with the suspected numbers that are still readable
+       (and write --report CSV if asked).
 
 KEY RULES
     * All the safety rules (originals never written, protected paths,
@@ -63,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="print full original numbers in the report (masked otherwise); "
                              "--no-show-originals masks them even if settings.ini says yes")
     parser.add_argument("--report", type=Path, help="also write the report to this CSV file")
-    parser.add_argument("--quiet", action="store_true", help="print only failures and the summary")
+    parser.add_argument("--quiet", action="store_true", help="print only failures, the summary and warnings")
     return parser
 
 
@@ -94,10 +95,10 @@ def main(argv: Optional[List[str]] = None) -> int:
               + (f"(dictionary: {settings.dictionary})" if result.dictionary_used else "(mode: last3)"))
     print(format_report(result.reports, header=header, output_folder=str(settings.output_folder),
                         show_originals=settings.show_originals, quiet=args.quiet,
-                        dictionary_note=result.dictionary_note))
+                        dictionary_note=result.dictionary_note, suspects=result.suspects))
     if args.report:
         try:
-            write_report_csv(args.report, result.reports, settings.show_originals)
+            write_report_csv(args.report, result.reports, result.suspects, settings.show_originals)
         except OSError as exc:
             # Checked up front, but the folder could vanish during the run.
             # The scrubbed files are already published, so this is exit 1.

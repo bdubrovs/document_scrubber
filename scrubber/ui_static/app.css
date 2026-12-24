@@ -122,8 +122,8 @@ th { color: var(--muted); font-weight: 600; }
 td.num { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
 .new { color: var(--ok); font-size: 0.85em; }
 .warnings { color: var(--warn); margin: 6px 0; padding-left: 20px; }
-.review h4 { margin: 10px 0 2px; font-size: 0.95em; }
-.review p { color: var(--muted); font-size: 0.9em; }
+.suspects h4 { margin: 10px 0 2px; font-size: 0.95em; }
+.suspects p { color: var(--muted); font-size: 0.9em; }
 
 /* Tabs (Scrub / Settings) */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }

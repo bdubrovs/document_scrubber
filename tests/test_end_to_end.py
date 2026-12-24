@@ -845,7 +845,8 @@ def test_page_session_end_to_end(corpus, page):
     assert result["exit_code"] == 0
     assert [f["status"] for f in result["files"]] == ["ok"] * len(files)
     assert leaks(json.dumps(result), corpus.sensitive) == []
-    assert any(f["review"] for f in result["files"])  # order numbers listed for review
+    assert result["suspects"]["unsure"]["total"]  # the order numbers are listed
+    assert result["readable_note"]
 
     downloads = corpus.root / "downloaded"
     downloads.mkdir()

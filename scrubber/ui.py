@@ -19,8 +19,9 @@ DATA FLOW
        share). run_scrub() scrubs exactly the files of that batch into the
        output folder, then the copies are deleted. Your original files are
        never touched at all.
-    4. The page shows each file's replacements (masked unless "show
-       originals"), warnings, failures and numbers to review, and offers each
+    4. The page shows a warning and one list of the suspected numbers still
+       readable in the copies, then each file's replacements, warnings and
+       failures (numbers masked unless "show originals"), and offers each
        output for download (GET /api/download/<run ID>/<n>).
     5. The Settings tab reads every setting as written in the settings file
        (GET /api/settings/edit) and saves changes (POST /api/settings/save),
@@ -62,6 +63,8 @@ KEY RULES (security)
     * Request lines are not logged (they carry the secret), and unexpected
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
+    * Suspected numbers reach the page masked, like replaced ones. The key
+      they are matched by is the full number, so it is never sent.
 """
 
 from __future__ import annotations
@@ -84,7 +87,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from scrubber.handlers import supported_extensions
-from scrubber.report import clean, safe_error, shown_original, shown_review
+from scrubber.report import clean, readable_note, safe_error, shown_number, shown_original
 from scrubber.run import (
     EXIT_NOTHING_DONE,
     UPLOAD_PREFIX,
@@ -105,6 +108,7 @@ from scrubber.settings import (
     save_settings,
     setting_defaults,
 )
+from scrubber.suspects import GROUPS, REASON_TEXT, Suspect, in_group
 
 HOST = "127.0.0.1"
 MAX_FILE_BYTES = 200 * 1024 * 1024
@@ -112,6 +116,8 @@ MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
+PAGE_ROWS = 1000              # suspected numbers sent to the page per group
+PAGE_PLACES = 5               # places sent for one of them
 CHUNK = 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 60
 TOKEN_HEADER = "X-Scrubber-Token"
@@ -273,14 +279,26 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
+def _suspect_json(suspect: Suspect, show_originals: bool) -> Dict:
+    """One suspected number for the page: masked, why it is listed, and where."""
+    places = suspect.places[:PAGE_PLACES]
+    return {"number": shown_number(suspect.number, show_originals),
+            "why": REASON_TEXT[suspect.reason],
+            "places": [{"file": clean(name), "where": clean(location)} for name, location in places],
+            "more_places": suspect.count - len(places)}
+
+
 def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                 run_id: Optional[str] = None) -> Dict:
-    """A run's results in the shape the page shows them (all text cleaned)."""
+    """A run's results in the shape the page shows them (all text cleaned).
+
+    "suspects" has every group, each with its total and at most PAGE_ROWS
+    items; the page says how many more there are.
+    """
     files = []
     for index, report in enumerate(result.reports):
         entry = {"name": clean(report.name), "status": "ok", "message": "",
-                 "replacements": [], "warnings": [], "review": [], "review_more": 0,
-                 "download": None}
+                 "replacements": [], "warnings": [], "download": None}
         if report.error is not None:
             entry.update(status="failed", message=safe_error(report.error))
         elif report.result.skipped:
@@ -292,13 +310,16 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                  "replacement": clean(r.replacement), "new": r.new_id}
                 for r in report.result.replacements]
             entry["warnings"] = [clean(w) for w in report.result.warnings]
-            entry["review"] = [{"location": clean(i.location), "number": shown_review(i, show_originals)}
-                               for i in report.review]
-            entry["review_more"] = report.review_more
             if result.outputs[index] is not None:
                 entry["download"] = index
         files.append(entry)
+    suspects = {}
+    for group in GROUPS:
+        members = in_group(result.suspects, group)
+        suspects[group] = {"total": len(members),
+                           "items": [_suspect_json(s, show_originals) for s in members[:PAGE_ROWS]]}
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
+            "readable_note": readable_note(result.suspects), "suspects": suspects,
             "dictionary_note": clean(result.dictionary_note),
             "output_folder": clean(str(output_folder)), "show_originals": show_originals,
             "run": run_id}

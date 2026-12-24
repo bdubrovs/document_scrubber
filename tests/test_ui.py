@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import tempfile
 import threading
 import urllib.parse
@@ -25,6 +26,8 @@ import pytest
 
 from scrubber import run as run_module
 from scrubber import ui
+from scrubber.run import RunResult
+from scrubber.suspects import Sighting, collect_suspects
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
 CSV = b"Name,SSN,Account Number,Ref\nAnn,123-45-6789,000012345,98765432\nBob,234-56-7890,44556677,11\n"
@@ -260,7 +263,7 @@ def test_bad_settings_shown(page):
 
 # Scenario: upload a CSV and an unsupported file, then run.
 # Protects: the full flow: scrubbed output in the output folder, new
-# dictionary row, masked results, numbers to review, skipped file, and the
+# dictionary row, masked results, suspected numbers, skipped file, and the
 # uploaded copies deleted.
 # A failure means the page gives different results from the command line,
 # or keeps copies of the originals.
@@ -281,13 +284,72 @@ def test_upload_and_run(page):
     assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX", "ACCT4"]
     assert csv_result["replacements"][3]["new"] is True
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
-    assert csv_result["review"] == [{"location": "row 2, column D (Ref)", "number": "*****432"}]
+    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
+    assert data["suspects"]["unsure"] == {"total": 1, "items": [
+        {"number": "*****432", "why": "long number with no label", "more_places": 0,
+         "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}]}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert "1 new row" in data["dictionary_note"]
     assert "123-45-6789" not in json.dumps(data)
     assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
     assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
+
+
+def readable_text(data):
+    """All text in a JSON answer with every separator taken out.
+
+    So "8765-4321" can't hide a full number from a search.
+    """
+    return re.sub(r"[-_ /]", "", json.dumps(data))
+
+
+# Scenario: a page run whose files hold a suspected number of each group, one
+# of them in seven places; run masked, then with originals shown.
+# Protects: the results have the warning and, for every group, a total and
+# items with exactly the masked number, the reason and the first five places;
+# no full number is anywhere in the answer.
+# A failure means the page can't show what is still readable, or full account
+# numbers reach the browser.
+def test_suspects_in_results(page):
+    files = {"a.csv": "Note\nAccount AB7654321\n234567890\n" + "ref 99887766\n" * 7}
+
+    def run(**options):
+        """Upload the files and run; return the results."""
+        page.new_batch()
+        for name, text in files.items():
+            page.upload(name, text.encode())
+        return page.run(**options)[1]
+
+    data = run()
+    assert data["readable_note"] == ("WARNING: 1 likely account number and 1 possible SSN are "
+                                     "STILL READABLE in the scrubbed copies.")
+    where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
+    assert data["suspects"] == {
+        "likely": {"total": 1, "items": [{
+            "number": "******321", "why": "after an account word", "places": where[:1], "more_places": 0}]},
+        "possible_ssn": {"total": 1, "items": [{
+            "number": "******890", "why": "9 digits with no label", "places": where[1:2], "more_places": 0}]},
+        "unsure": {"total": 1, "items": [{
+            "number": "*****766", "why": "long number with no label", "places": where[2:7],
+            "more_places": 2}]}}
+    for number in ("AB7654321", "7654321", "234567890", "99887766"):
+        assert number not in readable_text(data), number
+    assert run(show_originals=True)["suspects"]["likely"]["items"][0]["number"] == "AB7654321"
+
+
+# Scenario: more suspected numbers in a group than the page is sent.
+# Protects: the items stop at PAGE_ROWS and the total still counts them all;
+# with nothing suspected the groups are there and empty, with no note.
+# A failure means the page hides numbers in silence, or its script breaks.
+def test_suspects_limited_with_total():
+    many = collect_suspects([("a.csv", [Sighting(str(10000000 + n), "x", "column")
+                                        for n in range(ui.PAGE_ROWS + 2)])])
+    group = ui.result_json(RunResult(0, suspects=many), False, Path("out"))["suspects"]["likely"]
+    assert group["total"] == ui.PAGE_ROWS + 2 and len(group["items"]) == ui.PAGE_ROWS
+    empty = ui.result_json(RunResult(2, error="x"), False, Path("out"))
+    assert empty["readable_note"] == ""
+    assert empty["suspects"] == {g: {"total": 0, "items": []} for g in ("likely", "possible_ssn", "unsure")}
 
 
 # Scenario: this run's options: last-3-digits mode and show originals.

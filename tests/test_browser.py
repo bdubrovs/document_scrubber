@@ -110,9 +110,9 @@ def tab(browser, server):
 # download every result, then press Ctrl+C in the page's terminal with the
 # browser still open.
 # Protects: the whole job works in this browser; downloads are the saved
-# files and hold no planted number; the page shows masked numbers only, asks
-# nothing of any other address and has no Quit button; Ctrl+C stops it and
-# leaves no uploaded copies or work folders.
+# files and hold no planted number; the page says what is still readable,
+# shows masked numbers only, asks nothing of any other address and has no
+# Quit button; Ctrl+C stops it and leaves no uploaded copies or work folders.
 # A failure means the page doesn't work for people using this browser, or
 # leaves sensitive copies behind.
 def test_scrub_download_and_stop(corpus, server, tab):
@@ -128,6 +128,9 @@ def test_scrub_download_and_stop(corpus, server, tab):
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results .status.ok").count() == len(files)
+    # What is still readable is said in an alert and listed in a table.
+    assert "left unchanged" in tab.locator("#readable").inner_text()
+    assert tab.locator("#suspects td.num").count() > 0
     assert leaks(tab.content(), corpus.sensitive) == []
     assert "quit" not in tab.locator("body").inner_text().lower()
 

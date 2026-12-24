@@ -3,7 +3,8 @@
 
   Flow: load settings -> user picks files -> Scrub: check sizes against the
   server's limits, start a batch (the server returns its ID), upload each
-  file with that ID, ask for a run with the ID -> show the results.
+  file with that ID, ask for a run with the ID -> show the results: a warning
+  and one list of suspected numbers still readable, then each file.
 
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
@@ -174,22 +175,24 @@ function showResults(result) {
   $("results-section").hidden = false;
   const box = $("results");
   box.replaceChildren();
+  // Never leave an earlier run's warning or list standing.
+  $("suspects").replaceChildren();
+  $("readable").textContent = result.readable_note;
+  $("readable").hidden = !result.readable_note;
   if (result.error) {
     $("run-error").textContent = result.error;
     $("run-error").hidden = false;
     $("summary").textContent = "Nothing was written.";
     return;
   }
-  let ssn = 0, accounts = 0, review = 0, failed = 0, skipped = 0;
+  let ssn = 0, accounts = 0, failed = 0, skipped = 0;
   for (const file of result.files) {
     for (const r of file.replacements) (r.kind === "ssn" ? ssn++ : accounts++);
-    review += file.review.length + file.review_more;
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
     box.append(renderFile(file, result.run));
   }
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
-  if (review) parts.push(`${plural(review, "long number")} to review`);
   if (skipped) parts.push(`${skipped} skipped`);
   if (failed) parts.push(`${failed} failed`);
   const summary = $("summary");
@@ -197,6 +200,39 @@ function showResults(result) {
   summary.append(el("span", `Saved in ${result.output_folder}.`));
   if (result.dictionary_note) summary.append(el("br"), el("span", result.dictionary_note));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
+  renderSuspects(result.suspects);
+}
+
+// The groups of suspected numbers, in the order they are shown.
+const SUSPECT_GROUPS = [["likely", "Likely accounts"], ["possible_ssn", "Possible SSNs"], ["unsure", "Unsure"]];
+
+// Draw one table per group that has numbers. suspects: {group: {total, items}};
+// the server sends only the first items of a very long group, so say how many
+// more there are.
+function renderSuspects(suspects) {
+  const groups = SUSPECT_GROUPS.filter(([key]) => suspects[key].total > 0);
+  if (!groups.length) return;
+  const box = el("div", null, "suspects");
+  box.append(el("h3", "Suspected account numbers: not replaced"),
+             el("p", "If any is an account number, add it to the dictionary and scrub again."));
+  for (const [key, title] of groups) {
+    const { total, items } = suspects[key];
+    box.append(el("h4", `${title} (${total})`));
+    const table = el("table");
+    const header = el("tr");
+    ["Number", "Why", "Where"].forEach((h) => header.append(el("th", h)));
+    table.append(header);
+    for (const item of items) {
+      let where = item.places.map((p) => `${p.file}: ${p.where}`).join("; ");
+      if (item.more_places) where += ` (+${plural(item.more_places, "more place")})`;
+      const row = el("tr");
+      row.append(el("td", item.number, "num"), el("td", item.why), el("td", where));
+      table.append(row);
+    }
+    box.append(table);
+    if (total > items.length) box.append(el("p", `…and ${total - items.length} more, also still readable`));
+  }
+  $("suspects").append(box);
 }
 
 // run: the run's ID; download links name it, so they stop working (404)
@@ -235,23 +271,6 @@ function renderFile(file, run) {
     const list = el("ul", null, "warnings");
     file.warnings.forEach((w) => list.append(el("li", w)));
     section.append(list);
-  }
-  if (file.review.length || file.review_more) {
-    const review = el("div", null, "review");
-    review.append(el("h4", "Numbers to review"),
-                  el("p", "Left unchanged. If any is an account number, add it to the dictionary (or add its label to the keywords in settings) and scrub again."));
-    const table = el("table");
-    const header = el("tr");
-    ["Where", "Number"].forEach((h) => header.append(el("th", h)));
-    table.append(header);
-    for (const item of file.review) {
-      const row = el("tr");
-      row.append(el("td", item.location), el("td", item.number, "num"));
-      table.append(row);
-    }
-    review.append(table);
-    if (file.review_more) review.append(el("p", `…and ${file.review_more} more.`));
-    section.append(review);
   }
   return section;
 }

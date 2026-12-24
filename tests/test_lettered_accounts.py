@@ -27,6 +27,7 @@ from scrubber.handlers.csv_handler import scrub_csv
 from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber, mask_account
 from scrubber.settings import SettingsError, load_settings
+from scrubber.suspects import Sighting
 from tests.conftest import write_dictionary
 
 KEYWORDS = ("account", "acct", "a/c", "routing")
@@ -195,17 +196,16 @@ def test_older_style_ids_in_file_not_rescrubbed(make_settings, tmp_path):
 
 
 # Scenario: review mode with a lettered value after "account".
-# Protects: it is listed for review and not replaced; with review_numbers
-# off it is simply left alone.
+# Protects: it is listed and not replaced, also with review_numbers off: that
+# setting only leaves out numbers with no label.
 # A failure means guesses are replaced, or go unseen.
 def test_review_mode_lists(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
     assert s.scrub("Account AB7654321", "C1") == ("Account AB7654321", [])
-    items, more = s.take_review()
-    assert [(i.original, i.location) for i in items] == [("AB7654321", "C1")]
+    assert s.take_suspects() == [Sighting("AB7654321", "C1", "label")]
     quiet = make(make_settings, lettered_dictionary, review_numbers=False)
     quiet.scrub("Account AB7654321", "C1")
-    assert quiet.take_review() == ([], 0)
+    assert quiet.take_suspects() == [Sighting("AB7654321", "C1", "label")]
 
 
 # Scenario: last3 mode with no dictionary.
@@ -329,7 +329,7 @@ def test_mixed_list(make_settings, lettered_dictionary):
     text = "Accounts: 12345678, AB1234567 and CD7654321"
     s = make(make_settings, lettered_dictionary)
     assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, AB1234567 and CD7654321"
-    assert [i.original for i in s.take_review()[0]] == ["AB1234567", "CD7654321"]
+    assert [i.original for i in s.take_suspects()] == ["AB1234567", "CD7654321"]
     s = make(make_settings, lettered_dictionary, with_letters="keyword")
     assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, ACCT4 and ACCT5"
     assert s.scrub("000012345 INV20240115", "A2")[0] == "ACCT1 INV20240115"
