@@ -7,7 +7,8 @@ WHERE IT SITS
     This is the only place that decides what replaces what.
 
 DATA FLOW
-    text, location, optional column header
+    text, location, optional column header (or, for a PDF page, the table
+    cells found under a heading: ColumnCell)
       -> detectors.py finds SSNs and account numbers
       -> each finding gets its replacement:
            SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
@@ -21,6 +22,9 @@ KEY RULES
     * Priority when two rules want the same digits: a formatted SSN first,
       then a number already in the dictionary, then a plain keyword-marked
       SSN, then a new account number.
+    * A PDF page is read as one text, and its table cells are then looked at
+      once more on their own, with the heading printed above them. A cell can
+      add a finding or say what kind it is, but never undoes a known account.
     * Replacements never contain an original number, so scrubbing an
       already-scrubbed text changes nothing.
     * While scrubbing, long numbers that were NOT replaced are collected
@@ -31,9 +35,10 @@ KEY RULES
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass, replace
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 from scrubber.detectors import (
     Finding,
@@ -46,6 +51,7 @@ from scrubber.detectors import (
     find_lettered_accounts,
     find_review_numbers,
     is_account_number_header,
+    is_phone_or_zip,
     normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary, looks_like_new_id
@@ -68,6 +74,20 @@ class Replacement:
     replacement: str
     location: str
     new_id: bool = False
+
+
+@dataclass(frozen=True)
+class ColumnCell:
+    """One table cell on a PDF page that has a heading above it.
+
+    start, end  where the cell's text is in the page text
+    header      the heading ("Account Number"), judged like the header of a
+                spreadsheet column
+    """
+
+    start: int
+    end: int
+    header: str
 
 
 # Most numbers listed for review per file; the rest are only counted.
@@ -202,8 +222,12 @@ class TextScrubber:
         """
         return self._find(text, column_header)[0]
 
-    def _find(self, text: str, column_header: str = "") -> Tuple[List[Finding], List[Finding]]:
-        """find(), plus the values with letters to list for review."""
+    def _find(self, text: str, column_header: str = "",
+              cell_starts: Sequence[int] = ()) -> Tuple[List[Finding], List[Finding]]:
+        """find(), plus the values with letters to list for review.
+
+        cell_starts  where table cells start in text (PDF pages only)
+        """
         s = self.settings
         original = text
         # Detect on a copy with look-alike dashes/spaces made plain. It has the
@@ -221,10 +245,10 @@ class TextScrubber:
             text, keywords=s.account_keywords, exclude=s.exclude_keywords,
             min_digits=s.min_digits, max_digits=s.max_digits,
             is_known=self._is_known, column_is_account=column_is_account,
-            skip=formatted)
+            skip=formatted, cell_starts=cell_starts)
         # 2a. Digits-only numbers that follow one with letters in a list
         #     ("Accounts: AB1234567, 12345678").
-        accounts = self._extend_lists(text, accounts, formatted)
+        accounts = self._extend_lists(text, accounts, formatted, cell_starts)
         # 2b. Account numbers with letters (AB1234567).
         lettered, lettered_review = find_lettered_accounts(
             text, keywords=s.account_keywords, exclude=s.exclude_keywords,
@@ -232,7 +256,7 @@ class TextScrubber:
             is_known=self._is_known, is_id=self._is_id, policy=s.with_letters,
             column_is_account_number=bool(column_header) and is_account_number_header(
                 column_header, s.account_keywords, s.exclude_keywords),
-            digit_accounts=accounts)
+            digit_accounts=accounts, cell_starts=cell_starts)
         # A dictionary entry written with a space ("AB 1234567") can cover a
         # digits-only finding ("1234567"): the whole entry wins. An SSN
         # still wins over both.
@@ -253,12 +277,55 @@ class TextScrubber:
         return ([replace(f, text=original[f.start:f.end]) for f in findings],
                 [replace(f, text=original[f.start:f.end]) for f in review])
 
+    def _add_columns(self, text: str, findings: List[Finding], review: List[Finding],
+                     columns: Sequence[ColumnCell]) -> Tuple[List[Finding], List[Finding]]:
+        """Add what the headings above table cells say to a page's findings.
+
+        findings  what the page text gave, in order, with no overlaps
+        review    the values with letters to list for review
+        columns   the cells with a heading above them; they never overlap
+
+        Each cell is scrubbed on its own, so its value can't start a list
+        that runs into the next column. Returns new (findings, review).
+        """
+        starts = [f.start for f in findings]
+        added: List[Finding] = []
+        replaced = set()  # indexes of page findings a cell's finding stands in for
+        review = list(review)
+        for cell in columns:
+            value = text[cell.start:cell.end]
+            if is_phone_or_zip(normalize_separators(value)):
+                # Could be an account written that way: a person decides.
+                found, listed = [], [Finding(0, len(value), "review", value)]
+            else:
+                found, listed = self._find(value, cell.header)
+            review.extend(_moved(r, cell.start) for r in listed)
+            for finding in (_moved(f, cell.start) for f in found):
+                # The page findings this one touches: from the last that
+                # starts at or before it, to the last that starts inside it.
+                first = max(bisect.bisect_right(starts, finding.start) - 1, 0)
+                last = bisect.bisect_left(starts, finding.end)
+                touched = [i for i in range(first, last)
+                           if _overlaps_any(finding, [findings[i]])]
+                # A known account stays as it is, and so does a finding that
+                # reaches outside this value.
+                if any(findings[i].known or findings[i].start < finding.start
+                       or findings[i].end > finding.end for i in touched):
+                    continue
+                replaced.update(touched)
+                added.append(finding)
+        kept = [f for i, f in enumerate(findings) if i not in replaced]
+        result = sorted(kept + added, key=lambda f: f.start)
+        return result, [r for r in review if not _overlaps_any(r, result)]
+
     def _extend_lists(self, text: str, accounts: List[Finding],
-                      formatted: List[Finding]) -> List[Finding]:
+                      formatted: List[Finding],
+                      cell_starts: Sequence[int] = ()) -> List[Finding]:
         """Add the digits-only accounts reached through one with letters.
 
-        accounts   the digits-only accounts found so far
-        formatted  formatted SSNs, never matched again
+        accounts     the digits-only accounts found so far
+        formatted    formatted SSNs, never matched again
+        cell_starts  as for _find
 
         In "Accounts: AB1234567, 12345678" the keyword is too far back for
         the second number, so it counts only because it follows the first.
@@ -273,14 +340,14 @@ class TextScrubber:
                 text, keywords=s.account_keywords, exclude=s.exclude_keywords,
                 min_digits=s.min_digits, max_digits=s.max_digits,
                 is_known=self._is_known, is_id=self._is_id, policy="keyword",
-                digit_accounts=accounts)
+                digit_accounts=accounts, cell_starts=cell_starts)
             if not lettered:
                 return accounts
             longer = find_accounts(
                 text, keywords=s.account_keywords, exclude=s.exclude_keywords,
                 min_digits=s.min_digits, max_digits=s.max_digits,
                 is_known=self._is_known, skip=formatted,
-                lettered_ends=sorted(f.end for f in lettered))
+                lettered_ends=sorted(f.end for f in lettered), cell_starts=cell_starts)
             added = [f for f in longer if not _overlaps_any(f, accounts)]
             if not added:
                 return accounts
@@ -294,18 +361,27 @@ class TextScrubber:
             return mask_account(finding.text), False
         return self.dictionary.id_for(finding.text)
 
-    def plan(self, text: str, location: str, column_header: str = "") -> List[Tuple[int, int, str, Replacement]]:
+    def plan(self, text: str, location: str, column_header: str = "",
+             columns: Sequence[ColumnCell] = (),
+             cell_starts: Sequence[int] = ()) -> List[Tuple[int, int, str, Replacement]]:
         """Decide every replacement in text without changing it.
 
         Returns (start, end, new_text, Replacement) per finding, in reading
         order. Handlers whose text is split into pieces (Word runs, PDF
         characters) use this to place each replacement themselves; everyone
         else uses scrub().
+
+        columns      table cells in text with a heading above them (PDF pages)
+        cell_starts  sorted positions where a cell starts that has another
+                     to its left; a space there doesn't continue a list
         """
         if not text:
             return []
         planned = []
-        findings, lettered_review = self._find(text, column_header)
+        findings, lettered_review = self._find(text, column_header, cell_starts)
+        if columns:
+            findings, lettered_review = self._add_columns(
+                text, findings, lettered_review, columns)
         self._collect_review(text, findings, location, column_header, lettered_review)
         # Reading order, so new IDs are numbered in the order a person
         # reading the document would meet them.
@@ -329,6 +405,11 @@ class TextScrubber:
         for start, end, new_text, _ in reversed(planned):
             result = result[:start] + new_text + result[end:]
         return result, [record for *_, record in planned]
+
+
+def _moved(finding: Finding, by: int) -> Finding:
+    """The same finding, its position counted from by characters earlier."""
+    return replace(finding, start=finding.start + by, end=finding.end + by)
 
 
 def _overlaps_any(finding: Finding, others: List[Finding]) -> bool:

@@ -13,7 +13,7 @@ from __future__ import annotations
 import pytest
 
 from scrubber.dictionary import AccountDictionary
-from scrubber.scrub import TextScrubber, mask_account, mask_ssn
+from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
 
 
 @pytest.fixture
@@ -154,3 +154,75 @@ def test_lookalike_separators(scrubber, text, original):
     out, records = scrubber.scrub(text, "x")
     assert out == "SSN XXX-XX-XXXX"
     assert records[0].original == original
+
+
+def plan_cells(scrubber, text, headers):
+    """Plan a page text with headed cells; return ([(kind, original)], review).
+
+    headers  {cell text: heading above it}; each cell text is in text once
+    """
+    cells = [ColumnCell(text.index(value), text.index(value) + len(value), header)
+             for value, header in headers.items()]
+    scrubber.start_review()
+    records = [record for *_, record in scrubber.plan(text, "page 1", columns=cells)]
+    return ([(r.kind, r.original) for r in records],
+            [item.original for item in scrubber.take_review()[0]])
+
+
+# Scenario: one page text holding a labelled account, a known account, a new
+# account and a plain SSN; headings are known for the last two cells only.
+# Protects: headed cells are added to what the page text already gave.
+# A failure means a table on a page hides the labelled numbers around it.
+def test_columns_add_to_page_findings(scrubber):
+    text = "acct 87654321\nPaid 000012345\nNotes 66001122 Closed 212345678"
+    found, review = plan_cells(scrubber, text, {"66001122": "Account Number", "212345678": "SSN"})
+    assert found == [("account", "87654321"), ("account", "000012345"),
+                     ("account", "66001122"), ("ssn", "212345678")]
+    assert review == []
+
+
+# Scenario: the page text and the heading above a cell disagree on its kind:
+# "Account" is the nearest word, "SSN" is the heading.
+# Protects: the heading wins for a new number; a known account stays one.
+# A failure means an SSN is written into the dictionary as an account.
+def test_column_decides_kind(scrubber):
+    assert plan_cells(scrubber, "Account 212345678", {"212345678": "SSN"})[0] == [("ssn", "212345678")]
+    assert scrubber.dictionary.new_rows == []
+    assert plan_cells(scrubber, "Paid 000012345", {"000012345": "SSN"})[0] == [("account", "000012345")]
+
+
+# Scenario: a phone number, a ZIP+4 and a dashed date under "Account Number".
+# Protects: phone- and ZIP-shaped values are listed for a person to check;
+# a date is not replaced.
+# A failure means look-alikes in a mixed column get account IDs.
+def test_column_look_alikes(scrubber):
+    for value in ("555-123-4567", "12345-6789"):
+        assert plan_cells(scrubber, f"Note {value}", {value: "Account Number"}) == ([], [value])
+    assert plan_cells(scrubber, "Note 2026-01-15", {"2026-01-15": "Account Number"})[0] == []
+
+
+# Scenario: a cell that is only part of a number the page text already found.
+# Protects: findings never overlap; the longer one from the page stays.
+# A failure means a number is replaced twice, or half of it is left.
+def test_column_never_cuts_a_finding(scrubber):
+    text = "Account 1234 5678 9012 3456"
+    assert plan_cells(scrubber, text, {"5678 9012": "Account Number"})[0] == [
+        ("account", "1234 5678 9012 3456")]
+
+
+# Scenario: two numbers after "Account", in one cell and in two.
+# Protects: a space between two cells of a row doesn't make a list, for
+# digits-only numbers and ones with letters; within a cell it still does.
+# A failure means the order number next to an account is replaced.
+@pytest.mark.parametrize("first, second", [("66001122", "77001133"), ("AB7654321", "CD7654321")])
+def test_cell_starts_end_a_list(make_settings, dictionary_path, first, second):
+    text = f"Account {first} {second}"
+    # No cells; a cell starting at the second number; one at the first only.
+    for cell_starts, expected in (((), [first, second]),
+                                  ((text.index(second),), [first]),
+                                  ((text.index(first),), [first, second])):
+        # A fresh dictionary each time, so neither number is known already.
+        s = TextScrubber(make_settings(with_letters="keyword"),
+                         AccountDictionary.load(dictionary_path))
+        planned = s.plan(text, "page 1", cell_starts=cell_starts)
+        assert [record.original for *_, record in planned] == expected
