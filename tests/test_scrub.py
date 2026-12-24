@@ -427,6 +427,7 @@ def test_two_known_accounts_in_a_row(scrub_text, mode):
     ("Account 44332211.50", "44332211.50"),
     ("rate 0.44332211", "0.44332211"),
     ("Stmt44332211", "Stmt44332211"),                    # glued to letters
+    ("Acct44332211", "Acct44332211"),                    # the shape of our own IDs
     ("Account 44332211USD", "44332211USD"),
     ("xAB1-44332211x", "xAB1-44332211x"),
     ("AB7654321USD", "AB7654321USD"),
@@ -598,9 +599,12 @@ def test_cells_inside_a_longer_number(make_settings, tmp_path):
 # A failure means the owner is asked to add the tool's own IDs as accounts.
 def test_parts_of_an_id_are_not_suspected(make_settings, tmp_path):
     path = write_dictionary(tmp_path / "ids.xlsx", [
-        ("44332211", "CUST_170012"), ("55443322", "Client 170013"), ("66554433", "X_AB170014")])
+        ("44332211", "CUST_170012"), ("55443322", "Client 170013"), ("66554433", "X_AB170014"),
+        ("170015", "ACC170099"), ("170099", "ACCT170015")])
     scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
-    for number, new_id in (("44332211", "CUST_170012"), ("55443322", "Client 170013"),
+    # The last two IDs hold the digits of each other's account.
+    for number, new_id in (("170015", "ACC170099"), ("170099", "ACCT170015"),
+                           ("44332211", "CUST_170012"), ("55443322", "Client 170013"),
                            ("66554433", "X_AB170014")):
         for text in ("Account {}", "{}", "ref_{}_x", "Accounts: {}, {}", "({})"):
             for header in ("", "Account Number"):
