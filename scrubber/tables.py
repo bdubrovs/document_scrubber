@@ -67,7 +67,11 @@ def header_rows(grid: Sequence[Sequence[str]], scrubber: TextScrubber) -> List[O
     strong_first = base == 0 and _names_number(filled[0], scrubber)
 
     current = base      # the header row in force
-    settled = False     # has a header row been recognised by its content?
+    # Has a header been recognised, so that only an empty row lets another one
+    # take over? A first row of labels naming a number needs no further proof,
+    # but "Account Number | 87654321" above the header is just a detail line.
+    # (Row 1 is never in a column yet, so its numbers are judged without one.)
+    settled = strong_first and all(_is_label(text, scrubber) for _, text in filled[0])
     after_gap = False   # was there an empty row since the last wide row?
     answer: List[Optional[int]] = []
     for index, cells in enumerate(filled):
@@ -104,24 +108,32 @@ def _is_title(filled: List[Cells], scrubber: TextScrubber) -> bool:
 
 
 def _is_label_row(cells: Cells, scrubber: TextScrubber) -> bool:
-    """True if every filled cell of the row reads as a column label."""
-    return all(_is_label(text, scrubber) for _, text in cells)
+    """True if every filled cell of the row reads as a column label.
+
+    If the settings or the dictionary allow 4-digit account numbers, "1234" in
+    an account column becomes an ID, which is no label. Whether these cells are
+    in such a column isn't known yet, so assume they are: then the answer is
+    the same before and after a scrub.
+    """
+    column = next(iter(scrubber.settings.account_keywords), "")
+    return all(_is_label(text, scrubber, column) for _, text in cells)
 
 
-def _is_label(text: str, scrubber: TextScrubber) -> bool:
+def _is_label(text: str, scrubber: TextScrubber, column: str = "") -> bool:
     """True for short text such as "Client" or "Balance 2026".
 
     Numbers, codes (AB1234) and anything a scrub replaces or has written are
     never labels. The cheapest checks come first: this runs on many cells.
+
+    column  the column header the text is judged under ("" for none)
     """
     if len(text) > MAX_LABEL_LENGTH or not any(ch.isalpha() for ch in text):
         return False
     digits = sum(ch.isdigit() for ch in text)
     if digits > MAX_LABEL_DIGITS or has_code(text) or scrubber.is_replaced(text):
         return False
-    # A 4-digit account number ("Account 1234", if the settings allow one) is
-    # about to become an ID, which is no label. Say the same before and after.
-    return not (digits and scrubber.find(text))
+    # Up to 4 digits can still be an account number, if the settings allow it.
+    return not (digits and scrubber.find(text, column_header=column))
 
 
 def _names_number(cells: Cells, scrubber: TextScrubber) -> bool:

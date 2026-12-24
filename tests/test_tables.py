@@ -42,6 +42,7 @@ def grid(text: str):
     ("Account holder|Ada\nBranch|Main\n\nClient|Account Number\nT0|9988001122", [N, 0, 0, N, 3]),
     ("Bank export\nClient|Account Number|Amount\nT0|N/A|10.50\nT1|9988001122|10.50", [N, N, 1, 1]),
     ("Bank export\nClient|Address 1|Account Number\nT0|12 Main St|9988001122", [N, N, 1]),
+    ("Account Number|87654321\nClient|Account Number|Amount\nT0|CD1122334|10.50", [N, N, 1]),
     ("Bank export\n\nClient|SSN\nT0|219099999", [N, N, N, 2]),
 ])
 def test_header_below_titles(scrubber, text, expected):
@@ -74,6 +75,8 @@ def test_title_in_row_one(scrubber, text):
     "Account Number\n9988001122|10.50|x\n9988001123|10.50|x",
     "Account Statement||2026-01-15\nOrder No|Date|Amount\n33000001|2026-01-15|10.50",
     "Client|Account Number|Note\nT9|Account closed|n/a\nT0|9988001122|ok",
+    # A second line of labels naming a number, with no empty row before it.
+    "Account Number|Account Number|Note\nFrom|To Acct No|Text\n9988001122|9988001123|ok",
     "Client|Account Number|Note\nT0|9988001122|ok\n\nT9|Account closed|n/a\nT1|9988001123|ok",
 ])
 def test_row_one_still_counts(scrubber, text):
@@ -135,6 +138,7 @@ def test_no_header_found(scrubber, text, expected):
     "Export for account 87654321\nClient|Account Number|SSN\nT0|9988001122|219099999\n\nT1|CD1122334|219-09-9999",
     "Bank export\nAccount Number|Amount\n9988001122|10.50\n\nOrder No|Date\n33000001|2026-01-15",
     "Bank export\nClient|Account Number\nT0|9988001122\n\nAccount 4321|n/a\nT1|9988001123",
+    "Account Number|Client\n\nAcct No|Date\nBalance 2026|Date\n9988001122|Ann",
 ])
 def test_same_answer_after_scrubbing(make_settings, dictionary_path, mode, text):
     settings = make_settings(mode=mode, min_digits=4)
