@@ -105,7 +105,7 @@ class Finding:
     """One sensitive value found in a text.
 
     start, end  character positions in the text (Python slice: text[start:end])
-    kind        "ssn" or "account"
+    kind        "ssn", "account", or "review" for a value that is only listed
     text        the original characters, exactly as they appear
     known       True for an account number already in the dictionary
     reason      why this value was found; "" for known accounts (always

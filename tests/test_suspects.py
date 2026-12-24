@@ -98,7 +98,7 @@ def test_order():
     likely = [s for s in result if s.group == "likely"]
     assert likely[0].number == "55443322"
     assert likely[1].number == "33221100"
-    # Within unsure, beside (rank 5) before unlabelled (rank 6).
+    # Within unsure, beside comes before unlabelled, as in REASONS.
     unsure = [s for s in result if s.group == "unsure"]
     assert unsure[0].reason == "beside"
     assert unsure[1].reason == "unlabelled"

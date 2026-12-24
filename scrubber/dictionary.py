@@ -65,7 +65,7 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 import openpyxl
 
@@ -169,8 +169,10 @@ class AccountDictionary:
         self._ids = set(ids_by_key.values())
         # IDs with enough digits to be taken for an account number, whole or in
         # part, such as CUST_170012 (see in_id), and the length of the longest.
-        self._long_ids = {i for i in self._ids if len(digits_only(i)) >= 4}
-        self._longest_id = max(map(len, self._long_ids), default=0)
+        self._long_ids: Set[str] = set()
+        self._longest_id = 0
+        for account_id in self._ids:
+            self._note_long_id(account_id)
         self._next_number = next_number
         self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) not saved yet
         self._new_keys = set()                      # normalised numbers added since loading
@@ -287,6 +289,12 @@ class AccountDictionary:
         text = text.strip()
         return text in self._ids or looks_like_new_id(text)
 
+    def _note_long_id(self, account_id: str) -> None:
+        """Remember an ID that in_id must know, if it has enough digits."""
+        if len(digits_only(account_id)) >= 4:
+            self._long_ids.add(account_id)
+            self._longest_id = max(self._longest_id, len(account_id))
+
     def in_id(self, text: str, start: int, end: int) -> bool:
         """True if text[start:end] is one of the file's IDs in text, or part of one.
 
@@ -319,6 +327,7 @@ class AccountDictionary:
         new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._ids.add(new_id)
+        self._note_long_id(new_id)
         self._new_keys.add(key)
         # Store the letters and digits as found, so leading zeros are kept.
         self._new_rows.append((account_chars(raw), new_id))

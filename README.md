@@ -456,7 +456,10 @@ with the reason and where it is:
   are all there; after 1,000 unsure ones a row says how many are left out.
 - A number that **contains an account number from your dictionary** gets no
   suggested ID, because the longer number may be something else. If the whole of
-  it should be hidden, add it to the dictionary yourself.
+  it should be hidden, add it to the dictionary yourself. That works for
+  numbers joined by dashes or spaces. One with a slash, a currency sign or a
+  decimal part (`44332211/2026`, `$44332211`, `44332211.50`) is never replaced:
+  change it in the document itself.
 - With up to 3 **capitals before it that may be part of the number** (`AB 7654321`, labelled or
   not), only the digits are listed, with no suggested ID: look at the document to see
   whether the account is `7654321` or `AB7654321`, and add that one.
@@ -470,8 +473,9 @@ with the reason and where it is:
 **The Excel list.** The command line also writes `accounts.suspected.xlsx` next to
 the dictionary (named after it). It holds the **full numbers**, so keep it
 private and don't share it with the scrubbed files. On macOS and Linux only you
-can open it. Each run replaces it, and a run that finds nothing deletes it. A run that makes no
-scrubbed copy leaves it as it is.
+can open it. Each command-line run replaces it, and one that finds nothing
+deletes it. A run that makes no scrubbed copy, or a run on the page, leaves it
+as it is, so delete it yourself when you no longer need it.
 The scrubber never scrubs any file whose name ends in `.suspected.xlsx`, whichever
 dictionary it belongs to, and refuses to put another file in the place of the current one.
 

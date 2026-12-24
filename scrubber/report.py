@@ -90,7 +90,7 @@ MAX_LIST_ROWS = 1_000_000
 # A half-written list older than this belongs to no running program.
 OLD_PART_SECONDS = 60 * 60
 LIST_NOTE = ("FULL numbers, still readable in the scrubbed copies. Keep this file private. "
-             "The next run replaces it.")
+             "The next command-line run replaces it.")
 LIST_HEADERS = ("Account Number", "Account ID", "Why", "Group", "Files", "Where", "Places")
 LIST_WIDTHS = (24, 14, 34, 16, 34, 60, 8)
 LIST_HELP = (

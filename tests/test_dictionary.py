@@ -480,3 +480,14 @@ def test_template_loads_empty_and_filled(tmp_path):
     d.save(backup=False)
     filled = [row for row in read_dictionary(copy) if any(row)]
     assert filled == [("000012345", "ACCT1"), ("000023456", "ACCT2"), ("000099999", "ACCT3")]
+
+
+# Scenario: an ID with 4 digits that is made after the file was loaded.
+# Protects: its digits are known as part of an ID at once.
+# A failure means a number in the tool's own new ID is listed as an account.
+def test_new_id_is_known_as_an_id(tmp_path):
+    path = write_dictionary(tmp_path / "many.xlsx", [("44332211", "ACCT1233")])
+    dictionary = AccountDictionary.load(path)
+    assert not dictionary.in_id("ref ACCT1234", 8, 12)
+    assert dictionary.id_for("55443322") == ("ACCT1234", True)
+    assert dictionary.in_id("ref ACCT1234", 8, 12)
