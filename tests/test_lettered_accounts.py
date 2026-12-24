@@ -400,6 +400,29 @@ def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
     assert s.scrub("Account AB1234567, 078-05-1120", "A2")[0] == "Account AB1234567, XXX-XX-XXXX"
 
 
+# Scenario: a known lettered account followed by another lettered value with
+# only a space between them (no account keyword), then a full list including
+# digit accounts after the known one.
+# Protects: a space alone does not extend an unlabelled account into a list;
+# a comma or account keyword still does.
+# A failure means unrelated codes next to a known lettered account are replaced.
+def test_space_does_not_extend_lettered_list(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "accounts.xlsx",
+                            [("AB7654321", "ACCT1")])
+    s = make(make_settings, path, with_letters="keyword")
+    # AB7654321 is known; CD7654321 follows with only a space: not in a list.
+    out_space, _ = s.scrub("Paid AB7654321 CD7654321", "A1")
+    assert "ACCT1" in out_space      # the known account is replaced
+    assert "CD7654321" in out_space  # the unlabelled unknown one is not replaced
+    # AB7654321 is known; comma then digit accounts complete the list.
+    # 77001133 follows with a comma (real separator), 88001133 follows with a
+    # space but chain_context is True from the keyword "Accounts:".
+    out_list, _ = s.scrub("Accounts: AB7654321, 77001133 88001133", "A2")
+    assert "AB7654321" not in out_list  # known lettered replaced
+    assert "77001133" not in out_list   # digit after comma: replaced
+    assert "88001133" not in out_list   # digit after space with context: replaced
+
+
 # Scenario: a dictionary with an older-style ID, whose table refuses to be
 # searched value by value; then a new account is added.
 # Protects: is_id() looks IDs up directly, so its speed doesn't depend on the
