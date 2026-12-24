@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import docx
 import openpyxl
+import pymupdf
 import pytest
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -23,7 +24,7 @@ from openpyxl.cell.text import InlineFont
 
 from scrubber.handlers import office_zip
 from scrubber.run import EXIT_STILL_READABLE, run_scrub
-from scrubber.safety import blanker
+from scrubber.safety import blanker, leftover_reason
 from tests.conftest import write_dictionary
 
 KNOWN = "000012345"
@@ -147,6 +148,36 @@ def test_real_leftover_is_still_refused(make_settings, tmp_path, monkeypatch, pi
         monkeypatch.setattr(f"scrubber.handlers.{handler}.verify_output", left_something)
     result = run_scrub([tmp_path / "a.docx", tmp_path / "a.xlsx"], make_settings())
     assert ["still readable" in (r.error or "") for r in result.reports] == [True, True]
+
+
+# Scenario: an SSN by itself, and the same digits inside a longer number, in Word
+# with the longer one split at its last dash. Then a real leftover is added.
+# Protects: the longer number is listed and gives exit code 3 without stopping
+# the file; an SSN left by itself still does.
+# A failure means a file that can't be scrubbed, or an SSN let through.
+def test_file_with_an_ssn_inside_a_longer_number(make_settings, tmp_path):
+    document = docx.Document()
+    document.add_paragraph("SSN 123-45-6789")
+    paragraph = document.add_paragraph()
+    for piece in ("ref 123-45-6789-", "01", " paid"):
+        paragraph.add_run(piece)
+    document.add_paragraph("end")
+    document.save(str(tmp_path / "a.docx"))
+    excel_file(tmp_path / "a.xlsx", ["SSN 123-45-6789", "ref 123-45-6789-01", "end"])
+    page = pymupdf.open()
+    page.new_page().insert_text((50, 60), ["SSN 123-45-6789", "ref 123-45-6789-01", "end"])
+    page.save(tmp_path / "a.pdf")
+    files = [tmp_path / f"a.{kind}" for kind in ("docx", "xlsx", "pdf")]
+    result = run_scrub(files, make_settings())
+    assert [r.error for r in result.reports] == [None] * 3
+    assert result.exit_code == EXIT_STILL_READABLE
+    assert ("12345678901", "ssn_inside", "") in [(s.number, s.reason, s.suggested_id)
+                                                      for s in result.suspects]
+    strings = ["ref 123-45-6789-01", "left 123-45-6789 here"]
+    blank = blanker(["123-45-6789-01"])
+    without = [blank(s) for s in strings]
+    assert leftover_reason(strings, [], 6, without, without) == "an SSN is still readable"
+    assert leftover_reason(strings[:1], [], 6, without[:1], without[:1]) is None
 
 
 # Scenario: cells and paragraphs that would read as one number if joined, and a

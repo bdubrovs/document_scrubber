@@ -686,3 +686,26 @@ def test_new_account_beside_a_dash(scrub_text):
     assert scrub_text("dictionary", "Account XY\u20149988776")[1] == [("9988776", "after_letters")]
     # An ordinary hyphen between a known number and a word may join them.
     assert scrub_text("dictionary", "Account 44332211-closed")[1] == [("44332211-closed", "contains")]
+
+
+# Scenario: an SSN's shape inside something longer, and 9 digits joined to more
+# with an SSN label before or in them.
+# Protects: the whole is left as it is and listed as a possible SSN, also after
+# an account word. Without a label, 9 digits in a code mean nothing, and an area
+# that can't be an SSN isn't one.
+# A failure means a readable SSN that nobody hears about.
+def test_ssn_inside_a_longer_number(scrub_text):
+    for text, listed in (
+            ("SSN 123-45-6789-01", "123-45-6789-01"), ("9-123-45-6789", "9-123-45-6789"),
+            ("ID-123-45-6789", "ID-123-45-6789"), ("SSN-123-45-6789", "SSN-123-45-6789"),
+            ("Account 123-45-6789-01", "123-45-6789-01"),
+            ("x123-45-6789", "x123-45-6789"), ("SSN 123\u201345\u20136789\u201301", "123\u201345\u20136789\u201301"),
+            ("SSN 123456789-01", "123456789-01"), ("SSN123456789", "SSN123456789"),
+            ("SSN-123456789", "SSN-123456789"), ("123-45-6789-234-56-7890", "123-45-6789-234-56-7890")):
+        assert scrub_text("dictionary", text) == (text, [(listed, "ssn_inside")]), text
+    # A slash ends an SSN.
+    assert scrub_text("dictionary", "SSN 123-45-6789/2") == ("SSN XXX-XX-XXXX/2", [])
+    # A dictionary account beside it is the better reason.
+    assert scrub_text("dictionary", "44332211-123-45-6789")[1] == [("44332211-123-45-6789", "contains")]
+    for text in ("AB123456789", "ID-000-12-3456", "1123-45-6789"):
+        assert "ssn_inside" not in [reason for _, reason in scrub_text("dictionary", text)[1]], text

@@ -38,7 +38,7 @@ from scrubber.detectors import account_chars, account_key
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
     "contains", "column", "label", "list", "after_letters", "look_alike",   # likely accounts
-    "ssn_elsewhere", "nine_digits",             # possible SSN
+    "ssn_elsewhere", "ssn_inside", "nine_digits",  # possible SSN
     "beside", "too_long", "unlabelled", "unlabelled_letters",  # unsure
 )
 
@@ -58,6 +58,7 @@ REASON_TEXT: Dict[str, str] = {
     "after_letters": "the letters before it may be part of the number",
     "look_alike":  "under an account heading, but looks like a phone or ZIP",
     "ssn_elsewhere": "the same digits were replaced as an SSN elsewhere in this run",
+    "ssn_inside":  "looks like an SSN inside a longer number",
     "nine_digits": "9 digits with no label",
     "beside":      "right after another number",
     "too_long":    "labelled as an account, but longer than one usually is",
@@ -74,6 +75,7 @@ _REASON_GROUP: Dict[str, str] = {
     "after_letters": "likely",
     "look_alike":  "likely",
     "ssn_elsewhere": "possible_ssn",
+    "ssn_inside":  "possible_ssn",
     "nine_digits": "possible_ssn",
     "beside":      "unsure",
     "too_long":    "unsure",
@@ -83,7 +85,10 @@ _REASON_GROUP: Dict[str, str] = {
 
 # Reasons that say the number may not be an account by itself.
 NO_ID_REASONS: Tuple[str, ...] = (
-    "contains", "after_letters", "ssn_elsewhere", "nine_digits", "unlabelled_letters")
+    "contains", "after_letters", "ssn_elsewhere", "ssn_inside", "nine_digits", "unlabelled_letters")
+
+# Possible SSNs that are more than a guess, so the run ends with exit code 3.
+SURE_SSN_REASONS: Tuple[str, ...] = ("ssn_elsewhere", "ssn_inside")
 
 
 @dataclass(frozen=True)

@@ -72,6 +72,7 @@ from scrubber.detectors import (
     find_inside,
     find_lettered_accounts,
     find_review_numbers,
+    find_ssn_inside,
     is_account_number_header,
     is_bare_heading,
     is_empty_value,
@@ -181,6 +182,8 @@ class TextScrubber:
         # Longer numbers left as they are although they hold a dictionary
         # account, exactly as written: safety.py must not take them for misses.
         self.left_inside: Set[str] = set()
+        # The same for longer numbers with an SSN's shape in them.
+        self.left_ssns: Set[str] = set()
 
     def take_suspects(self) -> List[Sighting]:
         """Return the list, in the order the numbers were met, and start a fresh one."""
@@ -204,8 +207,17 @@ class TextScrubber:
         suspected = list(listed)
         # A column headed "Phone", "Amount", ... holds no account numbers.
         excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
+        # A longer number that looks like it holds an SSN is listed as that,
+        # whatever else it was taken for; one holding a dictionary account stays.
+        covered = [f for f in findings if f.kind == "ssn" or f.known]
+        covered += [f for f in listed if f.reason == "contains"]
+        longer = self._outside_ids(written or normalised, find_ssn_inside(
+            blank_out(normalised, covered), s.ssn_keywords, self._column_kinds(column_header)[0]))
+        if longer:
+            spans = SpanLookup(longer)
+            suspected = [f for f in suspected if not spans.overlaps(f.start, f.end)] + longer
         if unlabelled and not excluded:
-            taken = SpanLookup(listed)
+            taken = SpanLookup(suspected)
             for f in find_review_numbers(normalised, taken=findings,
                                          exclude=s.exclude_keywords, min_digits=s.min_digits):
                 if (taken.overlaps(f.start, f.end)
@@ -227,6 +239,8 @@ class TextScrubber:
             self._add_sighting(Sighting(number, location, item.reason))
             if item.reason == "contains":
                 self.left_inside.add(number)
+            elif item.reason == "ssn_inside":
+                self.left_ssns.add(number)
 
     def _has_label(self, text: str, number: Finding, column_header: str,
                    columns: Sequence[ColumnCell]) -> bool:

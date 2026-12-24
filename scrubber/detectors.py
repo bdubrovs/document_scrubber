@@ -15,7 +15,8 @@ DATA FLOW
 KEY RULES
     * A number glued to letters or '-' (ABC123456789, ID-123-45-6789) is
       never matched: it is part of a larger code, not a standalone number.
-      Only a dictionary account in such a code is listed (find_inside).
+      A dictionary account or an SSN's shape in such a code is listed
+      (find_inside, find_ssn_inside).
     * A dash belongs to a number only when it joins two parts of it. In
       "123-45-6789- x", ": -44332211" and "44332211—closed" it is punctuation,
       so callers pass text through reading_form() first.
@@ -114,6 +115,7 @@ class Finding:
                   after_letters  as one of the three above, but a few letters
                                before it may be part of it
                   look_alike   phone/ZIP shape in an account column (review)
+                  ssn_inside   an SSN's shape inside a longer number (review)
                   nine_digits  9 digits with no label (possible SSN, review)
                   beside       right after a number that was found or listed
                                (review)
@@ -1123,6 +1125,50 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
             whole_start, whole_end = min(last.start, whole_start), max(last.end, whole_end)
         found.append(Finding(whole_start, whole_end, "account", text[whole_start:whole_end],
                              known=known, reason="" if known else "contains"))
+    return found
+
+
+# An SSN's shape, and 9 digits, with no digit touching them. Unlike
+# SSN_FORMATTED and NINE_DIGITS, letters and dashes may.
+_SSN_SHAPE = re.compile(r"(?<!\d)\d{3}([- ])\d{2}\1\d{4}(?!\d)")
+_NINE_IN_A_ROW = re.compile(r"(?<!\d)\d{9}(?!\d)")
+
+
+def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+    """What could be an SSN with more letters or digits joined to it.
+
+    text  the normalised text, with everything already replaced blanked out
+          (see blank_out)
+    The rest is as for find_bare_ssns.
+
+    "123-45-6789-01" and "ID-123-45-6789" may be other numbers, so they are
+    not replaced, but nobody should have to guess that they were left. Plain
+    9 digits ("123456789-01") count only with an SSN label, which may also be
+    joined to them ("SSN123456789"). Returns the whole of what is written,
+    kind "review", reason "ssn_inside".
+    """
+    keywords = tuple(keywords)
+    shapes = [match.span() for match in _SSN_SHAPE.finditer(text)]
+    plain = [match.span() for match in _NINE_IN_A_ROW.finditer(text)]
+    if not shapes and not plain:
+        return []
+    values = [match.span() for match in _WRITTEN_VALUE.finditer(text)]
+    found = []
+    for start, end in sorted(shapes + plain):
+        if not is_valid_ssn(digits_only(text[start:end])):
+            continue
+        whole_start = min(_around(values, start)[0], start)
+        whole_end = max(_around(values, end - 1)[1], end)
+        if (whole_start, whole_end) == (start, end):
+            continue  # by itself: find_ssns has judged it
+        if (start, end) in plain and not (
+                column_is_ssn or text[whole_start:start].rstrip("-/").lower() in keywords
+                or keyword_before(text, whole_start, keywords, SSN_KEYWORD_WINDOW)):
+            continue
+        if found and whole_start < found[-1].end:
+            whole_start = found.pop().start  # two in the same number: list it once
+        found.append(Finding(whole_start, whole_end, "review", text[whole_start:whole_end],
+                             reason="ssn_inside"))
     return found
 
 

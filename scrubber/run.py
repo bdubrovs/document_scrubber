@@ -74,6 +74,7 @@ from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
 from scrubber.suspects import (
     NO_ID_REASONS,
+    SURE_SSN_REASONS,
     SUSPECTS_SUFFIX,
     Sighting,
     Suspect,
@@ -255,8 +256,8 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     if any(r.error is not None for r in reports):
         code = EXIT_SOME_FAILED
     else:
-        # An SSN replaced in one place and readable in another is no guess either.
-        serious = in_group(suspects, "likely") or any(s.reason == "ssn_elsewhere" for s in suspects)
+        # What is written or labelled like an SSN is no guess either.
+        serious = in_group(suspects, "likely") or any(s.reason in SURE_SSN_REASONS for s in suspects)
         code = EXIT_STILL_READABLE if serious else EXIT_OK
     return RunResult(code, reports=reports, outputs=outputs, suspects=suspects)
 

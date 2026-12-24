@@ -137,7 +137,8 @@ def blanker(numbers: Iterable[str]) -> Callable[[str], str]:
 
 
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
-                    min_digits: int, without: Optional[Iterable[str]] = None) -> Optional[str]:
+                    min_digits: int, without: Optional[Iterable[str]] = None,
+                    without_ssns: Optional[Iterable[str]] = None) -> Optional[str]:
     """Return why the strings are unsafe, or None if they are clean.
 
     Unsafe means one of:
@@ -151,20 +152,23 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
       * an SSN-shaped number (123-45-6789) is still present.
     without  the strings with the numbers left on purpose blanked out (see
              blanker), if there are any. Those are listed for the user, so an
-             account number inside one is not a miss; anywhere else it still
-             is. SSNs are looked for in the strings themselves.
+             account number inside one is not a miss; anywhere else it still is
+    without_ssns  the same for SSNs: only the longer numbers listed because
+             they look like they hold one are blanked out
     The reason never contains the value itself.
     """
     raw = "\n".join(strings)
+    raw_ssns = raw if without_ssns is None else "\n".join(without_ssns)
     raw_without = raw if without is None else "\n".join(without)
-    text = normalize_separators(raw)
     checked = {}  # value as written -> its kind ("ssn" / "account")
     for record in replacements:
         if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
-    left = (found_whole(text, [v for v, kind in checked.items() if kind == "ssn"])
-            | found_whole(normalize_separators(raw_without), [v for v, kind in checked.items() if kind != "ssn"]))
+    left = (found_whole(normalize_separators(raw_ssns),
+                        [v for v, kind in checked.items() if kind == "ssn"])
+            | found_whole(normalize_separators(raw_without),
+                          [v for v, kind in checked.items() if kind != "ssn"]))
     if left:
         value, kind = next((v, k) for v, k in checked.items() if v in left)
         reason = f"a replaced {kind} value is still readable"
@@ -176,6 +180,6 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
     # Read as the scrubber reads it, so both agree on where a number ends.
     if found_account_keys(reading_form(raw_without), account_keys, min_digits):
         return "a replaced account value is still readable"
-    if find_formatted_ssns(reading_form(raw)):
+    if find_formatted_ssns(reading_form(raw_ssns)):
         return "an SSN is still readable"
     return None

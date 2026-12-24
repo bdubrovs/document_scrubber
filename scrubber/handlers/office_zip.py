@@ -261,13 +261,18 @@ def verify_output(target: Path, replacements: List[Replacement], scrubber: TextS
     delete a file that is still open, which would leave the unsafe output.
     """
     failure = None
-    blank = blanker(scrubber.left_inside) if scrubber.left_inside else None
+    left, left_ssns = scrubber.left_inside | scrubber.left_ssns, scrubber.left_ssns
+    blank = blanker(left) if left else None
+    blank_ssns = blanker(left_ssns) if left_ssns else None
     with zipfile.ZipFile(target) as archive:
         for name in archive.namelist():
             if not is_xml_part(name):
                 continue
-            strings, without = xml_strings(archive.read(name), blank)
-            reason = leftover_reason(strings, replacements, scrubber.settings.min_digits, without)
+            data = archive.read(name)
+            strings, without = xml_strings(data, blank)
+            without_ssns = xml_strings(data, blank_ssns)[1] if left_ssns else None
+            reason = leftover_reason(strings, replacements, scrubber.settings.min_digits,
+                                     without, without_ssns)
             if reason:
                 failure = f"safety check failed: {reason} in {name}; output not written"
                 break

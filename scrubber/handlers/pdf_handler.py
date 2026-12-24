@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 import pymupdf
 
@@ -153,7 +153,8 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
     finally:
         document.close()
 
-    _verify(target, result.replacements, scrubber.settings.min_digits, scrubber.left_inside)
+    _verify(target, result.replacements, scrubber.settings.min_digits,
+            scrubber.left_inside, scrubber.left_ssns)
     return result
 
 
@@ -513,7 +514,7 @@ def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
 # ---------------------------------------------------------------------------
 
 def _verify(target: Path, replacements: List[Replacement], min_digits: int,
-            left_inside: Iterable[str] = ()) -> None:
+            left_inside: Iterable[str] = (), left_ssns: Iterable[str] = ()) -> None:
     """Re-read the saved PDF; fail if anything sensitive is still readable.
 
     Reads page text, form fields, comments (text, author, subject), link
@@ -539,11 +540,14 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int,
             strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    without = None  # the same texts without the numbers left on purpose
-    if left_inside:
-        blank = blanker(left_inside)
-        without = [blank(s) for s in strings]
-    reason = leftover_reason(strings, replacements, min_digits, without)
+
+    def blanked(numbers: Set[str]) -> Optional[List[str]]:
+        """The same texts without numbers left on purpose, None if there are none."""
+        blank = blanker(numbers)
+        return [blank(s) for s in strings] if numbers else None
+
+    reason = leftover_reason(strings, replacements, min_digits,
+                             blanked({*left_inside, *left_ssns}), blanked(set(left_ssns)))
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")
