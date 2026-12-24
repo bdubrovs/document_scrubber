@@ -52,9 +52,9 @@ REASON_TEXT: Dict[str, str] = {
     "column":      "under an account heading",
     "label":       "after an account word",
     "list":        "in a list of account numbers",
-    "look_alike":  "under an account heading, but laid out like a phone number or ZIP code",
+    "look_alike":  "under an account heading, but looks like a phone or ZIP",
     "nine_digits": "9 digits with no label",
-    "beside":      "right after an account number",
+    "beside":      "right after another number",
     "unlabelled":  "long number with no label",
 }
 
