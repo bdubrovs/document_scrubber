@@ -45,6 +45,10 @@ KEY RULES
     * On a PDF page a heading is found by position, so it is judged more
       strictly than a spreadsheet's header: names_number_column() accepts
       only one that names the number itself, never "Account Summary".
+    * A dictionary account that is only part of a longer number is never
+      silent. In "Account 4433 2211 2026" it is found by itself; without a
+      label, or joined by dashes, the longer number may be a different one, so
+      find_inside() returns that whole, to be listed.
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -61,7 +65,7 @@ import bisect
 import re
 import unicodedata
 from dataclasses import dataclass
-from typing import Callable, Iterable, List, Optional, Sequence
+from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -93,6 +97,7 @@ class Finding:
     reason      why this value was found; "" for known accounts (always
                 replaced without needing context). Non-empty only for new
                 accounts and review findings:
+                  contains     a dictionary account inside a longer number
                   column       under an account column header
                   label        after an account keyword
                   list         following another account in a list
@@ -420,6 +425,39 @@ class SpanLookup:
         return self._ends[index] if index >= 0 else None
 
 
+def _split_groups(raw: str, is_known: Callable[[str], bool],
+                  min_digits: int) -> List[Tuple[int, int, bool]]:
+    """Cut a number written in groups ("4433 2211 2026") at dictionary accounts.
+
+    Returns (start, end, known) for each part, in order: a run of whole groups
+    that is an account in the dictionary, the longest first, or what stands
+    between two of those. One part means nothing was found inside.
+    """
+    groups = [match.span() for match in re.finditer(r"\d+", raw)]
+
+    def known_end(first: int) -> Optional[int]:
+        """Where the longest known run starting at group first ends, or None."""
+        for last in range(len(groups), first, -1):
+            digits = digits_only(raw[groups[first][0]:groups[last - 1][1]])
+            if len(digits) >= min_digits and is_known(digits):
+                return last
+        return None
+
+    parts, first, loose = [], 0, 0  # loose: the first group that is in no part yet
+    while first < len(groups):
+        last = known_end(first)
+        if last is None:
+            first += 1
+            continue
+        if loose < first:
+            parts.append((groups[loose][0], groups[first - 1][1], False))
+        parts.append((groups[first][0], groups[last - 1][1], True))
+        first = loose = last
+    if loose < len(groups):
+        parts.append((groups[loose][0], groups[-1][1], False))
+    return parts
+
+
 def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                   min_digits: int, max_digits: int,
                   is_known: Callable[[str], bool],
@@ -444,6 +482,11 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     A candidate is accepted when (checked in this order):
       1. the dictionary knows it AND it is written with at least min_digits
          digits: accepted anywhere, with no keyword needed;
+      1b. a number in groups of 4 with a dictionary account as some of its
+         groups ("Account 4433 2211 2026"), when it has context as in rule 3
+         or is made of such accounts only: those are accepted, and the groups
+         between them count as numbers in the same list. Without context the
+         whole may be something else (a card number): see find_inside;
       2. otherwise, if it is a dashed date (DASHED_DATE), it is rejected
          (with context, it still continues a list of accounts);
       3. otherwise it needs context, one of: the column is an account column;
@@ -494,12 +537,24 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             chain_end = end
             continue
 
-        # Rule 2: a dashed date is never a new account number. If it has
-        # account context it is skipped but keeps a list going, so in
-        # "Accounts: 2026-01-15, 87654321" the second number is still found.
         in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
                    or _follows_other_kind(text, start, lettered_ends))
         has_context = context(start, in_list)
+
+        # Rule 1b: a known number as some of the groups.
+        parts = _split_groups(raw, is_known, min_digits) if " " in raw else []
+        if any(part[2] for part in parts) and (has_context or all(part[2] for part in parts)):
+            for part_start, part_end, part_known in parts:
+                part = raw[part_start:part_end]
+                if part_known or min_digits <= len(digits_only(part)) <= max_digits:
+                    findings.append(Finding(start + part_start, start + part_end, "account", part,
+                                            known=part_known, reason="" if part_known else "list"))
+            chain_end, chain_context = end, has_context
+            continue
+
+        # Rule 2: a dashed date is never a new account number. If it has
+        # account context it is skipped but keeps a list going, so in
+        # "Accounts: 2026-01-15, 87654321" the second number is still found.
         # When this number is accepted (or a dashed date has context) the
         # chain continues with known context, so set chain_context = True.
         # If has_context is False and chain_end is set to None below,
@@ -918,6 +973,105 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             chain_end = None
 
     return findings, review
+
+
+# ---------------------------------------------------------------------------
+# Dictionary accounts inside something longer
+# ---------------------------------------------------------------------------
+
+# Letters and digits with what can join them into one number written in parts.
+_PIECE = re.compile(r"[^\W_]+")
+_PIECE_RUN = re.compile(r"[^\W_]+(?:[- ][^\W_]+)*")
+
+# What belongs to one written value: pieces joined by "-" or "/", or by "." or
+# "," between two digits (44332211-2026, 44332211/2026).
+_WRITTEN_VALUE = re.compile(r"[^\W_]+(?:(?:[-/]|(?<=\d)[.,](?=\d))[^\W_]+)*")
+
+# Around a number that is an amount: a currency sign or the whole part of a
+# decimal before it, or one or two decimals after it.
+_AMOUNT_BEFORE = re.compile(r"[$€£¥]|(?<=\d)\.")
+_AMOUNT_AFTER = re.compile(r"[.,]\d{1,2}(?!\d)")
+
+
+def _around(spans: List[Tuple[int, int]], position: int) -> Optional[Tuple[int, int]]:
+    """The one of spans (sorted, not overlapping) that holds position, or None."""
+    index = bisect.bisect_right(spans, (position, float("inf"))) - 1
+    return spans[index] if index >= 0 and position < spans[index][1] else None
+
+
+def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> List[Finding]:
+    """Dictionary accounts the other functions could not take as a number of their own.
+
+    text  the normalised text, with everything already replaced blanked out
+          (see blank_out)
+
+    An account counts where it stands as whole groups: "44332211-2026",
+    "4433 2211 5566 7788" and "KX 4455667-1" hold one, "443322112026" does
+    not. The longer number may be a different one, such as a card number, so
+    it is not replaced: it is returned whole, not known, with the reason
+    "contains", for a person to decide. When nothing longer is there
+    ("-44332211") the account itself is returned, known. Amounts
+    ("$44332211", "44332211.50") and dashed dates are left out.
+    """
+    matches = []
+    for run in _PIECE_RUN.finditer(text):
+        if not any(ch.isdigit() for ch in run.group(0)):
+            continue
+        pieces = [match.span() for match in _PIECE.finditer(text, *run.span())]
+        first = 0
+        while first < len(pieces):
+            step = 1
+            for last in range(min(len(pieces), first + MAX_SPACED_PIECES), first, -1):
+                if _is_known_run(text, pieces[first:last], is_known, min_digits):
+                    matches.append((pieces[first][0], pieces[last - 1][1]))
+                    step = last - first  # go on after the match
+                    break
+            first += step
+    if not matches:
+        return []
+
+    values = [match.span() for match in _WRITTEN_VALUE.finditer(text)]
+    groups = [match.span() for match in ACCOUNT_CANDIDATE.finditer(text) if " " in match.group(0)]
+    found = []
+    for start, end in matches:
+        if (_AMOUNT_BEFORE.fullmatch(text, max(start - 1, 0), start)
+                or _AMOUNT_AFTER.match(text, end)):
+            continue
+        # The whole of what it is part of, on both sides.
+        around = [_around(values, start), _around(values, end - 1)]
+        if not has_letters(text[start:end]):
+            around.append(_around(groups, start))
+        whole_start = min(span[0] for span in around if span)
+        whole_end = max(span[1] for span in around if span)
+        if DASHED_DATE.fullmatch(text, whole_start, whole_end):
+            continue  # "2024-01" in 2024-01-15 is no account 202401
+        known = (whole_start, whole_end) == (start, end)
+        if found and whole_start < found[-1].end:
+            # A second account in the same longer number: list that once.
+            last = found.pop()
+            whole_start, whole_end = min(last.start, whole_start), max(last.end, whole_end)
+        found.append(Finding(whole_start, whole_end, "account", text[whole_start:whole_end],
+                             known=known, reason="" if known else "contains"))
+    return found
+
+
+def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],
+                  is_known: Callable[[str], bool], min_digits: int) -> bool:
+    """True if these neighbouring pieces, read as one number, are in the dictionary.
+
+    Digits alone are read across spaces only in groups of 4, as in
+    ACCOUNT_CANDIDATE: "0 12345" is a quantity and a ZIP code, not 012345.
+    """
+    whole = text[pieces[0][0]:pieces[-1][1]]
+    if sum(ch.isalnum() for ch in whole) < min_digits or not any(ch.isdigit() for ch in whole):
+        return False
+    if not has_letters(whole) and len(pieces) > 1:
+        joiners = {text[end] for _, end in pieces[:-1]}
+        in_fours = (all(end - start == 4 for start, end in pieces[:-1])
+                    and pieces[-1][1] - pieces[-1][0] <= 4)
+        if joiners != {"-"} and ("-" in joiners or not in_fours):
+            return False
+    return is_known(whole)
 
 
 # ---------------------------------------------------------------------------

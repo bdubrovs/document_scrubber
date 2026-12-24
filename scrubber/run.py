@@ -71,7 +71,14 @@ from scrubber.handlers import FileResult, handler_for, supported_extensions
 from scrubber.report import FileReport, clean, hide_numbers, safe_error
 from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
-from scrubber.suspects import Sighting, Suspect, collect_suspects, in_group, suspects_path
+from scrubber.suspects import (
+    NO_ID_REASONS,
+    Sighting,
+    Suspect,
+    collect_suspects,
+    in_group,
+    suspects_path,
+)
 
 EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE, EXIT_STILL_READABLE = 0, 1, 2, 3
 
@@ -233,8 +240,8 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     # Only files with a scrubbed copy: nothing is readable in a copy that
     # doesn't exist.
     suspects = collect_suspects((r.name, r.suspects) for r in reports if r.copied)
-    # IDs for the ones that could be accounts; an SSN never gets one.
-    accounts = [s for s in suspects if s.group != "possible_ssn"]
+    # IDs for the ones that could be added to the dictionary as they are.
+    accounts = [s for s in suspects if s.reason not in NO_ID_REASONS]
     for suspect, new_id in zip(accounts, scrubber.dictionary.next_ids(len(accounts))):
         suspect.suggested_id = new_id
     # A failed file comes first: its text wasn't scrubbed at all.

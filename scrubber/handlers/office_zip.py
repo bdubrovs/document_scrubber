@@ -148,7 +148,7 @@ def xml_strings(data: bytes) -> List[str]:
     return strings
 
 
-def verify_output(target: Path, replacements: List[Replacement], min_digits: int) -> None:
+def verify_output(target: Path, replacements: List[Replacement], scrubber: TextScrubber) -> None:
     """Re-read every XML part of a saved Office file; fail if anything is left.
 
     On failure the output is deleted and ValueError names the part (never
@@ -160,7 +160,8 @@ def verify_output(target: Path, replacements: List[Replacement], min_digits: int
         for name in archive.namelist():
             if not is_xml_part(name):
                 continue
-            reason = leftover_reason(xml_strings(archive.read(name)), replacements, min_digits)
+            reason = leftover_reason(xml_strings(archive.read(name)), replacements,
+                                     scrubber.settings.min_digits, scrubber.left_inside)
             if reason:
                 failure = f"safety check failed: {reason} in {name}; output not written"
                 break

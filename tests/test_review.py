@@ -636,3 +636,34 @@ def test_failed_file_does_not_leak_suspects(tmp_path, scrubber):
     (tmp_path / "ok.csv").write_text("note\nhello\n")
     report = run_module._scrub_one(run_module.Job(tmp_path / "ok.csv", Path("ok.csv")), tmp_path / "stage", scrubber)
     assert report.suspects == []
+
+
+# ------------------------------------- dictionary accounts inside other numbers
+# Scenario: a run over a Word, an Excel and a PDF file, each with a dictionary
+# account by itself and once more as part of a longer number.
+# Protects: every file is scrubbed, not refused by the safety check; the
+# longer number is listed once as likely, without an ID to copy.
+# A failure means such files can't be scrubbed at all, or the owner is invited
+# to add the wrong number to the dictionary.
+def test_account_inside_a_longer_number_in_every_format(make_settings, tmp_path, dictionary_path):
+    lines = ["Account 000012345", "ref 000012345-2026"]
+    document = docx.Document()
+    workbook = openpyxl.Workbook()
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for number, line in enumerate(lines, start=1):
+        document.add_paragraph(line)
+        workbook.active.cell(row=number, column=1, value=line)
+        page.insert_text((72, 72 * number), line)
+    files = [tmp_path / name for name in ("a.docx", "b.xlsx", "c.pdf")]
+    document.save(str(files[0]))
+    workbook.save(files[1])
+    pdf.save(files[2])
+    result = run_module.run_scrub(files, make_settings())
+    assert [r.error for r in result.reports] == [None] * 3
+    assert result.exit_code == run_module.EXIT_STILL_READABLE
+    assert [[r.original for r in report.result.replacements] for report in result.reports] == [
+        ["000012345"]] * 3
+    [suspect] = result.suspects
+    assert (suspect.number, suspect.reason, suspect.count) == ("0000123452026", "contains", 3)
+    assert suspect.group == "likely" and suspect.suggested_id == ""

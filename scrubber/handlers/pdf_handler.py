@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 
 import pymupdf
 
@@ -153,7 +153,7 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
     finally:
         document.close()
 
-    _verify(target, result.replacements, scrubber.settings.min_digits)
+    _verify(target, result.replacements, scrubber.settings.min_digits, scrubber.left_inside)
     return result
 
 
@@ -512,7 +512,8 @@ def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
 # Safety check
 # ---------------------------------------------------------------------------
 
-def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> None:
+def _verify(target: Path, replacements: List[Replacement], min_digits: int,
+            left_inside: Iterable[str] = ()) -> None:
     """Re-read the saved PDF; fail if anything sensitive is still readable.
 
     Reads page text, form fields, comments (text, author, subject), link
@@ -538,7 +539,7 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> N
             strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    reason = leftover_reason(strings, replacements, min_digits)
+    reason = leftover_reason(strings, replacements, min_digits, left_inside)
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")

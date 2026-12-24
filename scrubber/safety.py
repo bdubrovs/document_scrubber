@@ -98,8 +98,17 @@ def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
     return present
 
 
+def _without(text: str, numbers: Iterable[str]) -> str:
+    """text with each of these numbers blanked out where it stands whole."""
+    numbers = sorted({normalize_separators(n) for n in numbers}, key=len, reverse=True)
+    if not numbers:
+        return text
+    pattern = "|".join(re.escape(n) for n in numbers)  # the longest is tried first
+    return re.sub(rf"(?<![^\W_])(?:{pattern})(?![^\W_])", "\0", text)
+
+
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
-                    min_digits: int) -> Optional[str]:
+                    min_digits: int, left_inside: Iterable[str] = ()) -> Optional[str]:
     """Return why the strings are unsafe, or None if they are clean.
 
     Unsafe means one of:
@@ -111,6 +120,11 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         fewer leading zeros, or with dashes ("123456" or "0000-123456" after
         "000123456" was replaced), at least min_digits digits long;
       * an SSN-shaped number (123-45-6789) is still present.
+    left_inside  longer numbers the scrubber left on purpose although they
+                 hold a dictionary account ("44332211-2026"), exactly as
+                 written. They are listed for the user, so an account number
+                 inside one is not a miss; anywhere else it still is. They
+                 make no difference to the search for SSNs.
     The reason never contains the value itself.
     """
     text = normalize_separators("\n".join(strings))
@@ -119,7 +133,9 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
-    left = found_whole(text, checked)
+    without = _without(text, left_inside)
+    left = (found_whole(text, [v for v, kind in checked.items() if kind == "ssn"])
+            | found_whole(without, [v for v, kind in checked.items() if kind != "ssn"]))
     if left:
         value, kind = next((v, k) for v, k in checked.items() if v in left)
         reason = f"a replaced {kind} value is still readable"
@@ -128,7 +144,7 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
             reason += " (the same 9 digits also appear without an SSN label)"
         return reason
     account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
-    if found_account_keys(text, account_keys, min_digits):
+    if found_account_keys(without, account_keys, min_digits):
         return "a replaced account value is still readable"
     if find_formatted_ssns(text):
         return "an SSN is still readable"

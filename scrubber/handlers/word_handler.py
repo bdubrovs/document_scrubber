@@ -135,7 +135,7 @@ def scrub_docx(source: Path, target: Path, scrubber: TextScrubber, depth: int = 
             zout.writestr(info, data)
     if pictures:
         result.warnings.append(f"{pictures} picture(s) were not checked (text in images needs OCR)")
-    verify_output(target, result.replacements, scrubber.settings.min_digits)
+    verify_output(target, result.replacements, scrubber)
     return result
 
 

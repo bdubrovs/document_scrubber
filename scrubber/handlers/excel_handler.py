@@ -110,7 +110,7 @@ def scrub_xlsx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult
     workbook.close()
     # Re-read every part of the saved file; delete it if anything is left
     # (for example in a pivot-table cache openpyxl carries over unread).
-    verify_output(target, result.replacements, scrubber.settings.min_digits)
+    verify_output(target, result.replacements, scrubber)
     return result
 
 

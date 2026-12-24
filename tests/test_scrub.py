@@ -363,3 +363,100 @@ def test_number_beside_an_ssn(scrub_text, mode):
         "Account 9988 7766 XXX-XX-XXXX", [("9988 7766", "label")])
     assert scrub_text(mode, "9988 7766 212 34 5678") == (
         "9988 7766 XXX-XX-XXXX", [("9988 7766", "unlabelled")])
+
+
+# Scenario: a dictionary account followed by other groups, all separated by
+# spaces and with an account word or heading before them.
+# Protects: the account is replaced by itself, and the groups after it are
+# judged on their own: listed when long enough to be an account.
+# A failure means a labelled dictionary account stays readable because of
+# the year or number printed after it.
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("header, before", [("", "Account "), ("Account Number", "")])
+def test_labelled_account_before_other_groups(scrub_text, mode, header, before):
+    account = written(mode, "ACCT1", "**** *211")
+    assert scrub_text(mode, before + "4433 2211 2026", header) == (f"{before}{account} 2026", [])
+    assert scrub_text(mode, before + "2026 4433 2211", header) == (f"{before}2026 {account}", [])
+    assert scrub_text(mode, before + "4433 2211 5566 7788", header) == (
+        f"{before}{account} 5566 7788", [("5566 7788", "list")])
+    # In a list too, and the longest account wins over a shorter one.
+    assert scrub_text(mode, "Accounts: 99887766, 4433 2211 2026") == (
+        f"Accounts: 99887766, {account} 2026", [("99887766", "label")])
+    longest = written(mode, "ACCT3", "**** ***5 99")
+    assert scrub_text(mode, before + "8877 6655 99", header) == (before + longest, [])
+
+
+# Scenario: two dictionary accounts with only a space between, in one piece or
+# in groups of 4, with no label.
+# Protects: a number made of nothing but dictionary accounts needs no label.
+# A failure means both accounts stay readable, read as one 16-digit number.
+@pytest.mark.parametrize("mode", MODES)
+def test_two_known_accounts_in_a_row(scrub_text, mode):
+    grouped, plain = written(mode, "ACCT1", "**** *211"), written(mode, "ACCT1", "*****211")
+    assert scrub_text(mode, "4433 2211 4433 2211") == (f"{grouped} {grouped}", [])
+    assert scrub_text(mode, "44332211 44332211") == (f"{plain} {plain}", [])
+    letters = written(mode, "ACCT2", "** ****321")
+    assert scrub_text(mode, "AB 7654321 44332211") == (f"{letters} {plain}", [])
+
+
+# Scenario: a dictionary account that is only part of a longer number, which may
+# be something else: a card number, or a reference made with dashes or slashes.
+# Protects: such a number is never changed, and is listed whole with the
+# reason that says why, whatever stands before it.
+# A failure means a different number is damaged, or an account stays readable
+# without a word.
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("text, listed", [
+    ("4433 2211 5566 7788", "4433 2211 5566 7788"),      # like a card number
+    ("5566 4433 2211 7788", "5566 4433 2211 7788"),
+    ("Paid 4433 2211 2026", "4433 2211 2026"),           # a year after it
+    ("Account 44332211-2026", "44332211-2026"),
+    ("Account 4433-2211-2026", "4433-2211-2026"),
+    ("ref 2026-44332211", "2026-44332211"),
+    ("Account 4433 2211-2026", "4433 2211-2026"),
+    ("INV-44332211", "INV-44332211"),
+    ("ref 44332211/2026", "44332211/2026"),
+    ("44332211,55667788", "44332211,55667788"),
+    ("44332211-44332211", "44332211-44332211"),          # two of them, listed once
+    ("AB 7654321-1", "AB 7654321-1"),
+    ("Account AB7654321-1", "AB7654321-1"),
+    ("Account XX-AB7654321", "XX-AB7654321"),
+])
+def test_account_inside_a_longer_number(scrub_text, mode, text, listed):
+    assert scrub_text(mode, text) == (text, [(listed, "contains")])
+    # The same when a column heading says it is an account.
+    header = "Account Number"
+    if "-" in text or "/" in text:
+        assert scrub_text(mode, text, header) == (text, [(listed, "contains")])
+
+
+# Scenario: text that resembles a dictionary account inside a longer number.
+# Protects: amounts, dates and digits that are no whole groups are neither
+# changed nor listed as holding an account; a lone dash before one is no part.
+# A failure means the list fills with false alarms.
+def test_not_an_account_inside(make_settings, tmp_path, scrub_text):
+    for text in ("$44332211", "44332211.50", "0.44332211", "INV44332211", "443322110", "4 4332211"):
+        out, found = scrub_text("dictionary", text)
+        assert out == text and "contains" not in [reason for _, reason in found], text
+    assert scrub_text("dictionary", "-44332211") == ("-ACCT1", [])
+    # A 6-digit account that reads like the start of a date, and a ZIP code
+    # after a quantity that equal one without its leading zeros.
+    path = write_dictionary(tmp_path / "short.xlsx", [("202401", "ACCT1"), ("000012345", "ACCT2")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    assert scrubber.scrub("2024-01-15, 0 12345", "x") == ("2024-01-15, 0 12345", [])
+    assert scrubber.take_suspects() == []
+
+
+# Scenario: a PDF table cell under "Account Number" holds a dictionary account,
+# and the next cell's number was read as part of it.
+# Protects: what the cell shows wins, so the account is replaced.
+# A failure means it stays readable, listed as part of a longer number.
+def test_known_account_in_a_cell_beats_the_page_text(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "cell.xlsx", [("44332211", "ACCT1")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    text = "4433 2211 5566 7788"
+    assert scrubber.plan(text, "page 1") == []
+    assert [s.reason for s in scrubber.take_suspects()] == ["contains"]
+    planned = scrubber.plan(text, "page 1", columns=[ColumnCell(0, 9, "Account Number")])
+    assert [(start, end, new) for start, end, new, _ in planned] == [(0, 9, "ACCT1")]
+    assert [s.original for s in scrubber.take_suspects()] == ["5566 7788"]

@@ -18,7 +18,9 @@ DATA FLOW
 KEY RULES
     * No full number outside the Excel list file: Sighting.original holds the
       original text; callers mask it with mask_account before showing it.
-    * "Best" reason = earliest in REASONS (column is best; unlabelled is worst).
+    * "Best" reason = earliest in REASONS (contains is best; unlabelled is worst).
+    * No ID is suggested for a number that shouldn't simply be added to the
+      dictionary (NO_ID_REASONS).
     * collect_suspects never cuts the list. Where report.py or ui.py shows
       only part of it, a line or a total says how many more there are.
     * collect_suspects imports only from scrubber.detectors to avoid circular
@@ -35,7 +37,7 @@ from scrubber.detectors import account_chars, account_key
 
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
-    "column", "label", "list", "look_alike",   # likely accounts
+    "contains", "column", "label", "list", "look_alike",   # likely accounts
     "nine_digits",                              # possible SSN
     "beside", "unlabelled",                    # unsure
 )
@@ -49,6 +51,7 @@ MAX_PLACES: int = 20
 
 # Human-readable note for each reason, shown in the suspect list.
 REASON_TEXT: Dict[str, str] = {
+    "contains":    "contains an account number from your dictionary",
     "column":      "under an account heading",
     "label":       "after an account word",
     "list":        "in a list of account numbers",
@@ -60,6 +63,7 @@ REASON_TEXT: Dict[str, str] = {
 
 # Map each reason to its group.
 _REASON_GROUP: Dict[str, str] = {
+    "contains":    "likely",
     "column":      "likely",
     "label":       "likely",
     "list":        "likely",
@@ -68,6 +72,9 @@ _REASON_GROUP: Dict[str, str] = {
     "beside":      "unsure",
     "unlabelled":  "unsure",
 }
+
+# Reasons that say the number may not be an account by itself.
+NO_ID_REASONS: Tuple[str, ...] = ("contains", "nine_digits")
 
 
 @dataclass(frozen=True)
@@ -95,7 +102,7 @@ class Suspect:
     places       up to MAX_PLACES (file, location) pairs, in sighting order
     count        total number of sightings (may exceed len(places))
     suggested_id the ID it would get, for the Excel list; set by run.py, empty
-                 for a possible SSN
+                 for the reasons in NO_ID_REASONS
     """
 
     key: str

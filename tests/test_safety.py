@@ -183,3 +183,20 @@ def test_leading_zero_check_is_fast():
     started = time.perf_counter()
     assert leftover_reason([text], replaced, 6) is None
     assert time.perf_counter() - started < 10
+
+
+# Scenario: a replaced account that is also part of a longer number the
+# scrubber left on purpose, and the same account left anywhere else.
+# Protects: a file isn't refused for a number that is listed for the user, but
+# a real miss still stops it, also inside another number; SSNs always do.
+# A failure means files that can't be scrubbed at all, or a miss getting through.
+def test_numbers_left_on_purpose():
+    replaced = [record("account", "44332211"), record("ssn", "212345678")]
+    left_inside = ["44332211-2026", "4433 2211 5566 7788"]
+    for text in ("ref 44332211-2026.", "44332211\u20112026", "card 4433 2211 5566 7788"):
+        assert leftover_reason([text], replaced, 6, left_inside) is None, text
+    assert leftover_reason(["ref 44332211-2026."], replaced, 6) is not None  # not listed: a miss
+    for text in ("44332211", "44332211-20267", "x44332211-2026", "44332211-2026 44332211"):
+        assert leftover_reason([text], replaced, 6, left_inside) == \
+            "a replaced account value is still readable", text
+    assert "ssn" in leftover_reason(["212345678-1"], replaced, 6, ["212345678-1"])

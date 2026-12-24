@@ -17,7 +17,8 @@ DATA FLOW
            mode; last3 mode       -> every digit or letter but the last 3
                                      masked (****789, *******567)
            any other account      -> none: it is left as it is and listed as
-                                     suspected, with the reason
+                                     suspected, with the reason. So is a longer
+                                     number holding a dictionary account
       -> the text is rebuilt from the end backwards (so earlier positions
          stay valid), and a Replacement record is returned for each change
 
@@ -29,7 +30,8 @@ KEY RULES
       from a column label.
     * Priority when two rules want the same digits: a formatted SSN first,
       then a number already in the dictionary, then a plain keyword-marked
-      SSN, then a suspected account number.
+      SSN, then a longer number holding a dictionary account, then a suspected
+      account number.
     * A PDF page is read as one text, and its table cells are then looked at
       once more on their own, with the heading printed above them. A cell can
       add a finding or say what kind it is, but never undoes a known account.
@@ -48,7 +50,7 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Set, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_KEYWORD_WINDOW,
@@ -58,12 +60,14 @@ from scrubber.detectors import (
     SpanLookup,
     account_chars,
     account_key,
+    blank_out,
     contains_keyword,
     digits_only,
     find_accounts,
     find_bare_ssns,
     find_beside_lettered,
     find_formatted_ssns,
+    find_inside,
     find_lettered_accounts,
     find_review_numbers,
     is_account_number_header,
@@ -157,6 +161,9 @@ class TextScrubber:
         """Start a fresh list of suspected numbers (one per file)."""
         # (location, account_key) -> Sighting: each number once per place.
         self._sightings: Dict[Tuple[str, str], Sighting] = {}
+        # Longer numbers left as they are although they hold a dictionary
+        # account, exactly as written: safety.py must not take them for misses.
+        self.left_inside: Set[str] = set()
 
     def take_suspects(self) -> List[Sighting]:
         """Return the list, in the order the numbers were met, and start a fresh one."""
@@ -190,7 +197,10 @@ class TextScrubber:
                 normalised, covered=findings + suspected, is_known=self._is_known,
                 is_id=self._is_id, min_digits=s.min_digits, max_digits=s.max_digits)
         for item in sorted(suspected, key=lambda f: f.start):
-            self._add_sighting(Sighting(text[item.start:item.end], location, item.reason))
+            number = text[item.start:item.end]
+            self._add_sighting(Sighting(number, location, item.reason))
+            if item.reason == "contains":
+                self.left_inside.add(number)
 
     def _add_sighting(self, new: Sighting) -> None:
         """Add one suspected number, or merge it into the same one in that place.
@@ -383,10 +393,13 @@ class TextScrubber:
         # 3. Plain SSNs, unless the dictionary already claimed those digits.
         bare = [f for f in find_bare_ssns(text, s.ssn_keywords, column_is_ssn)
                 if not _overlaps_any(f, known)]
-        # 4. New account numbers, unless they turned out to be plain SSNs.
-        new_accounts = [a for a in accounts if not a.known and not _overlaps_any(a, bare)]
+        # 4. Dictionary accounts that are only part of something longer.
+        inside = find_inside(blank_out(text, formatted + known + bare),
+                             self._is_known, s.min_digits)
+        # 5. New account numbers, unless they turned out to be one of those.
+        new_accounts = [a for a in accounts if not a.known and not _overlaps_any(a, bare + inside)]
 
-        findings = formatted + known + bare + new_accounts
+        findings = formatted + known + bare + inside + new_accounts
         findings.sort(key=lambda f: f.start)
         review = [r for r in lettered_review if not _overlaps_any(r, findings)]
         # Report the characters exactly as they appear in the original.
@@ -424,9 +437,12 @@ class TextScrubber:
                 touched = [i for i in range(first, last)
                            if _overlaps_any(finding, [findings[i]])]
                 # A known account stays as it is, and so does a finding that
-                # reaches outside this value.
-                if any(findings[i].known or findings[i].start < finding.start
-                       or findings[i].end > finding.end for i in touched):
+                # reaches outside this value. But an account the cell shows to
+                # be a known one wins over a suspected number around it.
+                if any(findings[i].known or findings[i].kind == "ssn"
+                       or not finding.known and (findings[i].start < finding.start
+                                                 or findings[i].end > finding.end)
+                       for i in touched):
                     continue
                 replaced.update(touched)
                 added.append(finding)
