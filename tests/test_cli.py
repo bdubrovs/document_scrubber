@@ -561,7 +561,8 @@ def test_exit_codes(ws, capsys, files, code):
 
 # Scenario: a run with unlisted accounts, one also in a file name, masked;
 # then the same quietly.
-# Protects: the Excel list beside the dictionary holds them in full, the
+# Protects: the Excel list beside the dictionary holds them in full, with IDs
+# for all but the possible SSN, the
 # screen says where it is, and the screen, error output and --report don't
 # show one.
 # A failure means full numbers end up in a log or a shared report, or the
@@ -569,14 +570,16 @@ def test_exit_codes(ws, capsys, files, code):
 @pytest.mark.parametrize("quiet", [[], ["--quiet"]])
 def test_list_is_the_only_place_with_full_numbers(ws, capsys, quiet):
     (ws.inputs / "Account AB7654321.csv").write_text("Account 0099887766\n")
+    (ws.inputs / "ref.csv").write_text("Note\n212345678\n")
     assert ws.run("--report", str(ws.root / "r.csv"), *quiet) == 3
     output = capsys.readouterr()
     shown = output.out + output.err + (ws.root / "r.csv").read_text(encoding="utf-8")
-    assert not [n for n in ("AB7654321", "99887766", "87654321") if n in shown]
+    assert not [n for n in ("AB7654321", "99887766", "87654321", "212345678") if n in shown]
     assert str(ws.root / "accounts.suspected.xlsx") in output.out
     rows = list(openpyxl.load_workbook(ws.root / "accounts.suspected.xlsx")["Suspected"].values)[2:]
     assert [row[:2] for row in rows] == [
-        ("AB7654321", "ACCT4"), ("0099887766", "ACCT5"), ("87654321", "ACCT6")]
+        ("AB7654321", "ACCT4"), ("0099887766", "ACCT5"), ("87654321", "ACCT6"),
+        ("212345678", None)]  # a possible SSN gets no ID
 
 
 # Scenario: the list lies in the folder being scrubbed, given as a file, or
