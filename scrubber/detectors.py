@@ -117,6 +117,7 @@ class Finding:
                   list         following another account in a list
                   after_letters  as one of the three above, but a few letters
                                before it may be part of it
+                  slash        labelled, but joined to something by a "/" (review)
                   look_alike   phone/ZIP shape in an account column (review)
                   ssn_inside   an SSN's shape inside a longer number (review)
                   ssn_label    labelled as an SSN, but not written like one (review)
@@ -1193,6 +1194,52 @@ def _is_date(value: str) -> bool:
     """True for a date in any layout, or a range of slash dates (1/1/2024-1/31/2024)."""
     return bool(DASHED_DATE.fullmatch(value) or LETTERED_DATE.fullmatch(value)
                 or all(_SLASH_DATE.fullmatch(part) for part in value.split("-")))
+
+
+def find_labelled_codes(text: str, *, covered: Iterable[Finding],
+                        digits_labelled: Callable[[Finding], bool],
+                        letters_labelled: Callable[[Finding], bool],
+                        min_digits: int, max_digits: int) -> List[Finding]:
+    """Labelled account numbers in a form the other functions pass over.
+
+    text     the (normalised) text that was scrubbed
+    covered  everything already replaced or listed in it
+    digits_labelled / letters_labelled  whether a number without or with
+             letters has an account label: a word before it or a heading above
+
+    Two forms, each also when it follows another number in a list:
+      * joined to something by a slash: "87654321/01". Not a date;
+      * letters and digits, more than max_digits: an IBAN.
+    Findings are of kind "review", reason "slash" or "too_long".
+    """
+    taken = SpanLookup(covered)
+    found: List[Finding] = []
+    for match in _WRITTEN_VALUE.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        slash = "/" in raw
+        if not slash and len(raw) <= max_digits:
+            continue
+        # Words at its ends are no part of it: "Account/87654321/closed".
+        while slash and "/" in raw and not any(ch.isdigit() for ch in raw.split("/", 1)[0]):
+            raw = raw.split("/", 1)[1]
+        while slash and "/" in raw and not any(ch.isdigit() for ch in raw.rsplit("/", 1)[1]):
+            raw = raw.rsplit("/", 1)[0]
+        start = text.index(raw, start, end)
+        end = start + len(raw)
+        digit_count = len(digits_only(raw))
+        letters = has_letters(raw)
+        long_code = (letters and digit_count >= LETTERED_MIN_DIGITS
+                     and len(account_chars(raw)) > max_digits and not re.search(r"[.,]", raw))
+        if (not (long_code or slash and digit_count >= min_digits)
+                or _is_date(raw) or taken.overlaps(start, end)):
+            continue
+        item = Finding(start, end, "review", raw, reason="slash" if slash else "too_long")
+        before = max(taken.last_end(start) or -1, found[-1].end if found else -1)
+        between = text[before:start] if 0 <= start - before <= ACCOUNT_KEYWORD_WINDOW and before >= 0 else ""
+        in_list = between.strip() and LIST_CONNECTOR.fullmatch(between)
+        if in_list or (letters_labelled if letters else digits_labelled)(item):
+            found.append(item)
+    return found
 
 
 def find_ssn_column_rest(text: str) -> List[Finding]:

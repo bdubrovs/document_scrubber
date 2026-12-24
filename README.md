@@ -214,6 +214,9 @@ Download them first, then scrub the downloaded file:
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
+- A labelled number with a slash (`Account 87654321/01`) is listed too, unless it
+  is a date.
+
 **Account numbers with letters** (`AB1234567`, `12-AB-34567`)
 
 Letters and digits together are often something else (an invoice, a product
@@ -223,7 +226,7 @@ code, a reference), so there are extra rules:
   (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
   the same account as `1234567`.
 - Any other can only be listed. It needs 6–17 letters and digits, at least 4 of
-  them digits (so `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
+  them digits; a longer one (an IBAN) is listed as unsure (so `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
   the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
   such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
 
@@ -439,7 +442,7 @@ with the reason and where it is:
 
 | Group | Reasons shown | What it means |
 |---|---|---|
-| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
+| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP; labelled as an account, with a slash in it or beside it | Probably an account. Gives the warning and exit code `3` |
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 

@@ -70,6 +70,7 @@ from scrubber.detectors import (
     find_beside_lettered,
     find_formatted_ssns,
     find_inside,
+    find_labelled_codes,
     find_lettered_accounts,
     find_review_numbers,
     find_ssn_column_rest,
@@ -227,6 +228,13 @@ class TextScrubber:
         if longer:
             spans = SpanLookup(longer)
             suspected = [f for f in suspected if not spans.overlaps(f.start, f.end)] + longer
+        if not excluded:
+            suspected += self._outside_ids(written or normalised, find_labelled_codes(
+                normalised, covered=findings + suspected,
+                digits_labelled=lambda f: self._has_label(normalised, f, column_header, columns),
+                letters_labelled=lambda f: self._has_letters_label(
+                    normalised, f, column_header, columns),
+                min_digits=s.min_digits, max_digits=s.max_digits))
         if unlabelled and not excluded:
             taken = SpanLookup(suspected)
             for f in find_review_numbers(normalised, taken=findings,
@@ -262,6 +270,18 @@ class TextScrubber:
         headers = [column_header] + [c.header for c in columns
                                      if c.start <= number.start and number.end <= c.end]
         return any(self._column_kinds(header)[1] for header in headers) or keyword_before(
+            text, number.start, s.account_keywords, ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
+
+    def _has_letters_label(self, text: str, number: Finding, column_header: str,
+                           columns: Sequence[ColumnCell]) -> bool:
+        """_has_label for a number with letters, as the with_letters setting allows."""
+        s = self.settings
+        if s.with_letters == "off":
+            return False
+        headers = [column_header] + [c.header for c in columns
+                                     if c.start <= number.start and number.end <= c.end]
+        return any(is_account_number_header(header, s.account_keywords, s.exclude_keywords)
+                   for header in headers) or s.with_letters != "column" and keyword_before(
             text, number.start, s.account_keywords, ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
 
     def _add_sighting(self, new: Sighting) -> None:

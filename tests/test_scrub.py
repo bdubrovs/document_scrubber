@@ -735,3 +735,38 @@ def test_ssn_column(scrub_text, make_settings, tmp_path):
         ColumnCell(0, 8, "SSN"), ColumnCell(9, 20, "SSN"), ColumnCell(21, 28, "Order")])
     assert [new for _, _, new, _ in planned] == ["XXX-XX-XXXX"]
     assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("666-12-3456", "ssn_label")]
+
+
+# Scenario: labelled account numbers with a slash, and codes with letters longer
+# than an account usually is: after a word, under a heading and in a list.
+# Protects: each is listed, with no ID for a slash, as the setting for letters
+# allows. Dates, unlabelled ones and our own IDs are not.
+# A failure means a labelled account stays readable and nobody is told.
+def test_labelled_codes_are_listed(scrub_text, make_settings, tmp_path):
+    iban = "DE89370400440532013000"
+    for text, header, listed in (
+            ("Account 87654321/01", "", [("87654321/01", "slash")]),
+            ("87654321/01", "Account Number", [("87654321/01", "slash")]),
+            ("Account 87654321/closed", "", [("87654321", "slash")]),
+            ("Account/87654321", "", [("87654321", "slash")]),
+            ("Account CD7654321/2", "", [("CD7654321/2", "slash")]),
+            ("Accounts: 87654321/01, 87654322/02 and 87654323/03", "",
+             [("87654321/01", "slash"), ("87654322/02", "slash"), ("87654323/03", "slash")]),
+            ("Account 44332211/01", "", [("44332211/01", "contains")]),
+            (f"Account {iban}", "", [(iban, "too_long")]),
+            (iban, "Account Number", [(iban, "too_long")]),
+            (f"Account {iban}, {iban[:-1]}1", "", [(iban, "too_long"), (iban[:-1] + "1", "too_long")])):
+        assert scrub_text("dictionary", text, header) == (text, listed), text
+    for text in ("Account opened 01/15/2024", "Account 2024/01/15", "Account 12/2024",
+                 "Account 2024/2025", "Account 01/01/2024-01/31/2024", "Account 15/Jan/2024",
+                 "Account n/a", "see 87654321/01", iban, "phone 87654321/01"):
+        assert scrub_text("dictionary", text) == (text, []), text
+        if text.startswith("Account"):
+            assert scrub_text("dictionary", text.split(" ")[-1], "Account Number")[1] == [], text
+    path = write_dictionary(tmp_path / "long.xlsx", [("44332211", "CUSTOMER_00001700123"), ("55443322", "C/170012")])
+    for policy, words, headed in (("off", 0, 0), ("column", 0, 1), ("review", 1, 1)):
+        scrubber = TextScrubber(make_settings(dictionary=path, with_letters=policy), AccountDictionary.load(path))
+        for text, header, count in ((f"Account {iban}", "", words), (iban, "Account Number", headed),
+                                    ("Account CUSTOMER_00001700123, C/170012", "", 0)):
+            scrubber.scrub(text, "x", header)
+            assert len(scrubber.take_suspects()) == count, (policy, text)
