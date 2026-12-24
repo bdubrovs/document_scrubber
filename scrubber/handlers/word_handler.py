@@ -34,8 +34,9 @@ KEY RULES
       If a number contains such a marker, the marker element is removed.
     * Tracked changes are scrubbed twice: the text as it reads with changes
       accepted, and as it read before (deleted text is still in the file).
-    * Table cells below the first row use the first row's cell in the same
-      column as a header hint.
+    * Table cells use the cell in the same column of their header row as a
+      hint. tables.py finds that row: usually the first, or a lower one when
+      title rows come first.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ from scrubber.handlers.office_zip import (
     verify_output,
 )
 from scrubber.scrub import Replacement, TextScrubber
+from scrubber.tables import header_rows
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
@@ -219,7 +221,7 @@ def _scrub_paragraphs(data: bytes, label: str, scrubber: TextScrubber, result: F
     """Scrub every paragraph in one XML part; return the new XML bytes."""
     root = etree.fromstring(data, safe_parser())
     tables = list(root.iter(W + "tbl"))
-    header_cache: Dict[Tuple[int, int], str] = {}
+    header_cache: Dict[int, Tuple[List[List[str]], List[Optional[int]]]] = {}
     paragraph_number = 0
     changed = False
 
@@ -233,7 +235,7 @@ def _scrub_paragraphs(data: bytes, label: str, scrubber: TextScrubber, result: F
             table, row_index, col_index = cell
             location = (f"{label}, table {tables.index(table) + 1}, "
                         f"row {row_index + 1}, cell {col_index + 1}")
-            header = _column_header(table, col_index, header_cache) if row_index > 0 else ""
+            header = _column_header(table, row_index, col_index, header_cache, scrubber)
 
         # View 1: the text with tracked changes accepted. View 2: the text as
         # it was before (only differs when the paragraph has tracked changes).
@@ -328,15 +330,23 @@ def _table_cell(paragraph) -> Optional[Tuple[object, int, int]]:
     return table, table.findall(W + "tr").index(row), row.findall(W + "tc").index(cell)
 
 
-def _column_header(table, col_index: int, cache: Dict) -> str:
-    """Text of the first-row cell in the same column (cached per table/column)."""
-    key = (id(table), col_index)
-    if key not in cache:
-        first_row = table.find(W + "tr")
-        cells = first_row.findall(W + "tc") if first_row is not None else []
-        cache[key] = ("".join(t.text or "" for t in cells[col_index].iter(W + "t"))
-                      if col_index < len(cells) else "")
-    return cache[key]
+def _column_header(table, row_index: int, col_index: int, cache: Dict,
+                   scrubber: TextScrubber) -> str:
+    """Text of the header cell above a table cell, or "" if there is none.
+
+    cache holds, per table, its cell texts and the header row of each row.
+    Both are worked out at the table's first cell, before anything in it has
+    changed.
+    """
+    if id(table) not in cache:
+        grid = [["".join(t.text or "" for t in cell.iter(W + "t"))
+                 for cell in row.findall(W + "tc")] for row in table.findall(W + "tr")]
+        cache[id(table)] = grid, header_rows(grid, scrubber)
+    grid, header_of = cache[id(table)]
+    header_index = header_of[row_index]
+    if header_index is None or col_index >= len(grid[header_index]):
+        return ""
+    return grid[header_index][col_index]
 
 
 # ---------------------------------------------------------------------------

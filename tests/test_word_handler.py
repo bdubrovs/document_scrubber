@@ -546,3 +546,24 @@ def test_unusual_part_name_is_scrubbed(tmp_path, scrubber):
     result = scrub_docx(source, target, scrubber)
     assert "98765432" not in zip_text(target).replace("</w:t></w:r><w:r><w:t>", "")
     assert any(r.location.startswith("word/document2.xml") for r in result.replacements)
+
+
+# Scenario: a table whose first row is one merged cell holding a title that
+# mentions accounts, with the real header in the second row.
+# Protects: the title is not taken for a header; the row below it is, so
+# accounts, with letters too, are replaced and order numbers are not.
+# A failure means accounts are missed or order numbers are replaced.
+def test_header_below_titles(tmp_path, scrubber):
+    d = docx.Document()
+    table = d.add_table(rows=1, cols=3)
+    for values in (["Order No", "Account Number", "Amount"], ["33000001", "9988001122", "10.50"],
+                   ["33000002", "CD1122334", "11.50"], ["33000003", "000012345", "12.50"]):
+        for cell, value in zip(table.add_row().cells, values):
+            cell.text = value
+    table.cell(0, 0).merge(table.cell(0, 2)).text = "Account Activity Report"
+    out, result, _ = run(tmp_path, scrubber, d)
+    rows = [[cell.text for cell in row.cells] for row in out.tables[0].rows]
+    assert rows[0][0] == "Account Activity Report"
+    assert rows[1:] == [["Order No", "Account Number", "Amount"], ["33000001", "ACCT4", "10.50"],
+                        ["33000002", "ACCT5", "11.50"], ["33000003", "ACCT1", "12.50"]]
+    assert result.replacements[0].location == "body, table 1, row 3, cell 2"
