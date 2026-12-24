@@ -20,7 +20,7 @@ import time
 import pytest
 
 from scrubber.detectors import account_key
-from scrubber.safety import found_whole, leftover_reason
+from scrubber.safety import blanker, found_whole, leftover_reason
 from scrubber.scrub import Replacement
 
 
@@ -192,11 +192,14 @@ def test_leading_zero_check_is_fast():
 # A failure means files that can't be scrubbed at all, or a miss getting through.
 def test_numbers_left_on_purpose():
     replaced = [record("account", "44332211"), record("ssn", "212345678")]
-    left_inside = ["44332211-2026", "4433 2211 5566 7788"]
+    blank = blanker(["44332211-2026", "4433 2211 5566 7788", "44332211-2026-7", "$44332211"])
     for text in ("ref 44332211-2026.", "44332211\u20112026", "card 4433 2211 5566 7788"):
-        assert leftover_reason([text], replaced, 6, left_inside) is None, text
+        assert leftover_reason([text], replaced, 6, [blank(text)]) is None, text
     assert leftover_reason(["ref 44332211-2026."], replaced, 6) is not None  # not listed: a miss
     for text in ("44332211", "44332211-20267", "x44332211-2026", "44332211-2026 44332211"):
-        assert leftover_reason([text], replaced, 6, left_inside) == \
+        assert leftover_reason([text], replaced, 6, [blank(text)]) == \
             "a replaced account value is still readable", text
-    assert "ssn" in leftover_reason(["212345678-1"], replaced, 6, ["212345678-1"])
+    assert "ssn" in leftover_reason(["212345678-1"], replaced, 6, ["\0" * 11])
+    # The longest one wins, and the text keeps its length.
+    assert blank("x 44332211-2026-7, $44332211.") == f"x {chr(0) * 15}, {chr(0) * 9}."
+    assert blanker([])("44332211-2026") == "44332211-2026"

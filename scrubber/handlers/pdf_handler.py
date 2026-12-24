@@ -59,7 +59,7 @@ import pymupdf
 
 from scrubber.handlers import FileResult
 from scrubber.handlers.pdf_columns import SpanIndex, page_layout
-from scrubber.safety import leftover_reason
+from scrubber.safety import blanker, leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
 # Read all text, including any outside the visible page area (no clipping),
@@ -539,7 +539,8 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int,
             strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    reason = leftover_reason(strings, replacements, min_digits, left_inside)
+    blank = blanker(left_inside)
+    reason = leftover_reason(strings, replacements, min_digits, [blank(s) for s in strings])
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")

@@ -51,6 +51,7 @@ from lxml import etree
 
 from scrubber.handlers import FileResult
 from scrubber.handlers.office_zip import (
+    MARKERS,
     check_zip_limits,
     is_xml_part,
     safe_parser,
@@ -71,8 +72,7 @@ _PARAGRAPH_PARTS = re.compile(
 _TEXT_TAGS = (W + "t", W + "delText")
 # Field codes (HYPERLINK "...", MERGEFIELD ...), often split over several runs.
 _FIELD_TAG = W + "instrText"
-_MARKERS = {W + "tab": " ", W + "br": "\n", W + "cr": "\n",
-            W + "noBreakHyphen": "-", W + "softHyphen": ""}
+_MARKERS = {W + name: text for name, text in MARKERS.items()}
 
 # Text inside these is only in one "view" of a tracked change.
 _INSERTED = (W + "ins", W + "moveTo")
