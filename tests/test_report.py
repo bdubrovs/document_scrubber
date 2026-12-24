@@ -162,9 +162,14 @@ def test_summary_plurals():
     ("x-AB-1234567.pdf", "x-**-****567.pdf"),
     ("AB 1234567 and 8765\u20114321", "** ****567 and ****\u2011*321"),
     ("87654321_87654321", "*****321_*****321"),
+    # One listed number, read across "." and "," only between digits.
+    ("Statement 87654321.2026.csv", "Statement ********.*026.csv"),
+    ("(87654321,2026)", "(********,*026)"),
+    ("87654321, 87654321.", "*****321, *****321."),
 ])
 def test_hide_numbers(text, expected):
-    assert hide_numbers(text, {account_key("87654321"), account_key("AB1234567")}) == expected
+    assert hide_numbers(text, {
+        account_key("87654321"), account_key("AB1234567"), "876543212026"}) == expected
 
 
 # Scenario: listed numbers 1234567 and 0000012 beside longer numbers, codes,

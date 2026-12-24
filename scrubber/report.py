@@ -144,7 +144,8 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
 
     Matches the way accounts are compared everywhere, not letter for letter:
     other leading zeros, dashes, spaces and capitals are the same number. In
-    names "_", "/" and "\\" stand between numbers too. So the text is read as
+    names "_", "/" and "\\" stand between numbers too, and "." or "," between two
+    digits ("44332211.2026" is listed as one number). So the text is read as
     pieces, and pieces with a single joiner between them are tried together,
     the longest match first ("x-ab-1234567" holds AB1234567). Only whole
     pieces match, but a digits-only number also matches a whole run of digits
@@ -162,7 +163,9 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
         for last in range(first, min(len(pieces), first + _MAX_PIECES)):
             if last > first:
                 gap = joiners[pieces[last - 1][1]:pieces[last][0]]
-                if len(gap) != 1 or gap not in _JOINERS:
+                in_number = gap in (".", ",") and joiners[pieces[last - 1][1] - 1].isdecimal() \
+                    and joiners[pieces[last][0]].isdecimal()
+                if len(gap) != 1 or not (gap in _JOINERS or in_number):
                     break  # these two pieces can't be one number
             whole = text[start:pieces[last][1]]
             if (sum(ch.isalnum() for ch in whole) >= _SHORTEST_HIDDEN
@@ -193,11 +196,12 @@ def hidden_keys(reports: Iterable[FileReport]) -> Set[str]:
 def shown_text(reports: Iterable[FileReport], show_originals: bool) -> Callable[[str], str]:
     """A function that makes a name, place or message ready to show.
 
-    It cleans the text and, unless originals are shown, masks the suspected
-    numbers of the whole run in it.
+    Unless originals are shown, it masks the suspected numbers of the whole run
+    in the text. It also cleans it.
     """
     keys = set() if show_originals else hidden_keys(reports)
-    return lambda text: hide_numbers(clean(text), keys)
+    # Cleaned last: it turns the non-breaking space in "4433 2211" into a "?".
+    return lambda text: clean(hide_numbers(str(text), keys))
 
 
 def shown_original(record: Replacement, show_originals: bool) -> str:
