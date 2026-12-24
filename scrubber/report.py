@@ -4,7 +4,8 @@ Builds the report of every change made, for the screen and an optional CSV.
 WHERE IT SITS
     cli.py hands the run's FileReports (one per input file) and Suspects (one
     per suspected number, see suspects.py) to format_report() (printed) and
-    write_report_csv() (--report file). The page (ui.py) uses readable_note()
+    write_report_csv() (--report file), and the Suspects to
+    save_suspects_list() (the Excel list beside the dictionary). The page (ui.py) uses readable_note()
     and the masking helpers for its own results.
 
 DATA FLOW
@@ -34,15 +35,24 @@ KEY RULES
       a line says how many more there are. In the CSV only the unsure numbers
       are ever cut; likely accounts and possible SSNs are all there.
     * The warning is printed even with --quiet.
+    * The Excel list is the one place with FULL suspected numbers, so the
+      owner can copy them into the dictionary. Only its owner can open it
+      (on macOS and Linux), every cell is text, never a formula, and each run
+      replaces or removes it.
 """
 
 from __future__ import annotations
 
 import csv
+import os
 import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set
+
+import openpyxl
+from openpyxl.cell import WriteOnlyCell
 
 from scrubber.detectors import account_key, normalize_separators
 from scrubber.handlers import FileResult
@@ -72,6 +82,23 @@ SCREEN_ROWS = 50
 SCREEN_PLACES = 3
 # Most unsure numbers in the CSV. The other two groups are never cut there.
 MAX_UNSURE_ROWS = 1000
+
+# Excel sheets end at row 1,048,576; the list stops a little earlier.
+MAX_LIST_ROWS = 1_000_000
+LIST_NOTE = ("FULL numbers, still readable in the scrubbed copies. Keep this file private. "
+             "The next run replaces it.")
+LIST_HEADERS = ("Account Number", "Account ID", "Why", "Group", "Files", "Where", "Places")
+LIST_WIDTHS = (24, 14, 34, 16, 34, 60, 8)
+LIST_HELP = (
+    "1. On the sheet Suspected, find the rows that really are account numbers.",
+    "2. Copy their columns A and B to the bottom of the Accounts sheet in your dictionary, "
+    "under the same two headers. Save and close it.",
+    "3. Run the scrubber again on the original files. Those accounts are now replaced.",
+    "Never add an SSN to the dictionary. A possible SSN has no ID here for that reason.",
+    "The IDs are suggestions for the dictionary as it was during the run. Once you add other "
+    "rows to it, run again for a fresh list before you copy more.",
+    "Numbers you don't add are listed again after the next run.",
+)
 
 
 @dataclass
@@ -235,13 +262,14 @@ def _suspect_lines(suspects: Sequence[Suspect], show_originals: bool,
 
 def format_report(reports: List[FileReport], *, header: str, output_folder: str,
                   show_originals: bool, quiet: bool = False,
-                  suspects: Sequence[Suspect] = ()) -> str:
+                  suspects: Sequence[Suspect] = (), list_note: str = "") -> str:
     """Return the full printable report as one string.
 
     header           first line (which settings/dictionary were used)
     output_folder    shown at the end
     quiet            only failures, the summary and the warning
     suspects         the run's suspected numbers, as collect_suspects gives them
+    list_note        where the Excel list is (may be empty); shown with quiet too
     """
     shown = shown_text(reports, show_originals)
     lines: List[str] = []
@@ -292,6 +320,8 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
     if quiet and unsure and unsure < len(suspects):
         # The warning leaves these out, and with quiet no list shows them.
         lines.append(_unsure_note(unsure))
+    if list_note:
+        lines.append(list_note)
     lines.append(f"Output: {clean(output_folder)}")
     return "\n".join(lines)
 
@@ -378,3 +408,66 @@ def _suspect_rows(reports: List[FileReport], suspects: Sequence[Suspect],
         rows.append(["", "", GROUP_TYPE["unsure"], "", "",
                      f"...and {len(left_out)} more, also still readable"])
     return rows
+
+
+def save_suspects_list(path: Path, suspects: Sequence[Suspect]) -> bool:
+    """Write the Excel list of suspected accounts; return True if there is one.
+
+    With no suspects an earlier list is deleted, since it would be about
+    another run. Raises OSError if the file can't be written; the earlier list
+    is then still there.
+    """
+    if not suspects:
+        path.unlink(missing_ok=True)
+        return False
+    # Hidden, so it is never an input, and readable only by its owner.
+    handle, name = tempfile.mkstemp(prefix=".suspected-", suffix=".xlsx", dir=path.parent)
+    os.close(handle)
+    try:
+        _suspects_workbook(suspects).save(name)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)  # only still there if something failed
+    return True
+
+
+def _suspects_workbook(suspects: Sequence[Suspect]) -> openpyxl.Workbook:
+    """The Excel list: the numbers on one sheet, how to use them on another."""
+    # Write-only: rows go straight to disk, so a long list needs little memory.
+    workbook = openpyxl.Workbook(write_only=True)
+    sheet = workbook.create_sheet("Suspected")
+    sheet.freeze_panes = "A3"
+    for column, width in zip("ABCDEFG", LIST_WIDTHS):
+        sheet.column_dimensions[column].width = width
+
+    def row(*values) -> List[WriteOnlyCell]:
+        """Cells holding values as plain text, except for counts."""
+        cells = []
+        for column, value in enumerate(values):
+            cell = WriteOnlyCell(sheet, value=value if isinstance(value, int) else clean(value))
+            if not isinstance(value, int):
+                cell.data_type = "s"  # "=1+1" stays text instead of a formula
+            if column == 0:
+                cell.number_format = "@"  # so copied numbers keep their zeros
+            cells.append(cell)
+        return cells
+
+    sheet.append(row(LIST_NOTE))
+    sheet.append(row(*LIST_HEADERS))
+    unsure = in_group(suspects, "unsure")
+    listed = [s for s in suspects if s.group != "unsure"] + unsure[:MAX_UNSURE_ROWS]
+    listed = listed[:MAX_LIST_ROWS]
+    for s in listed:
+        where = "; ".join(f"{name}: {place}" for name, place in s.places)
+        sheet.append(row(s.number, s.suggested_id, REASON_TEXT[s.reason], GROUP_TYPE[s.group],
+                         "; ".join(dict.fromkeys(name for name, _ in s.places)),
+                         where + _more_places(s.count - len(s.places)), s.count))
+    left_out = len(suspects) - len(listed)
+    if left_out:
+        # Not in columns A or B, which people copy into the dictionary.
+        sheet.append(row("", "", f"...and {left_out} more, also still readable"))
+    help_sheet = workbook.create_sheet("How to use")
+    help_sheet.column_dimensions["A"].width = 110
+    for line in LIST_HELP:
+        help_sheet.append([line])
+    return workbook

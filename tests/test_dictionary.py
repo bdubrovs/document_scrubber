@@ -329,6 +329,16 @@ def test_refuses_save_after_outside_edit(tmp_path):
     assert ("000045678", "ACCT9") in read_dictionary(path)
 
 
+# Scenario: the next IDs are asked for, twice, then an account is added.
+# Protects: they continue after the highest ACCT number and reserve nothing.
+# A failure means the Excel list suggests an ID that is taken, or IDs are
+# skipped for numbers nobody approved.
+def test_next_ids_reserves_nothing(tmp_path):
+    d = AccountDictionary.load(write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS))
+    assert d.next_ids(0) == [] and d.next_ids(2) == d.next_ids(2) == ["ACCT4", "ACCT5"]
+    assert d.new_rows == [] and d.id_for("87654321") == ("ACCT4", True)
+
+
 # Scenario: another run is saving the dictionary at the same moment.
 # Protects: only one save at a time; the second refuses, keeps the file as
 # the first left it, and can save normally once the lock is free (then the

@@ -308,6 +308,10 @@ class AccountDictionary:
         self._next_number += 1
         return new_id
 
+    def next_ids(self, count: int) -> List[str]:
+        """The IDs the next count new accounts would get. Reserves nothing."""
+        return [f"{ID_PREFIX}{self._next_number + n}" for n in range(count)]
+
     @property
     def new_rows(self) -> List[Tuple[str, str]]:
         """(number, ID) pairs not saved yet, in the order they were made."""

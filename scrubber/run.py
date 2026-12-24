@@ -25,7 +25,9 @@ KEY RULES
       likely ones give exit code 3 so a script notices too.
     * Original files are never written to. The run refuses to start if an
       output file or the report file would land on an input file, the
-      dictionary (or its lock/backups) or the settings file.
+      dictionary (or its lock/backups), the Excel list of suspected accounts
+      beside it (cli.py writes it, in full numbers) or the settings file. The
+      list is never an input either.
     * SSNs and dictionary accounts in file and folder names are scrubbed too, so
       the output folder and the report never show them. A suspected number
       stays in the output's name; reports and error messages mask it.
@@ -69,7 +71,7 @@ from scrubber.handlers import FileResult, handler_for, supported_extensions
 from scrubber.report import FileReport, clean, hide_numbers, safe_error
 from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
-from scrubber.suspects import Sighting, Suspect, collect_suspects, in_group
+from scrubber.suspects import Sighting, Suspect, collect_suspects, in_group, suspects_path
 
 EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE, EXIT_STILL_READABLE = 0, 1, 2, 3
 
@@ -231,6 +233,10 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     # Only files with a scrubbed copy: nothing is readable in a copy that
     # doesn't exist.
     suspects = collect_suspects((r.name, r.suspects) for r in reports if r.copied)
+    # IDs for the ones that could be accounts; an SSN never gets one.
+    accounts = [s for s in suspects if s.group != "possible_ssn"]
+    for suspect, new_id in zip(accounts, scrubber.dictionary.next_ids(len(accounts))):
+        suspect.suggested_id = new_id
     # A failed file comes first: its text wasn't scrubbed at all.
     if any(r.error is not None for r in reports):
         code = EXIT_SOME_FAILED
@@ -356,7 +362,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
     """Refuse to start if any write could land on a file we must not change.
 
     Protected: every input file, the dictionary, its Excel lock file and its
-    backups, and the settings file. Checked: every scrubbed output and the
+    backups, the list of suspected accounts, and the settings file. Checked: every scrubbed output and the
     --report file. Two outputs with the same name are refused too (the
     second would silently replace the first).
     Messages name the scrubbed output path, never an original file name.
@@ -364,7 +370,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
     output = full_path(settings.output_folder)
     protected = {_path_key(job.source) for job in jobs}
     protected |= {_path_key(settings.dictionary), _path_key(lock_file_for(settings.dictionary)),
-                  _path_key(settings.settings_file)}
+                  _path_key(suspects_path(settings.dictionary)), _path_key(settings.settings_file)}
 
     def is_protected(path: Path) -> bool:
         """True if writing to path could change a file we must not change."""
@@ -375,7 +381,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
         target = _path_key(output / job.output)
         if is_protected(output / job.output):
             raise UsageError(f"output {job.output} would overwrite an input file, "
-                             f"the dictionary or the settings file")
+                             f"the dictionary, the list of suspected accounts or the settings file")
         if target in targets:
             raise UsageError(f"two inputs would write the same output file: {job.output}")
         targets.add(target)
@@ -384,7 +390,7 @@ def check_paths(jobs: List[Job], settings: Settings, report: Optional[Path]) -> 
         report = full_path(report)
         if is_protected(report) or _path_key(report) in targets:
             raise UsageError("--report would overwrite an input file, an output file, "
-                             "the dictionary or the settings file")
+                             "the dictionary, the list of suspected accounts or the settings file")
         if not report.parent.is_dir() or report.is_dir():
             raise UsageError("--report must be a file in a folder that exists")
 
@@ -407,11 +413,16 @@ def _walk(folder: Path, settings: Settings) -> List[Path]:
 
 
 def _is_excluded(path: Path, settings: Settings) -> bool:
-    """Files that are never inputs: hidden, Excel lock files, the dictionary and its backups."""
+    """Files that are never inputs.
+
+    Hidden files, Excel lock files, the dictionary, its backups and the list
+    of suspected accounts.
+    """
     name = path.name
     if name.startswith(".") or name.startswith("~$"):
         return True
-    if _path_key(path) == _path_key(settings.dictionary):
+    if _path_key(path) in (_path_key(settings.dictionary),
+                           _path_key(suspects_path(settings.dictionary))):
         return True
     return _is_dictionary_backup(path, settings)
 

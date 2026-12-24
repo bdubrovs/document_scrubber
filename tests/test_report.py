@@ -1,29 +1,37 @@
 """
 WHAT IS UNDER TEST
-    scrubber/report.py: the printed report and the --report CSV.
+    scrubber/report.py: the printed report, the --report CSV and the Excel
+    list of suspected accounts.
 
 HOW IT WORKS
-    Builds FileReport objects by hand (no documents) and checks the text.
+    Builds FileReport objects by hand (no documents) and checks the text; the
+    Excel list is written to tmp_path and opened again.
 """
 
 from __future__ import annotations
 
 import csv
+import os
 
+import openpyxl
 import pytest
 
+from scrubber import report as report_module
 from scrubber.detectors import account_key
 from scrubber.handlers import FileResult
 from scrubber.report import (
+    MAX_UNSURE_ROWS,
     FileReport,
     clean,
     format_report,
     hide_numbers,
     safe_error,
+    save_suspects_list,
     write_report_csv,
 )
 from scrubber.scrub import Replacement
 from scrubber.suspects import Sighting, collect_suspects
+from tests.conftest import zip_text
 
 RECORDS = [
     Replacement("account", "000012345", "ACCT1", "Sheet1!B4"),
@@ -209,3 +217,103 @@ def test_names_and_places_are_masked(tmp_path):
     assert "Acct_*****321.xlsx: file name" in text and "**-****567.docx   FAILED" in text
     assert "row 3, column A (Ref *****766)" in text
     assert "Acct_87654321.xlsx" in both(True) and "Acct 8765-4321!B2" in both(True)
+
+
+# ------------------------------------------------------ the Excel list
+def saved_list(path, sightings, file_name="a.csv"):
+    """Write the list for these sightings; return the sheet Suspected's rows."""
+    suspects = collect_suspects([(file_name, sightings)])
+    for number, suspect in enumerate(suspects, 4):
+        suspect.suggested_id = "" if suspect.group == "possible_ssn" else f"ACCT{number}"
+    assert save_suspects_list(path, suspects) is True
+    workbook = openpyxl.load_workbook(path)
+    assert workbook.sheetnames == ["Suspected", "How to use"]
+    assert workbook["Suspected"].freeze_panes == "A3"
+    return [list(row) for row in workbook["Suspected"].iter_rows(values_only=True)]
+
+
+# Scenario: a list with a likely account, one with letters, a possible SSN and
+# an unsure number in 25 places.
+# Protects: full numbers as text with their leading zeros, a suggested ID for
+# all but the possible SSN, the reason, group, places and their real count;
+# only the owner can read the file, and no temporary file stays behind.
+# A failure means copied rows make a wrong dictionary entry, an SSN is offered
+# as an account, or others on the computer can read the numbers.
+def test_suspects_list_contents(tmp_path):
+    path = tmp_path / "accounts.suspected.xlsx"
+    rows = saved_list(path, [
+        Sighting("0087654321", "row 2", "column"), Sighting("AB-7654321", "row 3", "label"),
+        Sighting("212345678", "row 4", "nine_digits"),
+        *[Sighting("99887766", f"row {n}", "unlabelled") for n in range(25)]])
+    assert rows[0][0].startswith("FULL numbers") and "private" in rows[0][0]
+    assert rows[1] == ["Account Number", "Account ID", "Why", "Group", "Files", "Where", "Places"]
+    assert rows[2] == ["0087654321", "ACCT4", "under an account heading", "suspected account",
+                       "a.csv", "a.csv: row 2", 1]
+    assert rows[3][:4] == ["AB7654321", "ACCT5", "after an account word", "suspected account"]
+    assert rows[4][:4] == ["212345678", None, "9 digits with no label", "possible SSN"]
+    assert rows[5][0] == "99887766" and rows[5][3:5] == ["long number", "a.csv"] and rows[5][6] == 25
+    assert rows[5][5].count("row ") == 20 and rows[5][5].endswith(" (+5 more places)")
+    cells = openpyxl.load_workbook(path)["Suspected"]["A"][2:]
+    assert all(cell.number_format == "@" and cell.data_type == "s" for cell in cells)
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o077 == 0
+    assert [p.name for p in tmp_path.iterdir()] == [path.name]
+
+
+# Scenario: a suspected number in a file and a place named like formulas, with
+# a control character.
+# Protects: every cell is stored as text; no part of the workbook holds a formula.
+# A failure means a file name can run something when the owner opens the list,
+# or an odd name stops the list from being written.
+def test_suspects_list_no_formulas(tmp_path):
+    path = tmp_path / "list.xlsx"
+    rows = saved_list(path, [Sighting("87654321", "=2+2\x1b", "column")], "=1+1.csv")
+    assert rows[2][4:6] == ["=1+1.csv", "=1+1.csv: =2+2?"]
+    assert "<f>" not in zip_text(path) and "<f " not in zip_text(path)
+
+
+# Scenario: a run that finds nothing, after one that did; then once more.
+# Protects: the earlier list is deleted, and having none is fine.
+# A failure means the owner approves numbers from an old list.
+def test_old_list_removed_when_nothing_found(tmp_path):
+    path = tmp_path / "list.xlsx"
+    saved_list(path, [Sighting("87654321", "x", "column")])
+    assert save_suspects_list(path, []) is False and not path.exists()
+    assert save_suspects_list(path, []) is False
+
+
+# Scenario: more unsure numbers than the list holds, and as many likely ones;
+# then a sheet that is full.
+# Protects: likely ones are all there; a last row says how many are left out,
+# in neither of the columns people copy.
+# A failure means numbers are left out in silence, or the note ends up in the
+# dictionary.
+def test_unsure_rows_capped_with_count(tmp_path, monkeypatch):
+    count = MAX_UNSURE_ROWS + 3
+    many = [Sighting(str(first + n), "x", reason) for n in range(count)
+            for first, reason in ((10000000, "column"), (20000000, "unlabelled"))]
+    rows = saved_list(tmp_path / "list.xlsx", many)[2:]
+    assert sum(row[3] == "suspected account" for row in rows) == count
+    assert sum(row[3] == "long number" for row in rows) == MAX_UNSURE_ROWS
+    assert rows[-1][:3] == [None, None, "...and 3 more, also still readable"]
+    monkeypatch.setattr(report_module, "MAX_LIST_ROWS", 5)
+    rows = saved_list(tmp_path / "list.xlsx", many)[2:]
+    assert len(rows) == 6 and rows[-1][2] == f"...and {2 * count - 5} more, also still readable"
+
+
+# Scenario: the list can't be put in place.
+# Protects: the error is passed on, the earlier list stays, and the temporary
+# file with full numbers is gone.
+# A failure means full numbers stay behind in a hidden file.
+def test_suspects_list_failure_leaves_nothing(tmp_path, monkeypatch):
+    path = tmp_path / "list.xlsx"
+    saved_list(path, [Sighting("87654321", "x", "column")])
+    before = path.read_bytes()
+
+    def fail(*args):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(report_module.os, "replace", fail)
+    with pytest.raises(PermissionError):
+        save_suspects_list(path, collect_suspects([("a", [Sighting("99887766", "x", "column")])]))
+    assert [p.name for p in tmp_path.iterdir()] == ["list.xlsx"] and path.read_bytes() == before

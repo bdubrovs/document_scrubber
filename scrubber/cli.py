@@ -9,7 +9,9 @@ DATA FLOW
     1. Read the command line and settings.ini (flags override the file).
     2. run_scrub() does the run: dictionary, names, path checks, scrubbing
        into staging, publishing (see run.py for each step).
-    3. Print the report, with the suspected numbers that are still readable
+    3. Write the Excel list of suspected accounts beside the dictionary, or
+       delete an earlier one if this run found none.
+    4. Print the report, with the suspected numbers that are still readable
        (and write --report CSV if asked).
 
 KEY RULES
@@ -20,7 +22,7 @@ KEY RULES
 EXIT CODES
     0  every file scrubbed (or skipped with a reason)
     1  at least one file failed (the rest were scrubbed), or the --report
-       file couldn't be written
+       file or the Excel list couldn't be written
     2  nothing was done: bad settings, bad dictionary or bad paths
     3  as 0, but likely account numbers that aren't in the dictionary are
        still readable in the scrubbed copies (the report lists them)
@@ -35,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from scrubber.report import clean, format_report, safe_error, write_report_csv
+from scrubber.report import clean, format_report, safe_error, save_suspects_list, write_report_csv
 from scrubber.run import EXIT_NOTHING_DONE, EXIT_OK, EXIT_SOME_FAILED, run_scrub
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
@@ -44,6 +46,7 @@ from scrubber.settings import (
     ensure_settings_file,
     load_settings,
 )
+from scrubber.suspects import suspects_path
 
 # The usual exit code for a program stopped with Ctrl+C.
 EXIT_INTERRUPTED = 130
@@ -95,9 +98,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     header = (f"Scrubbing {count} file{'s' if count != 1 else ''} with "
               f"{settings.settings_file.name} "
               f"(dictionary: {settings.dictionary}{', last 3 digits' if settings.mode == 'last3' else ''})")
+    list_path, list_note, code = suspects_path(settings.dictionary), "", result.exit_code
+    try:
+        if save_suspects_list(list_path, result.suspects):
+            list_note = f"Full numbers, to copy into the dictionary: {clean(list_path)} (keep it private)"
+        list_error = ""
+    except OSError as exc:  # for example the earlier list is open in Excel on Windows
+        list_error = f"error: list of suspected accounts not written: {safe_error(exc)}"
+        code = EXIT_SOME_FAILED
     print(format_report(result.reports, header=header, output_folder=str(settings.output_folder),
                         show_originals=settings.show_originals, quiet=args.quiet,
-                        suspects=result.suspects))
+                        suspects=result.suspects, list_note=list_note))
+    if list_error:
+        print(list_error, file=sys.stderr)
     if args.report:
         try:
             write_report_csv(args.report, result.reports, result.suspects, settings.show_originals)
@@ -107,7 +120,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"error: report not written: {safe_error(exc)}", file=sys.stderr)
             return EXIT_SOME_FAILED
 
-    return result.exit_code
+    return code
 
 
 def _load_settings(args) -> Settings:

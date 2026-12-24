@@ -361,7 +361,7 @@ def test_run_never_writes_dictionary(ws, monkeypatch, mode, broken):
     before = {p.name for p in ws.root.iterdir()}
     assert ws.run("--mode", mode) == (1 if broken else 3)
     ws.assert_inputs_unchanged()
-    assert {p.name for p in ws.root.iterdir()} - before == {"out"}
+    assert {p.name for p in ws.root.iterdir()} - before == {"out", "accounts.suspected.xlsx"}
 
 
 # Scenario: the run is interrupted part-way (Ctrl+C).
@@ -557,6 +557,94 @@ def test_exit_codes(ws, capsys, files, code):
     assert ws.run(inputs=[folder]) == code
     out = capsys.readouterr().out
     assert ("possible SSN" in out) == ("212345678" in files["a.csv"])
+
+
+# Scenario: a run with unlisted accounts, one also in a file name, masked;
+# then the same quietly.
+# Protects: the Excel list beside the dictionary holds them in full, the
+# screen says where it is, and the screen, error output and --report don't
+# show one.
+# A failure means full numbers end up in a log or a shared report, or the
+# owner can't find the list.
+@pytest.mark.parametrize("quiet", [[], ["--quiet"]])
+def test_list_is_the_only_place_with_full_numbers(ws, capsys, quiet):
+    (ws.inputs / "Account AB7654321.csv").write_text("Account 0099887766\n")
+    assert ws.run("--report", str(ws.root / "r.csv"), *quiet) == 3
+    output = capsys.readouterr()
+    shown = output.out + output.err + (ws.root / "r.csv").read_text(encoding="utf-8")
+    assert not [n for n in ("AB7654321", "99887766", "87654321") if n in shown]
+    assert str(ws.root / "accounts.suspected.xlsx") in output.out
+    rows = list(openpyxl.load_workbook(ws.root / "accounts.suspected.xlsx")["Suspected"].values)[2:]
+    assert [row[:2] for row in rows] == [
+        ("AB7654321", "ACCT4"), ("0099887766", "ACCT5"), ("87654321", "ACCT6")]
+
+
+# Scenario: the list lies in the folder being scrubbed, given as a file, or
+# where an output or the --report file would go.
+# Protects: it is never scrubbed, and nothing else may take its place.
+# A failure means full numbers are copied to the output folder, or another
+# file is lost when the list is written.
+def test_suspects_list_is_protected(ws, capsys):
+    inner = write_dictionary(ws.inputs / "accounts.xlsx", SAMPLE_ROWS)
+    found = ws.inputs / "accounts.suspected.xlsx"
+    assert ws.run("--dictionary", str(inner)) == 3 and found.exists()
+    assert ws.run("--dictionary", str(inner)) == 3
+    assert not list(ws.out.rglob("*suspected*"))
+    capsys.readouterr()
+    assert ws.run("--dictionary", str(inner), inputs=[found]) == 0
+    assert "No files to scrub." in capsys.readouterr().out
+    other = ws.root / "elsewhere" / "accounts.suspected.xlsx"
+    write_dictionary(other, SAMPLE_ROWS)
+    before = found.read_bytes()
+    assert ws.run("--dictionary", str(inner), "--out", str(ws.inputs), inputs=[other]) == 2
+    assert "list of suspected accounts" in capsys.readouterr().err
+    assert ws.run("--dictionary", str(inner), "--report", str(found)) == 2
+    assert "--report would overwrite" in capsys.readouterr().err
+    assert found.read_bytes() == before
+
+
+# Scenario: the list can't be written (it is open in Excel on Windows), with
+# an account number in the error.
+# Protects: exit code 1 and an error with no full number; the report with its
+# warning is still printed, and the scrubbed files stay.
+# A failure means the owner isn't told what is readable, or a full number is
+# shown in an error.
+def test_list_write_failure(ws, capsys, monkeypatch):
+    def fail(path, suspects):
+        raise PermissionError("can't replace 87654321")
+
+    monkeypatch.setattr(cli, "save_suspects_list", fail)
+    assert ws.run("--report", str(ws.root / "r.csv")) == 1
+    output = capsys.readouterr()
+    assert "WARNING: 1 likely account number" in output.out and "Full numbers" not in output.out
+    assert "list of suspected accounts not written" in output.err and "87654321" not in output.err
+    assert (ws.out / "clients.csv").exists() and (ws.root / "r.csv").exists()
+
+
+# Scenario: accounts with leading zeros, letters and dashes are listed; the
+# owner copies columns A and B of those rows under the dictionary's own and
+# runs again.
+# Protects: the numbers are replaced with exactly those IDs, nothing likely
+# is left (exit code 0), and the list is gone.
+# A failure means the owner's approval doesn't work, or changes a number.
+def test_copied_rows_work(ws, capsys):
+    folder = ws.root / "approve"
+    folder.mkdir()
+    (folder / "a.csv").write_text(
+        "Account Number\n0087654321\nab-7654321\n1234-567890\n12-CD-34567\n")
+    assert ws.run(inputs=[folder]) == 3
+    found = ws.root / "accounts.suspected.xlsx"
+    copied = [row[:2] for row in openpyxl.load_workbook(found)["Suspected"].iter_rows(min_row=3)]
+    book = openpyxl.load_workbook(ws.dictionary)
+    for number, ident in copied:
+        row = book.active.max_row + 1
+        for column, cell in enumerate((number, ident), 1):
+            pasted = book.active.cell(row=row, column=column, value=cell.value)
+            pasted.number_format = cell.number_format
+    book.save(ws.dictionary)
+    assert ws.run(inputs=[folder]) == 0
+    assert (ws.out / "a.csv").read_text() == "Account Number\nACCT4\nACCT5\nACCT6\nACCT7\n"
+    assert not found.exists()
 
 
 # Scenario: last3 mode with no dictionary file.

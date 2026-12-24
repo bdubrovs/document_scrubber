@@ -5,7 +5,7 @@ WHERE IT SITS
     run.py calls collect_suspects() after all files have been scrubbed, passing
     each file's list of Sighting objects (produced by TextScrubber._collect).
     The resulting List[Suspect] is stored in RunResult and passed to report.py
-    (screen and CSV) and ui.py (the page's JSON).
+    (screen, CSV and the Excel list) and ui.py (the page's JSON).
 
 DATA FLOW
     Sighting(original, location, reason) per piece of text, one per place seen
@@ -94,7 +94,8 @@ class Suspect:
     reason       the best (earliest in REASONS) reason from all sightings
     places       up to MAX_PLACES (file, location) pairs, in sighting order
     count        total number of sightings (may exceed len(places))
-    suggested_id tentative ID for the Excel list (empty if not set by run.py)
+    suggested_id the ID it would get, for the Excel list; set by run.py, empty
+                 for a possible SSN
     """
 
     key: str

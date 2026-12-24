@@ -732,7 +732,8 @@ def test_two_runs_at_once_never_disagree(tmp_path):
 # most accounts in it are not listed there; then the outputs once more. In
 # both account modes.
 # Protects: the promise of the tool: every unlisted account stays readable in
-# the copies and is in the report as a likely one, masked; every SSN and
+# the copies, is in the report as a likely one, masked, and in the Excel list
+# in full; every SSN and
 # dictionary account is gone; the exit code is 3; the dictionary isn't
 # touched; no full number is on screen; scrubbing twice changes nothing.
 # A failure means an account is left readable without a word, or a number
@@ -758,7 +759,10 @@ def test_unlisted_accounts_are_listed_not_replaced(corpus, mode):
     listed = {row[3] for row in report if row[2] == "suspected account"}
     assert listed == {mask_account(number) for number in corpus.accounts}
     assert dictionary.read_bytes() == before
-    assert sorted(p.name for p in corpus.root.glob("*accounts*")) == ["accounts.xlsx"]
+    assert sorted(p.name for p in corpus.root.glob("*accounts*")) == [
+        "accounts.suspected.xlsx", "accounts.xlsx"]  # no backup, no lock
+    excel = openpyxl.load_workbook(corpus.root / "accounts.suspected.xlsx")["Suspected"]
+    assert {row[0] for row in excel.values if row[3] == "suspected account"} == corpus.accounts
 
     again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
     assert again.returncode == 3 and "-> " not in again.stdout
