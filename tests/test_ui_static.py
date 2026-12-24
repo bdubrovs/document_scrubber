@@ -121,7 +121,8 @@ def test_page_shows_suspects():
 # from the server.
 # A failure means a copy is saved under the masked name shown on the page.
 def test_download_named_by_the_server():
-    assert re.findall(r"link\.download = ([^;]*);", text("app.js")) == ['""']
+    # Not even an empty name: Safari then takes the end of the address, "0".
+    assert not re.search(r"\.download\s*=[^=]|setAttribute\(.download", text("app.js"))
 
 
 # Scenario: scan each page file for the removed Quit button and its script.

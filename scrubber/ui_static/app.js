@@ -253,7 +253,9 @@ function renderFile(file, run) {
   if (file.download !== null) {
     const link = el("a", "Download scrubbed copy");
     link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
-    link.download = "";  // the server gives the real name; file.name may be masked
+    // No "download" name here: file.name may be masked, and with an empty one
+    // Safari saves the file as "0". The server sends it as an attachment, with
+    // its real name, so the page stays open.
     const line = el("p");
     line.append(link);
     section.append(line);
