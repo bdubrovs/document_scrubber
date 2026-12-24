@@ -28,7 +28,7 @@ from scrubber.safety import leftover_reason
 from scrubber.scrub import Replacement, TextScrubber, mask_account
 from scrubber.settings import SettingsError, load_settings
 from scrubber.suspects import Sighting
-from tests.conftest import write_dictionary
+from tests.conftest import approve, write_dictionary
 
 KEYWORDS = ("account", "acct", "a/c", "routing")
 EXCLUDE = ("phone", "tel", "fax", "zip", "date", "amount", "invoice")
@@ -161,16 +161,21 @@ def test_dictionary_lettered_entry(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary, with_letters="off")
     out, records = s.scrub("Paid from kx4455667 today", "A1")
     assert out == "Paid from ACCT2 today"
-    assert records[0].new_id is False
+    assert [r.original for r in records] == ["kx4455667"]
 
 
 # Scenario: a new lettered number in an "Account Number" column, scrubbed
-# twice.
-# Protects: it gets a new ID stored with its letters, and a second run over
-# the output (which now holds ACCT3) changes nothing.
-# A failure means IDs get re-scrubbed or letters are lost from the file.
-def test_new_lettered_added_and_ids_not_rescrubbed(make_settings, lettered_dictionary):
-    s = make(make_settings, lettered_dictionary)
+# before and after it is approved, under both settings that list it.
+# Protects: it is left and listed whole; approved, it is stored with its
+# letters and replaced; a second run over the output (which now holds ACCT3)
+# changes nothing.
+# A failure means it is replaced unasked, IDs get re-scrubbed or letters are
+# lost from the file.
+@pytest.mark.parametrize("policy", ["review", "keyword"])
+def test_new_lettered_listed_and_ids_not_rescrubbed(make_settings, lettered_dictionary, policy):
+    s = make(make_settings, lettered_dictionary, with_letters=policy)
+    assert s.scrub("ab-7654321", "B2", column_header="Account Number") == ("ab-7654321", [])
+    assert approve(s) == ["ab-7654321"]
     out, _ = s.scrub("ab-7654321", "B2", column_header="Account Number")
     assert out == "ACCT3"
     assert s.dictionary.new_rows == [("ab7654321", "ACCT3")]
@@ -208,13 +213,15 @@ def test_review_mode_lists(make_settings, lettered_dictionary):
     assert quiet.take_suspects() == [Sighting("AB7654321", "C1", "label")]
 
 
-# Scenario: last3 mode with no dictionary.
-# Protects: lettered values are masked to their last 3 characters, and IDs
-# shaped like the configured prefix are still never taken.
-# A failure means letters leak in last3 mode.
-def test_last3_mode(make_settings):
-    s = TextScrubber(make_settings(mode="last3", with_letters="keyword"))
-    assert s.scrub("acct AB-1234567, ACCT42", "D1")[0] == "acct **-****567, ACCT42"
+# Scenario: last3 mode with a dictionary account, a new one and an ID.
+# Protects: the known one is masked to its last 3 characters, the new one is
+# left and listed, and IDs are still never taken.
+# A failure means letters leak in last3 mode, or an unapproved number is masked.
+def test_last3_mode(make_settings, lettered_dictionary):
+    s = make(make_settings, lettered_dictionary, mode="last3", with_letters="keyword")
+    text = "acct KX-4455667, AB-1234567, ACCT42"
+    assert s.scrub(text, "D1")[0] == "acct **-****667, AB-1234567, ACCT42"
+    assert [i.original for i in s.take_suspects()] == ["AB-1234567"]
     assert mask_account("AB1234567") == "******567"
 
 
@@ -252,6 +259,8 @@ def test_csv_round_trip(tmp_path, make_settings, lettered_dictionary):
     source, target = tmp_path / "in.csv", tmp_path / "out.csv"
     source.write_text("Account Number,Account ID,Account Type\n"
                       "AB7654321,ACCT1,Savings2024A\n", encoding="utf-8")
+    scrub_csv(source, target, s)
+    assert approve(s) == ["AB7654321"]
     scrub_csv(source, target, s)
     assert target.read_text(encoding="utf-8").splitlines()[1] == "ACCT3,ACCT1,Savings2024A"
 
@@ -322,17 +331,20 @@ def test_safety_check_longer_codes_pass():
 
 
 # Scenario: lists mixing digits-only and lettered accounts.
-# Protects: a lettered account after a digits-only one is listed (review) or
-# replaced (keyword); with only a space between them it is another field.
+# Protects: a lettered account after a digits-only one is listed, and replaced
+# once approved; with only a space between them it is another field.
 # A failure means an account in a list is left in place unseen.
-def test_mixed_list(make_settings, lettered_dictionary):
+@pytest.mark.parametrize("policy", ["review", "keyword"])
+def test_mixed_list(make_settings, lettered_dictionary, policy):
     text = "Accounts: 12345678, AB1234567 and CD7654321"
-    s = make(make_settings, lettered_dictionary)
-    assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, AB1234567 and CD7654321"
-    assert [i.original for i in s.take_suspects()] == ["AB1234567", "CD7654321"]
-    s = make(make_settings, lettered_dictionary, with_letters="keyword")
+    s = make(make_settings, lettered_dictionary, with_letters=policy)
+    assert s.scrub(text, "A1") == (text, [])
+    assert approve(s) == ["12345678", "AB1234567", "CD7654321"]
     assert s.scrub(text, "A1")[0] == "Accounts: ACCT3, ACCT4 and ACCT5"
     assert s.scrub("000012345 INV20240115", "A2")[0] == "ACCT1 INV20240115"
+    assert [i.reason for i in s.take_suspects()] == ["beside"]
+    s.scrub("KX 4455667, EF1111222", "A3")
+    assert approve(s) == ["EF1111222"]
     assert s.scrub("KX 4455667, EF1111222", "A3")[0] == "ACCT2, ACCT6"
 
 
@@ -379,18 +391,24 @@ def test_dictionary_plain_numbers_load(tmp_path, cell):
 
 # Scenario: a digits-only account after one with letters, in lists that
 # switch kind more than once, under every policy.
-# Protects: the digits-only numbers are replaced whatever with_letters says
-# about the others, and a second scrub changes nothing.
-# A failure means a labelled account number stays in the output.
-@pytest.mark.parametrize("policy, expected", [
-    ("off", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
-    ("column", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
-    ("review", "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
-    ("keyword", "Accounts: ACCT3, ACCT4, ACCT5 and ACCT6"),
+# Protects: the digits-only numbers are listed whatever with_letters says
+# about the others ("review" and "keyword" list the same), nothing is
+# replaced before it is approved, and a second scrub changes nothing.
+# A failure means a labelled account number stays in the output unlisted.
+@pytest.mark.parametrize("policy, listed, expected", [
+    ("off", ["12345678", "23456789"], "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
+    ("column", ["12345678", "23456789"], "Accounts: AB1234567, ACCT3, CD7654321 and ACCT4"),
+    ("review", ["AB1234567", "12345678", "CD7654321", "23456789"],
+     "Accounts: ACCT3, ACCT4, ACCT5 and ACCT6"),
+    ("keyword", ["AB1234567", "12345678", "CD7654321", "23456789"],
+     "Accounts: ACCT3, ACCT4, ACCT5 and ACCT6"),
 ])
-def test_digits_after_lettered_in_list(make_settings, lettered_dictionary, policy, expected):
+def test_digits_after_lettered_in_list(make_settings, lettered_dictionary, policy, listed, expected):
+    text = "Accounts: AB1234567, 12345678, CD7654321 and 23456789"
     s = make(make_settings, lettered_dictionary, with_letters=policy)
-    out, records = s.scrub("Accounts: AB1234567, 12345678, CD7654321 and 23456789", "A1")
+    assert s.scrub(text, "A1") == (text, [])
+    assert approve(s) == listed
+    out, records = s.scrub(text, "A1")
     assert out == expected
     assert s.scrub(out, "A1") == (out, [])
     assert leftover_reason([out], records, 6) is None
@@ -416,9 +434,11 @@ def test_digits_after_lettered_not_a_list(make_settings, lettered_dictionary, po
 # Scenario: the first account in the list is a known one, written with a
 # space, and a formatted SSN sits in another list.
 # Protects: known numbers start a list too, and SSNs stay SSNs.
-# A failure means the next account is missed, or an SSN gets an account ID.
+# A failure means the next account is missed, or an SSN is listed as one.
 def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
     s = make(make_settings, lettered_dictionary)
+    assert s.scrub("KX 4455667, 12345678", "A1")[0] == "ACCT2, 12345678"
+    assert approve(s) == ["12345678"]
     assert s.scrub("KX 4455667, 12345678", "A1")[0] == "ACCT2, ACCT3"
     assert s.scrub("Account AB1234567, 078-05-1120", "A2")[0] == "Account AB1234567, XXX-XX-XXXX"
 
@@ -428,7 +448,8 @@ def test_list_after_known_lettered_and_ssn(make_settings, lettered_dictionary):
 # digit accounts after the known one.
 # Protects: a space alone does not extend an unlabelled account into a list;
 # a comma or account keyword still does.
-# A failure means unrelated codes next to a known lettered account are replaced.
+# A failure means unrelated codes next to a known lettered account are called
+# likely accounts.
 def test_space_does_not_extend_lettered_list(make_settings, tmp_path):
     path = write_dictionary(tmp_path / "accounts.xlsx",
                             [("AB7654321", "ACCT1")])
@@ -436,14 +457,16 @@ def test_space_does_not_extend_lettered_list(make_settings, tmp_path):
     # AB7654321 is known; CD7654321 follows with only a space: not in a list.
     out_space, _ = s.scrub("Paid AB7654321 CD7654321", "A1")
     assert "ACCT1" in out_space      # the known account is replaced
-    assert "CD7654321" in out_space  # the unlabelled unknown one is not replaced
+    assert "CD7654321" in out_space  # the unknown one is not
     # AB7654321 is known; comma then digit accounts complete the list.
     # 77001133 follows with a comma (real separator), 88001133 follows with a
     # space but chain_context is True from the keyword "Accounts:".
+    assert approve(s) == []  # CD7654321 is only listed as unsure
     out_list, _ = s.scrub("Accounts: AB7654321, 77001133 88001133", "A2")
     assert "AB7654321" not in out_list  # known lettered replaced
-    assert "77001133" not in out_list   # digit after comma: replaced
-    assert "88001133" not in out_list   # digit after space with context: replaced
+    assert approve(s) == ["77001133", "88001133"]  # listed as part of the list
+    out_list, _ = s.scrub("Accounts: AB7654321, 77001133 88001133", "A2")
+    assert out_list == "Accounts: ACCT1, ACCT2 ACCT3"
 
 
 # Scenario: a dictionary with an older-style ID, whose table refuses to be

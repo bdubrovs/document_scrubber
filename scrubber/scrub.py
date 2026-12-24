@@ -11,14 +11,22 @@ DATA FLOW
     cells found under a heading: ColumnCell)
       -> detectors.py finds SSNs and account numbers
       -> each finding gets its replacement:
-           SSN                 -> settings.ssn_replacement (XXX-XX-XXXX)
-           account, dictionary -> its dictionary ID (ACCT1), new IDs added
-           account, last3      -> every digit or letter but the last 3
-                                  masked (****789, *******567)
+           SSN                    -> settings.ssn_replacement (XXX-XX-XXXX)
+           account in the
+           dictionary, dictionary -> its dictionary ID (ACCT1)
+           mode; last3 mode       -> every digit or letter but the last 3
+                                     masked (****789, *******567)
+           any other account      -> none: it is left as it is and listed as
+                                     suspected, with the reason
       -> the text is rebuilt from the end backwards (so earlier positions
          stay valid), and a Replacement record is returned for each change
 
 KEY RULES
+    * Only accounts in the dictionary are replaced, in both modes. A number that
+      only looks like an account never is, and is never added to the dictionary:
+      a wrong guess would be repeated in every later file.
+    * find() still returns such numbers: tables.py needs them to tell a number
+      from a column label.
     * Priority when two rules want the same digits: a formatted SSN first,
       then a number already in the dictionary, then a plain keyword-marked
       SSN, then a new account number.
@@ -40,10 +48,11 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass, replace
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_KEYWORD_WINDOW,
+    NUMBER_WORDS,
     SSN_KEYWORD_WINDOW,
     Finding,
     SpanLookup,
@@ -60,11 +69,12 @@ from scrubber.detectors import (
     is_account_number_header,
     is_bare_heading,
     is_empty_value,
+    is_new_lettered,
     is_phone_or_zip,
     keyword_before,
     normalize_separators,
 )
-from scrubber.dictionary import AccountDictionary, looks_like_new_id
+from scrubber.dictionary import AccountDictionary
 from scrubber.settings import Settings
 from scrubber.suspects import Sighting, better_reason
 
@@ -77,14 +87,12 @@ class Replacement:
     original     the original text (the report masks it before printing)
     replacement  what it was replaced with
     location     where in the file (for example "Sheet1!B4" or "page 2")
-    new_id       True when a new dictionary ID was made for this account
     """
 
     kind: str
     original: str
     replacement: str
     location: str
-    new_id: bool = False
 
 
 @dataclass(frozen=True)
@@ -130,18 +138,18 @@ def mask_ssn(raw: str) -> str:
 
 
 class TextScrubber:
-    """Scrubs text using one run's settings and (optionally) dictionary.
+    """Scrubs text using one run's settings and dictionary.
 
     settings    the run's Settings
-    dictionary  the loaded AccountDictionary; must be given in "dictionary"
-                mode and is ignored in "last3" mode
+    dictionary  the loaded AccountDictionary, in both modes: it says which
+                accounts to replace. It is only read, never added to.
     """
 
-    def __init__(self, settings: Settings, dictionary: Optional[AccountDictionary] = None):
-        if settings.mode == "dictionary" and dictionary is None:
-            raise ValueError("dictionary mode needs a loaded AccountDictionary")
+    def __init__(self, settings: Settings, dictionary: AccountDictionary):
+        if dictionary is None:
+            raise ValueError("both modes need a loaded AccountDictionary")
         self.settings = settings
-        self.dictionary = dictionary if settings.mode == "dictionary" else None
+        self.dictionary = dictionary
         self.start_suspects()
 
     # ------------------------------------------------- suspected numbers
@@ -160,7 +168,7 @@ class TextScrubber:
                  location: str, column_header: str, unlabelled: bool) -> None:
         """Add the suspected numbers in text that are not being replaced.
 
-        findings    what is being replaced in text
+        findings    what was found in text: replaced, or in listed too
         listed      suspected numbers already found by their context
         unlabelled  also look for long numbers that have no label
         """
@@ -202,13 +210,16 @@ class TextScrubber:
         self._sightings[key] = new
 
     def _is_known(self, number: str) -> bool:
-        return self.dictionary is not None and self.dictionary.is_known(number)
+        """True for an account in the dictionary, the only ones replaced."""
+        if self.settings.mode == "last3" and len(account_chars(number)) <= 3:
+            # The end of one of our own masks: "******345" holds "345", which
+            # is also how the entry 000000345 can be written.
+            return False
+        return self.dictionary.is_known(number)
 
     def _is_id(self, text: str) -> bool:
         """True for one of our replacement IDs (ACCT1), never an account."""
-        if self.dictionary is not None:
-            return self.dictionary.is_id(text)
-        return looks_like_new_id(text)
+        return self.dictionary.is_id(text)
 
     def is_own_replacement(self, text: str) -> bool:
         """True if the WHOLE text is something this tool writes itself.
@@ -221,7 +232,7 @@ class TextScrubber:
         if text == self.settings.ssn_replacement or self._is_id(text):
             return True
         # Masks are only ours in last3 mode: stars, then what was kept.
-        return self.dictionary is None and _MASKED_ACCOUNT.fullmatch(
+        return self.settings.mode == "last3" and _MASKED_ACCOUNT.fullmatch(
             re.sub(r"[ -]", "", text)) is not None
 
     def ends_in_label(self, text: str) -> bool:
@@ -458,13 +469,13 @@ class TextScrubber:
                 return accounts
             accounts = sorted(accounts + added, key=lambda f: f.start)
 
-    def replacement_for(self, finding: Finding) -> Tuple[str, bool]:
-        """Return (replacement text, made a new ID?) for one finding."""
+    def replacement_for(self, finding: Finding) -> str:
+        """The replacement text for an SSN or an account in the dictionary."""
         if finding.kind == "ssn":
-            return self.settings.ssn_replacement, False
-        if self.dictionary is None:  # last3 mode
-            return mask_account(finding.text), False
-        return self.dictionary.id_for(finding.text)
+            return self.settings.ssn_replacement
+        if self.settings.mode == "last3":
+            return mask_account(finding.text)
+        return self.dictionary.known_id(finding.text)
 
     def plan(self, text: str, location: str, column_header: str = "",
              columns: Sequence[ColumnCell] = (),
@@ -484,18 +495,93 @@ class TextScrubber:
         """
         if not text:
             return []
-        planned = []
         findings, listed = self._find(text, column_header, cell_starts)
         if columns:
             findings, listed = self._add_columns(text, findings, listed, columns)
-        self._collect(text, findings, listed, location, column_header, unlabelled)
-        # Reading order, so new IDs are numbered in the order a person
-        # reading the document would meet them.
-        for finding in findings:
-            new_text, is_new = self.replacement_for(finding)
-            record = Replacement(finding.kind, finding.text, new_text, location, is_new)
-            planned.append((finding.start, finding.end, new_text, record))
+        replaced, suspected = _split(findings)
+        self._collect(text, findings, suspected + listed, location, column_header, unlabelled)
+        return self._plan_replacements(replaced, location)
+
+    def _plan_replacements(self, replaced: List[Finding],
+                           location: str) -> List[Tuple[int, int, str, Replacement]]:
+        """What plan() returns, for findings that are to be replaced."""
+        planned = []
+        for finding in replaced:
+            new_text = self.replacement_for(finding)
+            planned.append((finding.start, finding.end, new_text,
+                            Replacement(finding.kind, finding.text, new_text, location)))
         return planned
+
+    def plan_name(self, name: str, location: str) -> List[Tuple[int, int, str, Replacement]]:
+        """plan() for a file or folder name (without its extension).
+
+        Names often join words with "_" or "-" ("John_123-45-6789"), which
+        would hide a number: it must stand alone to be found. So the name is
+        read with "_", and any "-" that isn't between two digits, as spaces
+        (same length, so positions match). A dash between digits is part of
+        the number ("123-45-6789", "0000-12345").
+
+        Read that way, the account AB-7654321 falls apart, and listing just
+        "7654321" would invite the owner to approve a different account. So
+        for the list, not for the replacements, such codes are put together
+        again (see _name_codes).
+        """
+        spaced = _NAME_JOINERS.sub(" ", name)
+        findings, listed = self._find(spaced)
+        replaced, suspected = _split(findings)
+        suspected += listed
+        # A code around something that is replaced is no code of its own.
+        codes = [span for span in self._name_codes(name)
+                 if not _overlaps_any(span, replaced)]
+        reading = spaced
+        if codes:
+            loose = find_review_numbers(normalize_separators(spaced), taken=replaced,
+                                        exclude=self.settings.exclude_keywords,
+                                        min_digits=self.settings.min_digits)
+            for code in codes:
+                reading = reading[:code.start] + code.text + reading[code.end:]
+            findings, listed = self._find(reading)
+            suspected = [f for f in _split(findings)[1] + listed if not _overlaps_any(f, replaced)]
+            # With no label, a code in a text is not listed. In a name its
+            # digits would be, as a long number, so list the whole code.
+            for code in codes:
+                part = next((n for n in loose if _overlaps_any(n, [code])), None)
+                if part is not None and not _overlaps_any(code, suspected) and (
+                        self.settings.review_numbers or part.reason != "unlabelled"):
+                    suspected.append(replace(code, reason=part.reason))
+        self._collect(reading, replaced + suspected, suspected, location, "", True)
+        return self._plan_replacements(replaced, location)
+
+    def _name_codes(self, name: str) -> List[Finding]:
+        """The dashed codes in a name that could be account numbers with letters.
+
+        "ab-7654321" and "12-AB-34567" are; the letters must be 3 or fewer, as
+        in the dictionary (has_note), and not a word that says what the number
+        is: "Statement-7654321", "Acct-7654321", "No-7654321" and
+        "tel-7654321" are a word and a number.
+        """
+        s = self.settings
+        words = (*s.account_keywords, *s.ssn_keywords, *s.exclude_keywords, *NUMBER_WORDS)
+
+        def fits(piece: str) -> bool:
+            """True for a piece that can be part of a code: digits, or a few letters."""
+            return piece.isdecimal() or (piece.isalpha() and len(piece) <= 3
+                                         and not contains_keyword(piece, words))
+
+        codes = []
+        for run in _DASHED_NAME_RUN.finditer(name):
+            start, taken = run.start(), []  # the code being built
+            for piece in [*run.group(0).split("-"), ""]:  # "" ends the last code
+                if piece and fits(piece):
+                    taken.append(piece)
+                    continue
+                code = "-".join(taken)
+                if len(taken) > 1 and is_new_lettered(code, self._is_known, self._is_id,
+                                                      s.min_digits, s.max_digits):
+                    codes.append(Finding(start, start + len(code), "review", code))
+                start += len(code) + bool(taken) + len(piece) + 1
+                taken = []
+        return codes
 
     def scrub(self, text: str, location: str, column_header: str = "") -> Tuple[str, List[Replacement]]:
         """Return (scrubbed text, list of Replacements made).
@@ -511,6 +597,22 @@ class TextScrubber:
         for start, end, new_text, _ in reversed(planned):
             result = result[:start] + new_text + result[end:]
         return result, [record for *_, record in planned]
+
+
+# "_" anywhere in a name, and "-" unless it sits between two digits.
+_NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")
+
+# Letters and digits joined by single dashes: ab-7654321.
+_DASHED_NAME_RUN = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
+
+
+def _split(findings: List[Finding]) -> Tuple[List[Finding], List[Finding]]:
+    """Return (what is replaced, what is only suspected): the heart of the tool.
+
+    Replaced are SSNs and accounts in the dictionary, and nothing else.
+    """
+    replaced = [f for f in findings if f.kind == "ssn" or f.known]
+    return replaced, [f for f in findings if not (f.kind == "ssn" or f.known)]
 
 
 def _moved(finding: Finding, by: int) -> Finding:

@@ -262,8 +262,8 @@ def test_bad_settings_shown(page):
 
 
 # Scenario: upload a CSV and an unsupported file, then run.
-# Protects: the full flow: scrubbed output in the output folder, new
-# dictionary row, masked results, suspected numbers, skipped file, and the
+# Protects: the full flow: scrubbed output in the output folder, unchanged
+# dictionary, masked results, suspected numbers, skipped file, and the
 # uploaded copies deleted.
 # A failure means the page gives different results from the command line,
 # or keeps copies of the originals.
@@ -277,23 +277,24 @@ def test_upload_and_run(page):
     assert upload_folder.parent == Path(tempfile.gettempdir())
     assert upload_folder.name.startswith(ui.UPLOAD_PREFIX) and not page.out.exists()
     status, data = page.run()
-    assert status == 200 and data["exit_code"] == 0
+    assert status == 200 and data["exit_code"] == 3
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
-    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX", "ACCT4"]
-    assert csv_result["replacements"][3]["new"] is True
+    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX"]
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
     assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
     assert data["suspects"]["unsure"] == {"total": 1, "items": [
         {"number": "*****432", "why": "long number with no label", "more_places": 0,
          "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}]}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
-    assert "1 new row" in data["dictionary_note"]
+    assert data["suspects"]["likely"] == {"total": 1, "items": [
+        {"number": "*****677", "why": "under an account heading", "more_places": 0,
+         "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}]}]}
     assert "123-45-6789" not in json.dumps(data)
     assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
-    assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS
 
 
 def readable_text(data):
@@ -382,8 +383,22 @@ def test_run_options(page):
     assert status == 200 and data["show_originals"] is True
     first = data["files"][0]["replacements"]
     assert first[1] == {"location": "row 2, column C (Account Number)", "kind": "account",
-                        "original": "000012345", "replacement": "******345", "new": False}
-    assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # last3 never adds rows
+                        "original": "000012345", "replacement": "******345"}
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # a run never adds rows
+
+
+# Scenario: a page run in either mode with no dictionary file.
+# Protects: the page says that the dictionary is missing and that both modes
+# need it; nothing is written.
+# A failure means a last-3 run on the page masks nothing without a word.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_run_without_dictionary(page, mode):
+    page.dictionary.unlink()
+    page.upload("clients.csv", CSV)
+    status, data = page.run(mode=mode)
+    assert status == 200 and data["exit_code"] == 2 and data["files"] == []
+    assert "dictionary not found" in data["error"] and "last 3 digits" in data["error"]
+    assert not page.out.exists()
 
 
 # Scenario: download a run's output, and try other indexes and run IDs.

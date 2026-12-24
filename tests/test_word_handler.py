@@ -23,7 +23,7 @@ from scrubber.dictionary import AccountDictionary
 from scrubber.handlers import office_zip
 from scrubber.handlers.word_handler import _apply, _Piece, scrub_docx
 from scrubber.scrub import TextScrubber
-from tests.conftest import zip_text
+from tests.conftest import approve, write_dictionary, zip_text
 
 
 @pytest.fixture
@@ -39,6 +39,13 @@ def run(tmp_path, scrubber, document):
     result = scrub_docx(source, target, scrubber)
     assert source.read_bytes() == before  # original never modified
     return docx.Document(target), result, target
+
+
+def run_approved(tmp_path, scrubber, document):
+    """Run, approve the accounts it lists, and run again; return that result."""
+    run(tmp_path, scrubber, document)
+    approve(scrubber)
+    return run(tmp_path, scrubber, document)
 
 
 # Scenario: a number split across bold and plain runs.
@@ -80,7 +87,7 @@ def test_table_header_hint(tmp_path, scrubber):
     table.cell(0, 0).text, table.cell(0, 1).text = "Name", "Account Number"
     table.cell(1, 0).text, table.cell(1, 1).text = "Ann", "87654321"
     table.cell(2, 0).text, table.cell(2, 1).text = "87654321", "12345"
-    out, result, _ = run(tmp_path, scrubber, d)
+    out, result, _ = run_approved(tmp_path, scrubber, d)
     t = out.tables[0]
     assert t.cell(1, 1).text == "ACCT4"
     assert t.cell(2, 1).text == "ACCT1"
@@ -254,7 +261,7 @@ def test_tabs_breaks_and_nonbreaking_hyphens(tmp_path, scrubber):
     _paragraph_xml(d, "<w:r><w:t>Account Number</w:t><w:br/><w:t>98765432</w:t></w:r>")
     _paragraph_xml(d, "<w:r><w:t>456</w:t><w:noBreakHyphen/><w:t>78</w:t>"
                       "<w:noBreakHyphen/><w:t>9012</w:t></w:r>")
-    _, result, path = run(tmp_path, scrubber, d)
+    _, result, path = run_approved(tmp_path, scrubber, d)
     raw = zip_text(path)
     assert "345-67-8901" not in raw and "98765432" not in raw and ">9012<" not in raw
     assert len(result.replacements) == 3
@@ -420,6 +427,29 @@ def test_unrecognised_part_with_ssn_fails(tmp_path, scrubber):
     assert "456" not in str(info.value)
 
 
+# Scenario: an unrecognised binary part holding a labelled account, a long
+# number with no label and nothing else; first unlisted, then in the dictionary.
+# Protects: the file is written and the account is listed with the part's
+# name, the unlabelled digits are not (binary data is full of them); a
+# dictionary account there still fails the file.
+# A failure means a file is refused over an unapproved number, an account in
+# such a part goes unmentioned, or a listed account ships readable.
+def test_unlisted_account_in_unrecognised_part(tmp_path, scrubber, make_settings):
+    d = docx.Document()
+    d.add_paragraph("x")
+    source, target = tmp_path / "in.docx", tmp_path / "out.docx"
+    d.save(source)
+    _add_parts(source, {"word/printerSettings/settings1.bin": b"Account 87654321 \x00 99887766 \x00"})
+    result = scrub_docx(source, target, scrubber)
+    assert result.replacements == [] and target.exists()
+    assert [(s.original, s.reason, s.location) for s in scrubber.take_suspects()] == [
+        ("87654321", "label", "part word/printerSettings/settings1.bin")]
+    path = write_dictionary(tmp_path / "listed.xlsx", [("87654321", "ACCT1")])
+    listed = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    with pytest.raises(ValueError, match="holds sensitive text"):
+        scrub_docx(source, tmp_path / "out2.docx", listed)
+
+
 # Scenario: embedded HTML/RTF chunks (altChunk) in plain, base64,
 # quoted-printable and UTF-16 form, found by extension or by relationship.
 # Protects: every text chunk fails the file, whatever its encoding, since
@@ -543,6 +573,8 @@ def test_unusual_part_name_is_scrubbed(tmp_path, scrubber):
     body = body.replace("<w:t>x</w:t>", "<w:t>Account 9876</w:t></w:r><w:r><w:t>5432</w:t>")
     _add_parts(source, {"word/document2.xml": body.encode()})
     target = tmp_path / "out.docx"
+    scrub_docx(source, target, scrubber)
+    assert approve(scrubber) == ["98765432"]
     result = scrub_docx(source, target, scrubber)
     assert "98765432" not in zip_text(target).replace("</w:t></w:r><w:r><w:t>", "")
     assert any(r.location.startswith("word/document2.xml") for r in result.replacements)
@@ -551,7 +583,8 @@ def test_unusual_part_name_is_scrubbed(tmp_path, scrubber):
 # Scenario: a table whose first row is one merged cell holding a title that
 # mentions accounts, with the real header in the second row.
 # Protects: the title is not taken for a header; the row below it is, so
-# accounts, with letters too, are replaced and order numbers are not.
+# accounts, with letters too, are listed (and replaced once approved) and
+# order numbers are not.
 # A failure means accounts are missed or order numbers are replaced.
 def test_header_below_titles(tmp_path, scrubber):
     d = docx.Document()
@@ -561,7 +594,7 @@ def test_header_below_titles(tmp_path, scrubber):
         for cell, value in zip(table.add_row().cells, values):
             cell.text = value
     table.cell(0, 0).merge(table.cell(0, 2)).text = "Account Activity Report"
-    out, result, _ = run(tmp_path, scrubber, d)
+    out, result, _ = run_approved(tmp_path, scrubber, d)
     rows = [[cell.text for cell in row.cells] for row in out.tables[0].rows]
     assert rows[0][0] == "Account Activity Report"
     assert rows[1:] == [["Order No", "Account Number", "Amount"], ["33000001", "ACCT4", "10.50"],

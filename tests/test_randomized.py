@@ -1,7 +1,7 @@
 """
 WHAT IS UNDER TEST
     TextScrubber on randomly generated text: every planted SSN and account
-    number must be removed, and every look-alike distractor (phones, dates,
+    number must be removed, new accounts once they are approved, and every look-alike distractor (phones, dates,
     ZIP codes, money, order numbers) must survive exactly.
 
 HOW IT WORKS
@@ -21,6 +21,7 @@ import pytest
 
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import TextScrubber
+from tests.conftest import approve
 
 CASES = 300
 KNOWN = ["000012345", "000023456", "000034567"]  # the sample dictionary
@@ -122,13 +123,17 @@ def _present(value, text):
 
 
 # Scenario: random mixes of planted values and look-alike distractors.
-# Protects: recall (every planted value removed) and precision (every
-# distractor kept exactly), plus idempotence on the result.
+# Protects: recall (every new account listed as likely, every planted value
+# removed once those are approved) and precision (nothing else is listed as
+# likely, every distractor kept exactly), plus idempotence on the result.
 # A failure means some realistic combination leaks data or damages text;
 # the message gives the seed to reproduce it.
 @pytest.mark.parametrize("seed", _seeds())
 def test_random_case(scrubber, seed):
     text, planted, keep = build_case(seed)
+    scrubber.scrub(text, "x")
+    approved = approve(scrubber)
+    assert set(approved) <= set(planted), f"seed {seed}: {approved} listed, planted {planted}"
     out, records = scrubber.scrub(text, "x")
     for value in planted:
         assert not _present(value, out), f"seed {seed}: planted {value!r} survived in {out!r}"

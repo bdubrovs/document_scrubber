@@ -190,15 +190,19 @@ def _check_unrecognised(name: str, data: bytes, scrubber: TextScrubber) -> None:
 
     Unrecognised parts and embedded objects other than Excel/Word files
     can't be edited safely, so they are copied as they are. Their bytes are
-    read as text and searched: if anything sensitive shows, the whole file
-    fails instead of leaking it (fail-closed).
+    read as text and searched: if anything that must be replaced shows, the
+    whole file fails instead of leaking it (fail-closed). Suspected accounts
+    are listed like anywhere else. Long numbers with no label are not: binary
+    data is full of digits that mean nothing.
     """
     # Read the bytes three ways: one byte per character, and as UTF-16 at
     # both byte offsets (Office binary objects store text as UTF-16).
     readings = [data.decode("latin-1"),
                 data.decode("utf-16-le", errors="replace"),
                 data[1:].decode("utf-16-le", errors="replace")]
-    if any(scrubber.find(text) for text in readings):
+    # Every reading, even after a hit, so nothing suspected is left out.
+    planned = [scrubber.plan(text, f"part {name}", unlabelled=False) for text in readings]
+    if any(planned):
         raise ValueError(f"part {name} holds sensitive text that can't be scrubbed; "
                          f"output not written")
 
@@ -383,7 +387,7 @@ def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: File
             inner = handlers[suffix](source, target, scrubber)
         prefix = f"embedded {PurePosixPath(name).name}: "
         result.replacements.extend(
-            Replacement(r.kind, r.original, r.replacement, prefix + r.location, r.new_id)
+            Replacement(r.kind, r.original, r.replacement, prefix + r.location)
             for r in inner.replacements)
         result.warnings.extend(prefix + w for w in inner.warnings)
         return target.read_bytes()

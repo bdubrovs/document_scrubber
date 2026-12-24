@@ -27,7 +27,7 @@ from scrubber.suspects import Sighting, collect_suspects
 
 RECORDS = [
     Replacement("account", "000012345", "ACCT1", "Sheet1!B4"),
-    Replacement("account", "87654321", "ACCT4", "Sheet2!C9", new_id=True),
+    Replacement("account", "87654321", "ACCT4", "Sheet2!C9"),
     Replacement("ssn", "078-05-1120", "XXX-XX-XXXX", "Sheet1!E4"),
 ]
 REPORTS = [
@@ -49,16 +49,15 @@ def report(**kwargs):
 # replacement; skips, failures, warnings and totals are shown.
 # A failure means the user can't see what was changed.
 def test_masked_report_lists_everything():
-    text = report(dictionary_note="Dictionary: 1 new row added to d.xlsx")
+    text = report()
     assert "Sheet1!B4  account  ******345   -> ACCT1" in text
-    assert "Sheet2!C9  account  *****321    -> ACCT4  (new, added to dictionary)" in text
+    assert "Sheet2!C9  account  *****321    -> ACCT4" in text
     assert "Sheet1!E4  SSN      ***-**-1120 -> XXX-XX-XXXX" in text
     assert "  warning: Sheet1!A2: formula changed" in text
-    assert "clean.csv\n  (nothing to scrub)" in text
+    assert "clean.csv\n  (nothing replaced)" in text
     assert "notes.pdf   SKIPPED: image-only PDF (needs OCR)" in text
     assert "bad.docx   FAILED: BadZipFile: File is not a zip file" in text
-    assert "Summary: 2 scrubbed, 1 skipped, 1 failed | 1 SSN, 2 account numbers (1 new ID added)" in text
-    assert "Dictionary: 1 new row added to d.xlsx" in text
+    assert "Summary: 2 scrubbed, 1 skipped, 1 failed | 1 SSN, 2 account numbers\n" in text
     assert text.endswith("Output: out")
 
 
@@ -112,7 +111,7 @@ def test_csv_report(tmp_path):
     rows = list(csv.reader(path.open(encoding="utf-8")))
     assert rows[0] == ["file", "location", "type", "original", "replacement", "note"]
     assert rows[1] == ["statements.xlsx", "Sheet1!B4", "account", "******345", "ACCT1", ""]
-    assert rows[2][5] == "new ID"
+    assert rows[2][5] == ""
     assert ["notes.pdf", "", "", "", "", "SKIPPED: image-only PDF (needs OCR)"] in rows
     assert ["bad.docx", "", "", "", "", "FAILED: BadZipFile: File is not a zip file"] in rows
     assert ["statements.xlsx", "", "", "", "", "warning: Sheet1!A2: formula changed; check that it still works"] in rows

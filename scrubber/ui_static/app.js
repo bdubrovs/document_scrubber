@@ -198,7 +198,6 @@ function showResults(result) {
   const summary = $("summary");
   summary.replaceChildren(el("span", parts.join(" · ") + ". "));
   summary.append(el("span", `Saved in ${result.output_folder}.`));
-  if (result.dictionary_note) summary.append(el("br"), el("span", result.dictionary_note));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
   renderSuspects(result.suspects);
 }
@@ -251,7 +250,7 @@ function renderFile(file, run) {
     line.append(link);
     section.append(line);
   }
-  if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing to scrub."));
+  if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
   if (file.replacements.length) {
     const table = el("table");
     const header = el("tr");
@@ -259,10 +258,8 @@ function renderFile(file, run) {
     table.append(header);
     for (const r of file.replacements) {
       const row = el("tr");
-      const replaced = el("td", r.replacement, "num");
-      if (r.new) replaced.append(" ", el("span", "new, added to dictionary", "new"));
       row.append(el("td", r.location), el("td", r.kind === "ssn" ? "SSN" : "account"),
-                 el("td", r.original, "num"), replaced);
+                 el("td", r.original, "num"), el("td", r.replacement, "num"));
       table.append(row);
     }
     section.append(table);
@@ -312,22 +309,22 @@ const FIELDS = [
   { section: "paths", key: "output_folder", label: "Output folder", kind: "text",
     help: "Where scrubbed copies are saved. Originals are never changed." },
   { group: "Account numbers" },
-  { section: "accounts", key: "mode", label: "Replace account numbers with", kind: "choice",
+  { section: "accounts", key: "mode", label: "Replace accounts in the dictionary with", kind: "choice",
     options: [["dictionary", "IDs from the dictionary (ACCT1)"], ["last3", "Only their last 3 digits (*****789)"]],
     help: "The default for each run; you can still change it on the Scrub tab." },
   { section: "accounts", key: "keywords", label: "Account words", kind: "list",
     help: "Words that mark a nearby number as an account number, separated by commas." },
   { section: "accounts", key: "exclude_keywords", label: "Not-an-account words", kind: "list",
     help: "Words that mean a nearby number is not an account number. May be empty." },
-  { section: "accounts", key: "min_digits", label: "Shortest new account number", kind: "number", min: 4, max: 30,
+  { section: "accounts", key: "min_digits", label: "Shortest suspected account number", kind: "number", min: 4, max: 30,
     help: "Digits, 4 to 30. Numbers already in the dictionary are always found." },
-  { section: "accounts", key: "max_digits", label: "Longest new account number", kind: "number", min: 4, max: 30,
+  { section: "accounts", key: "max_digits", label: "Longest suspected account number", kind: "number", min: 4, max: 30,
     help: "Digits, 4 to 30; not less than the shortest." },
-  { section: "accounts", key: "with_letters", label: "New account numbers with letters (AB1234567)", kind: "choice",
-    options: [["off", "Never replace"], ["column", "Replace in account number columns"],
-              ["review", "Replace in account number columns; list others for review"],
-              ["keyword", "Replace in columns, after an account word and in lists"]],
-    help: "Ones already in the dictionary are always replaced." },
+  { section: "accounts", key: "with_letters", label: "Suspected account numbers with letters (AB1234567)", kind: "choice",
+    options: [["off", "Don't list"], ["column", "List in account number columns"],
+              ["review", "Also after an account word and in lists"],
+              ["keyword", "Same as the one above (older name)"]],
+    help: "They are listed, not replaced. Ones already in the dictionary are always replaced." },
   { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before adding new accounts", kind: "yesno" },
   { group: "SSNs" },
   { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
@@ -337,7 +334,7 @@ const FIELDS = [
   { group: "Results" },
   { section: "report", key: "show_originals", label: "Show full original numbers in results", kind: "yesno",
     help: "Masked otherwise. The default for each run; you can still change it on the Scrub tab." },
-  { section: "report", key: "review_numbers", label: "List long numbers left unchanged, for review", kind: "yesno" },
+  { section: "report", key: "review_numbers", label: "Also list long numbers with no label", kind: "yesno" },
 ];
 const YES = ["yes", "true", "on", "1"];
 const NO = ["no", "false", "off", "0"];

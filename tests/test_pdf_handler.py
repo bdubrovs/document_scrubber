@@ -24,7 +24,7 @@ from scrubber.handlers.pdf_handler import _fitting_size, scrub_pdf
 from scrubber.run import run_scrub
 from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import load_settings
-from tests.conftest import draw_table, read_dictionary, write_dictionary
+from tests.conftest import approve, approve_found, draw_table, write_dictionary
 
 
 @pytest.fixture
@@ -69,6 +69,8 @@ def test_text_redacted_and_replaced(tmp_path, scrubber):
         "SSN 078-05-1120 and acct 000012345\nCall 555-123-4567",
         "Account Number:\n87654321",
     ])
+    run(tmp_path, scrubber, source)
+    assert approve(scrubber) == ["87654321"]
     target, result = run(tmp_path, scrubber, source)
     text = all_text(target)
     for original in ("078-05-1120", "000012345", "87654321"):
@@ -260,11 +262,11 @@ def test_form_field_name_scrubbed(tmp_path, scrubber):
 def scrub_run(folder, source, mode="dictionary", known=(), out="out"):
     """Scrub one PDF with run_scrub, as a person does; return (output, rows).
 
-    A real run reads every file twice: accounts found in the first read are
-    known in the second. scrub_pdf alone doesn't show what that changes.
+    The accounts that runs over it list are approved first, so the last run
+    knows them all. scrub_pdf alone doesn't show what that changes.
 
     known  accounts put in the dictionary first (if it doesn't exist yet)
-    rows   the numbers this run added to the dictionary
+    rows   the numbers approved: what the tool took for new accounts
     """
     dictionary = folder / "run-accounts.xlsx"
     if not dictionary.exists():
@@ -274,10 +276,9 @@ def scrub_run(folder, source, mode="dictionary", known=(), out="out"):
     settings_path.write_text(
         f"[paths]\ndictionary = {dictionary.name}\noutput_folder = {out}\n"
         f"[accounts]\nmode = {mode}\nbackup_dictionary = no\n", encoding="utf-8")
-    before = len(read_dictionary(dictionary))
+    rows = approve_found([source], load_settings(settings_path))
     done = run_scrub([source], load_settings(settings_path))
     assert done.exit_code == 0, (done.error, [r.error for r in done.reports])
-    rows = [str(number) for number, _ in read_dictionary(dictionary)[before:]]
     return folder / out / source.name, rows
 
 
@@ -355,10 +356,10 @@ def table_pdf(path, rows, columns, align=""):
 
 # Scenario: tables with accounts beside orders, references, checks and plain
 # amounts, scrubbed by a whole run, with the accounts new or known before.
-# Protects: every account is replaced and nothing else is; the dictionary
-# gets exactly the new accounts; scrubbing the copy again changes nothing.
-# A failure means accounts stay readable, or an order number is written into
-# the dictionary and replaced in every later file.
+# Protects: exactly the new accounts are listed as likely; once approved,
+# every account is replaced and nothing else is; scrubbing the copy again changes nothing.
+# A failure means accounts go unlisted, or the owner is offered an order
+# number, which would be replaced in every later file.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 @pytest.mark.parametrize("known", [False, True], ids=["new", "known"])
 @pytest.mark.parametrize("name", TABLES)
@@ -369,14 +370,14 @@ def test_tables_through_run_scrub(tmp_path, name, known, mode):
     words = all_text(scrubbed).split()
     for text in " ".join(cell for row in rows for cell in row).split():
         assert (text in words) == (text not in ACCOUNTS), text
-    assert sorted(added) == ([] if known or mode == "last3" else ACCOUNTS)
+    assert sorted(added) == ([] if known else ACCOUNTS)
     assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
 
 
 # Scenario: the same known and new account next to each other in a sentence,
 # with only a space in between.
 # Protects: the number after a known account is left alone.
-# A failure means a value beside any known account gets into the dictionary.
+# A failure means a value beside any known account is called a likely one.
 def test_number_beside_a_known_account(tmp_path):
     source = make_pdf(tmp_path / "in.pdf", ["Paid 66001122 77001133"])
     scrubbed, added = scrub_run(tmp_path, source, known=ACCOUNTS)
@@ -392,6 +393,8 @@ def test_table_values_under_headings(tmp_path, scrubber):
         ("Date", "SSN", "Account Number", "Order No"),
         ("01/02/2026", "212345678", "66001122", "77001122"),
         ("01/03/2026", "212345679", "QX7654321", "77001133")], FOUR)
+    run(tmp_path, scrubber, source)
+    assert approve(scrubber) == ["66001122", "QX7654321"]
     target, result = run(tmp_path, scrubber, source)
     assert [(r.kind, r.original) for r in result.replacements] == [
         ("ssn", "212345678"), ("account", "66001122"),
@@ -438,8 +441,8 @@ def test_second_scrub_changes_nothing(tmp_path, rows, mode):
 
 
 # Scenario: 40 made-up tables: random columns, order, alignment and values.
-# Protects: every planted account and SSN is replaced, whatever the layout,
-# and a second scrub adds nothing to the dictionary.
+# Protects: every planted account is listed and replaced once approved, and
+# every SSN is replaced, whatever the layout; a second scrub finds nothing.
 # A failure means some table layout still leaks numbers.
 @pytest.mark.parametrize("seed", range(40))
 def test_random_tables(tmp_path, seed):
@@ -481,8 +484,8 @@ def test_random_tables(tmp_path, seed):
 
 # Scenario: "Accounts:" with three numbers in separate cells of one row, and
 # the same numbers under each other and separated by commas.
-# Protects: across cells only the first is replaced and the rest are listed
-# for review; lists down the page and with commas are replaced in full.
+# Protects: across cells only the first counts as labelled and the rest are
+# listed as unsure; lists down the page and with commas count in full.
 # A failure means a row of other values is taken for a list of accounts, or
 # a real list is missed.
 def test_accounts_label_before_a_row(tmp_path, scrubber):
@@ -490,22 +493,22 @@ def test_accounts_label_before_a_row(tmp_path, scrubber):
     pages = {"row": [("Accounts:", *numbers)],
              "down": [("Accounts:",)] + [(n,) for n in numbers],
              "commas": [("Accounts: " + ", ".join(numbers),)]}
-    # The row comes first: the later pages make the numbers known.
     for name, expected in (("row", numbers[:1]), ("down", numbers), ("commas", numbers)):
         source = table_pdf(tmp_path / f"{name}.pdf", pages[name], FOUR)
         scrubber.start_suspects()
         _, result = run(tmp_path, scrubber, source)
-        assert tuple(r.original for r in result.replacements) == expected, name
-        listed = [item.original for item in scrubber.take_suspects()]
-        assert set(numbers[1:]) <= set(listed) if name == "row" else not set(numbers) & set(listed)
+        assert result.replacements == []
+        found = {item.original: item.reason for item in scrubber.take_suspects()}
+        assert set(found) == set(numbers), name
+        assert tuple(n for n in numbers if found[n] in ("label", "list")) == expected, name
 
 
 # Scenario: a file that was never scrubbed holds a line reading just like one
 # of our replacements, right of a label or left of the number under that
 # label. Label and number are close enough to be one block of text.
 # Protects: that line is not moved in between, so the labelled number is
-# replaced, only it gets a dictionary row, and a second scrub is stable.
-# A failure means a labelled account stays readable in the scrubbed copy.
+# listed, alone, and replaced once approved, and a second scrub is stable.
+# A failure means a labelled account isn't listed as one.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 @pytest.mark.parametrize("look_alike", ["ACCT4", "XXX-XX-XXXX"])
 @pytest.mark.parametrize("left, place", [(60, (210, 80)), (210, (60, 91.5))],
@@ -520,7 +523,7 @@ def test_label_kept_with_its_number(tmp_path, left, place, look_alike, mode):
     document.save(source)
     scrubbed, added = scrub_run(tmp_path, source, mode)
     assert "66001122" not in all_text(scrubbed) and look_alike in all_text(scrubbed)
-    assert added == (["66001122"] if mode == "dictionary" else [])
+    assert added == ["66001122"]
     assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
 
 
@@ -528,8 +531,8 @@ def test_label_kept_with_its_number(tmp_path, left, place, look_alike, mode):
 # names to their left, and accounts with order numbers to their right.
 # Protects: a list under "Accounts:" goes on down its column, whatever stands
 # beside it, and never runs into the next column.
-# A failure means only the first account of a list is replaced, or the order
-# numbers beside it get into the dictionary.
+# A failure means only the first account of a list is listed as likely, or the
+# order numbers beside it are.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 @pytest.mark.parametrize("stored_columns", [
     [["Accounts:", "Main", "Joint"], ["66001122", "66001133", "66001144"]],
@@ -545,7 +548,7 @@ def test_list_down_a_column(tmp_path, stored_columns, mode):
     document.save(source)
     scrubbed, added = scrub_run(tmp_path, source, mode)
     accounts = ["66001122", "66001133", "66001144"]
-    assert added == (accounts if mode == "dictionary" else [])
+    assert added == accounts
     assert not set(accounts) & set(all_text(scrubbed).split())
     # The order numbers, in the case that has them, are still there.
     orders = {text for text in stored_columns[1] if text.startswith("77")}

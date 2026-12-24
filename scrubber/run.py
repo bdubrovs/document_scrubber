@@ -6,34 +6,32 @@ WHERE IT SITS
     run_scrub() and only differ in how they collect input and show results.
 
 DATA FLOW
-    1. Load the account dictionary (dictionary mode only).
+    1. Load the account dictionary (both modes).
     2. List the files to scrub (folders are searched, sub-folders included).
-    3. Dictionary mode: a discovery pass reads every file once, so each new
-       account number has its ID before any file is written (see _discover).
-    4. Scrub file and folder names, then check that no write can land on a
-       protected file. Scrub each file into a hidden staging folder inside
-       the output folder. A file that fails is reported; the others carry on.
-    5. Save new dictionary rows (once, with a backup).
-    6. Only then move the scrubbed files from staging into the output folder.
-    7. Return a RunResult: one FileReport per file, where each output went,
+    3. Scrub file and folder names, then check that no write can land on a
+       protected file.
+    4. Scrub each file into a hidden staging folder inside the output folder.
+       A file that fails is reported; the others carry on.
+    5. Only then move the scrubbed files from staging into the output folder.
+    6. Return a RunResult: one FileReport per file, where each output went,
        the suspected numbers still readable in those outputs (one entry per
        number, whatever file it is in), and the exit code. The caller prints
        or shows it.
 
 KEY RULES
+    * A run only reads the dictionary: only accounts already in it are
+      replaced, and it is never changed, backed up or locked. Every other
+      number that looks like an account is left readable and listed, and
+      likely ones give exit code 3 so a script notices too.
     * Original files are never written to. The run refuses to start if an
       output file or the report file would land on an input file, the
       dictionary (or its lock/backups) or the settings file.
-    * SSNs and account numbers in file and folder names are scrubbed too, so
+    * SSNs and dictionary accounts in file and folder names are scrubbed too, so
       the output folder and the report never show them. A suspected number
-      stays in the output's name; reports mask it, and error messages about
-      names have their numbers blanked out (safe_error).
-    * Steps 5-6 order matters: scrubbed files reference new dictionary IDs, so
-      they are only published once the dictionary holding those IDs is saved.
-      If anything fails before that, the staging folder is deleted and the
-      dictionary is left untouched: no half-finished state. (If moving the
-      files into place fails part-way, the dictionary is already saved; the
-      error says so and which file failed, and running again is safe.)
+      stays in the output's name; reports and error messages mask it.
+    * If anything stops the run before step 5, the staging folder is deleted
+      and nothing is published. (If moving the files into place fails part-way,
+      the error says which file failed; running again is safe.)
     * Work folders (.scrubbing-* in the output folder here, and the page's
       document-scrubber-uploads-* in the system temp folder) hold an .alive
       file refreshed every HEARTBEAT_SECONDS while in use. Each run first
@@ -46,16 +44,16 @@ KEY RULES
 EXIT CODES (RunResult.exit_code)
     0  every file scrubbed (or skipped with a reason)
     1  at least one file failed; the rest were scrubbed
-    2  nothing was done: bad dictionary, bad paths, or the dictionary could
-       not be saved (RunResult.error says why). Also returned when moving
-       the scrubbed files into the output folder failed part-way; then the
-       dictionary WAS saved and the error names the file that failed.
+    2  nothing was done: bad dictionary or bad paths (RunResult.error says
+       why). Also returned when moving the scrubbed files into the output
+       folder failed part-way; the error names the file that failed.
+    3  as 0, but likely account numbers are still readable in the scrubbed
+       copies. Possible SSNs and unsure numbers alone don't give 3.
 """
 
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import tempfile
 import threading
@@ -65,14 +63,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 
+from scrubber.detectors import account_key
 from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
 from scrubber.handlers import FileResult, handler_for, supported_extensions
-from scrubber.report import FileReport, clean, safe_error
+from scrubber.report import FileReport, clean, hide_numbers, safe_error
 from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
-from scrubber.suspects import Sighting, Suspect, collect_suspects
+from scrubber.suspects import Sighting, Suspect, collect_suspects, in_group
 
-EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE = 0, 1, 2
+EXIT_OK, EXIT_SOME_FAILED, EXIT_NOTHING_DONE, EXIT_STILL_READABLE = 0, 1, 2, 3
 
 # Work folders inside the output folder, and how their liveness is kept.
 STAGING_PREFIX = ".scrubbing-"
@@ -169,8 +168,6 @@ class RunResult:
     reports          one FileReport per file, in input order
     outputs          the published output file for each report, or None
                      (failed or skipped files have no output)
-    dictionary_used  True in dictionary mode
-    dictionary_note  line about new dictionary rows ("" if none)
     suspects         the suspected numbers still readable in the outputs, one
                      entry per number. Files with no output add nothing.
     """
@@ -179,8 +176,6 @@ class RunResult:
     error: str = ""
     reports: List[FileReport] = field(default_factory=list)
     outputs: List[Optional[Path]] = field(default_factory=list)
-    dictionary_used: bool = False
-    dictionary_note: str = ""
     suspects: List[Suspect] = field(default_factory=list)
 
 
@@ -194,13 +189,12 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     leaving no trace.)
     """
     try:
-        dictionary = load_dictionary(settings)
-        scrubber = TextScrubber(settings, dictionary)
+        scrubber = TextScrubber(settings, AccountDictionary.load(settings.dictionary))
         jobs = collect_jobs(inputs, settings)
     except (DictionaryError, UsageError) as exc:
         return RunResult(EXIT_NOTHING_DONE, error=clean(exc))
     if not jobs:
-        return RunResult(EXIT_OK, dictionary_used=dictionary is not None)
+        return RunResult(EXIT_OK)
 
     try:
         settings.output_folder.mkdir(parents=True, exist_ok=True)
@@ -212,43 +206,22 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
         return RunResult(EXIT_NOTHING_DONE, error=f"can't create the output folder: {safe_error(exc)}")
     heartbeat = Heartbeat(staging)
     try:
-        if dictionary is not None:
-            _discover(jobs, scrubber, staging)
-        # Names are scrubbed after discovery, so a number that only became
-        # known inside a file is also removed from that file's name.
         scrub_names(jobs, scrubber)
         try:
             check_paths(jobs, settings, report)
         except UsageError as exc:
-            return RunResult(EXIT_NOTHING_DONE, error=safe_error(exc))
+            return RunResult(EXIT_NOTHING_DONE, error=_name_error(exc, jobs))
         output_root = staging / "out"
         reports = [_scrub_one(job, output_root, scrubber) for job in jobs]
-
-        dictionary_note = ""
-        if dictionary is not None:
-            try:
-                new_rows = len(dictionary.new_rows)
-                backup = dictionary.save(backup=settings.backup_dictionary)
-            except (DictionaryError, OSError) as exc:
-                return RunResult(EXIT_NOTHING_DONE,
-                                 error=f"dictionary not saved, so no scrubbed files were written: "
-                                       f"{safe_error(exc)}")
-            if new_rows:
-                dictionary_note = (f"Dictionary: {new_rows} new row{'s' if new_rows != 1 else ''} "
-                                   f"added to {settings.dictionary}")
-                if backup:
-                    dictionary_note += f" (backup: {backup.name})"
 
         try:
             _publish(output_root, settings.output_folder)
         except OSError as exc:
-            # For example an earlier output open in Excel on Windows. The
-            # dictionary is already saved, so say so.
-            return RunResult(EXIT_NOTHING_DONE, dictionary_used=dictionary is not None,
-                             dictionary_note=dictionary_note,
+            # For example an earlier output open in Excel on Windows.
+            return RunResult(EXIT_NOTHING_DONE,
                              error=f"couldn't put the scrubbed files in the output folder "
-                                   f"({safe_error(exc)}); some may be missing. The dictionary "
-                                   f"was already updated, so running again is safe")
+                                   f"({_name_error(exc, jobs)}); some may be missing; "
+                                   f"running again is safe")
     finally:
         heartbeat.stop()
         shutil.rmtree(staging, ignore_errors=True)
@@ -258,17 +231,12 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     # Only files with a scrubbed copy: nothing is readable in a copy that
     # doesn't exist.
     suspects = collect_suspects((r.name, r.suspects) for r in reports if r.copied)
-    code = EXIT_SOME_FAILED if any(r.error for r in reports) else EXIT_OK
-    return RunResult(code, reports=reports, outputs=outputs,
-                     dictionary_used=dictionary is not None, dictionary_note=dictionary_note,
-                     suspects=suspects)
-
-
-def load_dictionary(settings: Settings) -> Optional[AccountDictionary]:
-    """Load the dictionary in dictionary mode; None in last3 mode."""
-    if settings.mode != "dictionary":
-        return None
-    return AccountDictionary.load(settings.dictionary)
+    # A failed file comes first: its text wasn't scrubbed at all.
+    if any(r.error is not None for r in reports):
+        code = EXIT_SOME_FAILED
+    else:
+        code = EXIT_STILL_READABLE if in_group(suspects, "likely") else EXIT_OK
+    return RunResult(code, reports=reports, outputs=outputs, suspects=suspects)
 
 
 @dataclass
@@ -318,7 +286,7 @@ def collect_jobs(inputs: List[Path], settings: Settings) -> List[Job]:
 def scrub_names(jobs: List[Job], scrubber: TextScrubber) -> None:
     """Scrub sensitive values out of every job's output path, in place.
 
-    A name holding an SSN or account number ("Bob 234-56-7890.csv") becomes
+    A name holding an SSN or dictionary account ("Bob 234-56-7890.csv") becomes
     "Bob XXX-XX-XXXX.csv", so the output folder and the report never show it.
     Each folder name and the file name (not its extension) is scrubbed.
     """
@@ -352,25 +320,23 @@ def _scrubbed_path(relative: Path, scrubber: TextScrubber):
 
 
 def _scrub_name(name: str, location: str, scrubber: TextScrubber):
-    """Scrub one file or folder name. Returns (new name, Replacements).
-
-    Names often join words with "_" or "-" ("John_123-45-6789"), which
-    would hide a number from the detectors (they need it to stand alone).
-    So the search runs on a copy with "_", and any "-" that isn't between two
-    digits, read as spaces (same length, so positions match). A dash between
-    digits is part of the number ("123-45-6789", "0000-12345") and is kept.
-    The replacements go into the real name.
-    """
-    spaced = _NAME_JOINERS.sub(" ", name)
-    planned = scrubber.plan(spaced, location)
+    """Scrub one file or folder name. Returns (new name, Replacements)."""
+    planned = scrubber.plan_name(name, location)
     result = name
     for start, end, new_text, _ in reversed(planned):
         result = result[:start] + new_text + result[end:]
     return result, [record for *_, record in planned]
 
 
-# "_" anywhere, and "-" unless it sits between two digits.
-_NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")
+def _name_error(exc: Exception, jobs: List[Job]) -> str:
+    """An error message naming an output, with every number in it hidden.
+
+    Accounts in the dictionary are already replaced in output names. The
+    suspected ones are masked by their key, since safe_error only blanks out
+    runs of digits and would leave a code such as A1B2C3D4.
+    """
+    keys = {account_key(s.original) for job in jobs for s in job.name_suspects}
+    return safe_error(hide_numbers(clean(exc), keys))
 
 
 def _path_key(path: Path) -> str:
@@ -485,31 +451,6 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
         return FileReport(name, result, suspects=job.name_suspects)
     result.replacements[:0] = job.renamed
     return FileReport(name, result, suspects=job.name_suspects + content_suspects)
-
-
-def _discover(jobs: List[Job], scrubber: TextScrubber, staging: Path) -> None:
-    """Dictionary mode: read every file once so all account numbers are known.
-
-    Why: a number is replaced anywhere once it is in the dictionary, but a
-    NEW number only becomes known where it is first labelled. Without this
-    pass, an unlabelled copy that comes earlier (sheet 1, or an earlier
-    file) than the labelled one would be missed. This pass gives every new
-    number its ID; the real pass then replaces every copy. Outputs and errors
-    from this pass are thrown away (the real pass reports them). They are
-    written inside the private staging folder, which is always removed.
-    """
-    folder = staging / "discover"
-    folder.mkdir()
-    for number, job in enumerate(jobs):
-        handler = handler_for(job.source)
-        if handler is None:
-            continue
-        try:
-            handler(job.source, folder / f"{number}{job.source.suffix}", scrubber)
-        except Exception:  # reported by the real pass
-            pass
-    scrubber.start_suspects()  # this pass's suspected numbers are thrown away too
-    shutil.rmtree(folder, ignore_errors=True)
 
 
 def _publish(staging: Path, output: Path) -> None:

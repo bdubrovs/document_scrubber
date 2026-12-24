@@ -22,7 +22,8 @@ from openpyxl.worksheet.formula import ArrayFormula
 from scrubber.dictionary import AccountDictionary
 from scrubber.handlers.excel_handler import scrub_xlsx
 from scrubber.scrub import TextScrubber
-from tests.conftest import zip_text
+from scrubber.suspects import collect_suspects
+from tests.conftest import approve, write_dictionary, zip_text
 
 
 @pytest.fixture
@@ -40,6 +41,13 @@ def run(tmp_path, scrubber, workbook):
     return openpyxl.load_workbook(target), result
 
 
+def run_approved(tmp_path, scrubber, workbook):
+    """Run, approve the accounts it lists, and run again; return that result."""
+    run(tmp_path, scrubber, workbook)
+    approve(scrubber)
+    return run(tmp_path, scrubber, workbook)
+
+
 # Scenario: account and SSN columns stored as numbers, plus free text.
 # Protects: numeric cells are scrubbed, SSN zeros restored, other cells kept.
 # A failure means account numbers stored as numbers survive in Excel.
@@ -50,7 +58,7 @@ def test_numeric_and_text_cells(tmp_path, scrubber):
     ws.append(["Name", "Account Number", "SSN", "Notes", "Balance", "Opened"])
     ws.append(["Ann", 12345, 78051120, "acct 87654321", 12345678.5, datetime(2024, 1, 15)])
     ws.append(["Bob", "000023456", "123-45-6789", "fine", 100, datetime(2023, 5, 1)])
-    out, result = run(tmp_path, scrubber, wb)
+    out, result = run_approved(tmp_path, scrubber, wb)
     ws = out["Clients"]
     assert [c.value for c in ws[2]][:5] == ["Ann", "ACCT1", "XXX-XX-XXXX", "acct ACCT4", 12345678.5]
     assert ws["F2"].value == datetime(2024, 1, 15)
@@ -70,42 +78,54 @@ def test_all_sheets(tmp_path, scrubber):
     other = wb.create_sheet("Second")
     other.append(["Acct"])
     other.append([87654321])
-    out, _ = run(tmp_path, scrubber, wb)
+    out, _ = run_approved(tmp_path, scrubber, wb)
     assert out.worksheets[0]["A2"].value == 76543210  # no account header there
     assert out["Second"]["A2"].value == "ACCT4"
 
 
-# Scenario: an account number unlabelled on sheet 1 and labelled on sheet 2,
-# scrubbed by the handler alone (no discovery pass).
-# Protects: the post-save check refuses the output instead of leaking the
-# sheet-1 copy (the CLI's discovery pass makes this case succeed).
-# A failure means an unlabelled copy of a replaced number ships.
-def test_unlabelled_copy_fails_safe(tmp_path, scrubber):
+# Scenario: an unlisted account, unlabelled on sheet 1 and labelled on sheet 2;
+# in the second case sheet 1 has it without the leading zeros (Excel drops
+# them from number cells).
+# Protects: the file is written with both left as they are, and the number is
+# listed once, as an account in a column, with both places.
+# A failure means a file is refused over a number nobody approved, or the
+# owner isn't told where all its copies are.
+@pytest.mark.parametrize("plain, labelled", [(87654321, 87654321), (123456, "000123456")])
+def test_unlabelled_copy_is_listed_with_it(tmp_path, scrubber, plain, labelled):
     wb = openpyxl.Workbook()
     wb.active.append(["Plain"])
-    wb.active.append([87654321])
+    wb.active.append([plain])
     other = wb.create_sheet("Second")
     other.append(["Acct"])
-    other.append([87654321])
-    with pytest.raises(ValueError, match="still readable"):
-        run(tmp_path, scrubber, wb)
-    assert not (tmp_path / "out.xlsx").exists()
+    other.append([labelled])
+    out, result = run(tmp_path, scrubber, wb)
+    assert (out["Sheet"]["A2"].value, out["Second"]["A2"].value) == (plain, labelled)
+    assert result.replacements == []
+    [suspect] = collect_suspects([("in.xlsx", scrubber.take_suspects())])
+    assert suspect.reason == "column" and suspect.number == str(labelled)
+    assert [place for _, place in suspect.places] == ["Sheet!A2", "Second!A2"]
 
 
-# Scenario: as above, but the unlabelled copy is written without the
-# leading zeros the labelled one has (Excel drops them from number cells).
-# Protects: the post-save check treats 123456 and 000123456 as one account.
-# A failure means the same account ships readable in another format.
-def test_unlabelled_copy_without_zeros_fails_safe(tmp_path, scrubber):
+# Scenario: 9 digits in an SSN column, and the same 9 digits under "Account
+# Number" on another sheet; then that number is added to the dictionary.
+# Protects: the file fails, since a replaced SSN is still readable, and the
+# reason says where to look; as a listed account both become its ID.
+# A failure means the SSN ships readable, or the owner can't tell why the
+# file is refused.
+def test_ssn_copy_under_account_header(tmp_path, scrubber, make_settings):
     wb = openpyxl.Workbook()
-    wb.active.append(["Plain"])
-    wb.active.append([123456])
+    wb.active.append(["SSN"])
+    wb.active.append([212345678])
     other = wb.create_sheet("Second")
-    other.append(["Acct"])
-    other.append(["000123456"])
-    with pytest.raises(ValueError, match="still readable"):
+    other.append(["Account Number"])
+    other.append([212345678])
+    with pytest.raises(ValueError, match="the same 9 digits also appear without an SSN label"):
         run(tmp_path, scrubber, wb)
     assert not (tmp_path / "out.xlsx").exists()
+    path = write_dictionary(tmp_path / "listed.xlsx", [("212345678", "ACCT1")])
+    listed = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    out, _ = run(tmp_path, listed, wb)
+    assert out["Sheet"]["A2"].value == out["Second"]["A2"].value == "ACCT1"
 
 
 # Scenario: bold font, column width and a fill on scrubbed cells.
@@ -192,7 +212,7 @@ def test_parts_outside_cells(tmp_path, scrubber):
     rule.add("B2")
     ws.add_data_validation(rule)
     wb.defined_names["secret"] = DefinedName("secret", attr_text='"567-89-0123"')
-    out, result = run(tmp_path, scrubber, wb)
+    out, result = run_approved(tmp_path, scrubber, wb)
     raw = zip_text(tmp_path / "out.xlsx")
     for original in ("98765432", "123-45-6789", "234-56-7890", "000012345",
                      "345-67-8901", "456-78-9012", "567-89-0123"):
@@ -207,11 +227,11 @@ def test_parts_outside_cells(tmp_path, scrubber):
 # Protects: renamed sheets are always valid and unique.
 # A failure means the scrubbed workbook can't be saved or opened.
 def test_sheet_names_stay_valid(tmp_path, make_settings, dictionary_path):
-    s = TextScrubber(make_settings(mode="last3"), None)
+    s = TextScrubber(make_settings(mode="last3"), AccountDictionary.load(dictionary_path))
     wb = openpyxl.Workbook()
     wb.active.title = "Acct 87654321"
     wb.create_sheet("Acct 99654321")
-    out, _ = run(tmp_path, s, wb)
+    out, _ = run_approved(tmp_path, s, wb)
     assert [w.title for w in out.worksheets] == ["Acct _____321", "Acct _____321 (2)"]
 
 
@@ -234,7 +254,7 @@ def test_unreadable_content_warnings():
 # accounts and SSNs stored as text and numbers, and a second sheet with its
 # header in row 1 and a TRUE cell in it.
 # Protects: the header is found on each sheet by itself; new accounts, with
-# letters too, are replaced and a dropped SSN zero is restored below it.
+# letters too, are listed (and replaced once approved) and a dropped SSN zero is restored below it.
 # A failure means new account numbers in bank exports are missed.
 def test_header_below_titles(tmp_path, scrubber):
     wb = openpyxl.Workbook()
@@ -249,7 +269,7 @@ def test_header_below_titles(tmp_path, scrubber):
     other = wb.create_sheet("Other")
     other.append(["Active", "Account Number", "Order"])
     other.append([True, 9988001123, 33000004])
-    out, result = run(tmp_path, scrubber, wb)
+    out, result = run_approved(tmp_path, scrubber, wb)
     rows = list(out["Export"].iter_rows(values_only=True))
     assert rows[0][0] == "First Example Bank" and rows[1][0] == "Export of 2026-01-15"
     assert rows[3:] == [("Client", "Account Number", "SSN", "Order"),
@@ -270,7 +290,7 @@ def test_true_is_not_a_label(tmp_path, scrubber):
     for row in (["First Example Bank"], ["Client", "Active", "Account Number"],
                 ["Ann", True, None], ["Bob", False, 9988001122]):
         wb.active.append(row)
-    out, _ = run(tmp_path, scrubber, wb)
+    out, _ = run_approved(tmp_path, scrubber, wb)
     assert out.active["C4"].value == "ACCT4"
 
 
@@ -284,5 +304,5 @@ def test_array_formula_is_not_a_label(tmp_path, scrubber):
                 ["Ann", 10, 9988001122], [], ["All", ArrayFormula("B5", "=SUM(B3:B3)"), "closed"],
                 ["Bob", 11, "CD1122334"]):
         wb.active.append(row)
-    out, _ = run(tmp_path, scrubber, wb)
+    out, _ = run_approved(tmp_path, scrubber, wb)
     assert [out.active[c].value for c in ("C3", "C5", "C6")] == ["ACCT4", "closed", "ACCT5"]

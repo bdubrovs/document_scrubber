@@ -16,7 +16,7 @@ import pytest
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import TextScrubber
 from scrubber.tables import header_rows
-from tests.conftest import write_dictionary
+from tests.conftest import approve, write_dictionary
 
 N = None  # keeps the expected lists short
 
@@ -147,16 +147,23 @@ def test_no_header_found(scrubber, text, expected):
 ])
 def test_same_answer_after_scrubbing(make_settings, dictionary_path, mode, text):
     settings = make_settings(mode=mode, min_digits=4)
-    dictionary = AccountDictionary.load(dictionary_path) if mode == "dictionary" else None
-    scrubber = TextScrubber(settings, dictionary)
+    scrubber = TextScrubber(settings, AccountDictionary.load(dictionary_path))
     rows = grid(text)
     before = header_rows(rows, scrubber)
-    # Scrub every cell under its own column's header, as the handlers do.
-    after = []
-    for row, header in zip(rows, before):
-        labels = rows[header] if header is not None else [""] * len(row)
-        after.append([scrubber.scrub(cell, "x", column_header=label)[0]
-                      for cell, label in zip(row, labels)])
+
+    def scrubbed():
+        """Scrub every cell under its own column's header, as the handlers do."""
+        after = []
+        for row, header in zip(rows, before):
+            labels = rows[header] if header is not None else [""] * len(row)
+            after.append([scrubber.scrub(cell, "x", column_header=label)[0]
+                          for cell, label in zip(row, labels)])
+        return after
+
+    assert header_rows(scrubbed(), scrubber) == before  # accounts still readable
+    approve(scrubber)
+    assert header_rows(rows, scrubber) == before  # known now, not yet replaced
+    after = scrubbed()
     assert after != rows  # something was replaced, so the check means something
     assert header_rows(after, scrubber) == before
 

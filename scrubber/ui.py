@@ -320,7 +320,7 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
             entry["replacements"] = [
                 {"location": shown(r.location), "kind": r.kind,
                  "original": shown_original(r, show_originals),
-                 "replacement": clean(r.replacement), "new": r.new_id}
+                 "replacement": clean(r.replacement)}
                 for r in report.result.replacements]
             entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
@@ -334,7 +334,6 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                                      for s in members[:PAGE_ROWS]]}
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
             "readable_note": readable_note(result.suspects), "suspects": suspects,
-            "dictionary_note": clean(result.dictionary_note),
             "output_folder": clean(str(output_folder)), "show_originals": show_originals,
             "run": run_id}
 

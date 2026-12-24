@@ -39,7 +39,7 @@ def reference_found(text, values):
 def record(kind, original):
     """A Replacement as the scrubber records one (only kind and original matter here)."""
     return Replacement(location="cell A1", kind=kind, original=original,
-                       replacement="X", new_id=False)
+                       replacement="X")
 
 
 # Scenario: values at the edges of what counts as "a whole number".
@@ -132,8 +132,7 @@ def test_account_key(text, key):
 # Protects: the post-save check compares accounts ignoring leading zeros,
 # whichever side has them, and wherever the number sits (glued to letters
 # too, like the exact-match check).
-# A failure means "123456" ships after "000123456" was replaced (last3
-# mode, or a handler run without the discovery pass).
+# A failure means "123456" ships after "000123456" was replaced.
 @pytest.mark.parametrize("original", ["000123456", "123456", "0000-123456"])
 @pytest.mark.parametrize("left", [
     "ref 123456", "ref 000123456", "ref 0000000123456", "ref 000-123456",
@@ -159,6 +158,19 @@ def test_no_leftover_for_other_numbers(text):
     assert leftover_reason([text], replaced, 6) is None
     # An SSN replacement is never compared ignoring zeros.
     assert leftover_reason(["ref 78051120"], [record("ssn", "078051120")], 6) is None
+
+
+# Scenario: a replaced plain 9-digit SSN still in the output, and one written
+# with dashes.
+# Protects: the first message explains that the same digits stand somewhere
+# without an SSN label; no message holds a number.
+# A failure means the owner can't find out why the file is refused.
+def test_ssn_copy_message():
+    plain = leftover_reason(["ref 212345678"], [record("ssn", "212345678")], 6)
+    assert plain == ("a replaced ssn value is still readable "
+                     "(the same 9 digits also appear without an SSN label)")
+    dashed = leftover_reason(["ref 212-34-5678"], [record("ssn", "212-34-5678")], 6)
+    assert dashed == "a replaced ssn value is still readable"
 
 
 # Scenario: thousands of replaced accounts and a long text, checked

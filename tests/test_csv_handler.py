@@ -24,6 +24,7 @@ from scrubber.handlers.csv_handler import (
     scrub_csv,
 )
 from scrubber.scrub import TextScrubber
+from tests.conftest import approve
 
 
 @pytest.fixture
@@ -40,6 +41,13 @@ def run(tmp_path, scrubber, data: bytes):
     return target.read_bytes(), result
 
 
+def run_approved(tmp_path, scrubber, source):
+    """Run, approve the accounts it lists, and run again; return that result."""
+    run(tmp_path, scrubber, source)
+    approve(scrubber)
+    return run(tmp_path, scrubber, source)
+
+
 # Scenario: a typical export with account, SSN and free-text columns.
 # Protects: header hints, free-text detection, untouched other columns, and
 # correct locations in the report.
@@ -48,7 +56,7 @@ def test_basic_round_trip(tmp_path, scrubber):
     data = (b"Name,Account Number,SSN,Notes,Phone\n"
             b"Ann,000012345,078051120,\"Paid, acct 87654321\",555-123-4567\n"
             b"Bob,12345678,123-45-6789,none,555-765-4321\n")
-    out, result = run(tmp_path, scrubber, data)
+    out, result = run_approved(tmp_path, scrubber, data)
     rows = list(csv.reader(io.StringIO(out.decode())))
     assert rows[0] == ["Name", "Account Number", "SSN", "Notes", "Phone"]
     assert rows[1] == ["Ann", "ACCT1", "XXX-XX-XXXX", "Paid, acct ACCT4", "555-123-4567"]
@@ -174,13 +182,14 @@ def test_separator_fallback_default(tmp_path, scrubber, data):
 
 
 # Scenario: an export with two title rows and an empty row above its header.
-# Protects: every account below the header is replaced, with letters too;
+# Protects: every account below the header is listed, with letters too, and
+# replaced once approved;
 # titles, header and amounts are unchanged; the report names the header.
 # A failure means new account numbers in bank exports are missed.
 def test_header_below_titles(tmp_path, scrubber):
     top = "First Example Bank,,\nExport of 2026-01-15,,\n,,\nClient,Account Number,Amount\n"
     data = top + "T0,000012345,10.50\nT1,9988001122,10.50\nT2,CD1122334,10.50\n"
-    out, result = run(tmp_path, scrubber, data.encode())
+    out, result = run_approved(tmp_path, scrubber, data.encode())
     assert out.decode() == top + "T0,ACCT1,10.50\nT1,ACCT4,10.50\nT2,ACCT5,10.50\n"
     assert [r.location for r in result.replacements] == [
         f"row {row}, column B (Account Number)" for row in (5, 6, 7)]
@@ -197,7 +206,7 @@ def test_header_below_titles(tmp_path, scrubber):
     ("Client,Account 87654321\nT0,9988001122\n", "Client,Account ACCT4\nT0,ACCT5\n"),
 ])
 def test_title_and_header_cells(tmp_path, scrubber, data, expected):
-    out, result = run(tmp_path, scrubber, data.encode())
+    out, result = run_approved(tmp_path, scrubber, data.encode())
     assert out.decode() == expected
     assert len(result.replacements) == 2
     assert not any("87654321" in r.location for r in result.replacements)

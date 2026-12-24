@@ -141,13 +141,14 @@ def test_nine_digits_marked_possible_ssn():
 # ---------------------------------------------------------------------------
 
 # Scenario: a cell with a labelled and an unlabelled number.
-# Protects: the labelled one is replaced, only the other is listed, with its
-# location and reason; take_suspects starts a fresh list.
-# A failure means the list mixes in replaced numbers or leaks between files.
+# Protects: neither is replaced and both are listed, with their location and
+# their own reason; take_suspects starts a fresh list.
+# A failure means a number stays readable unlisted, or lists leak between files.
 def test_scrubber_collects_unreplaced(scrubber):
-    text, records = scrubber.scrub("Account 87654321, ref 99887766", "row 2")
-    assert len(records) == 1 and "87654321" not in text
-    assert scrubber.take_suspects() == [Sighting("99887766", "row 2", "unlabelled")]
+    text = "Account 87654321, ref 99887766"
+    assert scrubber.scrub(text, "row 2") == (text, [])
+    assert scrubber.take_suspects() == [Sighting("87654321", "row 2", "label"),
+                                        Sighting("99887766", "row 2", "unlabelled")]
     assert scrubber.take_suspects() == []
 
 
@@ -383,7 +384,7 @@ EXAMPLE = [
 def test_printed_list_matches_approved_example():
     text = printed(EXAMPLE)
     assert text.endswith("""notes.csv
-  (nothing to scrub)
+  (nothing replaced)
 
 Suspected account numbers: NOT replaced
   Likely accounts (2)
@@ -588,26 +589,28 @@ def _run_cli(tmp_path, files, *extra):
     return cli.main([str(inputs), "--settings", str(settings), *extra])
 
 
-# Scenario: a number labelled in one file and unlabelled in another, plus an
-# unlabelled number in a file name.
-# Protects: the discovery pass makes the labelled number known everywhere,
-# so only truly unknown numbers are listed, including ones in names, where
-# they are masked too.
-# A failure means the list shows numbers that were in fact replaced, or a file
-# name gives a number away.
+# Scenario: a number labelled in one file and unlabelled in another, a
+# dictionary account, plus an unlabelled number in a file name.
+# Protects: the first is one likely entry naming both files, the known account
+# isn't listed, and numbers in names are listed and masked too.
+# A failure means the list shows numbers that were in fact replaced, leaves
+# out a file, or a file name gives a number away.
 def test_cli_lists_only_unknown_numbers(tmp_path, capsys):
     code = _run_cli(tmp_path, {
-        "a.csv": "note\nsee 87654321\n",          # unlabelled here...
+        "a.csv": "note\nsee 87654321\n000012345\n",          # unlabelled here...
         "b.csv": "note\nAccount 87654321\n",      # ...labelled here
         "Ref 55443322.csv": "note\nref 99887766\n",
     }, "--report", str(tmp_path / "r.csv"))
-    assert code == 0
+    assert code == 3
     listed = [(r[0], r[1], r[3]) for r in csv.reader((tmp_path / "r.csv").open()) if r[2] == "long number"]
     assert listed == [("Ref *****322.csv", "file name", "*****322"),
                       ("Ref *****322.csv", "row 2, column A (note)", "*****766")]
+    likely = [(r[0], r[3]) for r in csv.reader((tmp_path / "r.csv").open()) if r[2] == "suspected account"]
+    assert likely == [("a.csv", "*****321"), ("b.csv", "*****321")]
     out = capsys.readouterr().out
+    assert "Likely accounts (1)" in out and "a.csv: row 2, column A (note); b.csv: row 2" in out
     assert not any(number in out for number in ("87654321", "99887766", "55443322"))
-    assert ("87654321", "ACCT4") in read_dictionary(tmp_path / "accounts.xlsx")
+    assert read_dictionary(tmp_path / "accounts.xlsx") == SAMPLE_ROWS
 
 
 # Scenario: the CSV report from the command line.

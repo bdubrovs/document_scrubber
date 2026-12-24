@@ -556,8 +556,8 @@ LETTERED_DATE = re.compile(
     rf"|{_YEAR}(?:-{_MONTH}-{_DAY}|{_MONTH}{_DAY})T\d{{2,6}}(?:-?\d{{2}})*Z?",
     re.IGNORECASE)
 
-# Words in a column header that say the column holds the NUMBER itself.
-_NUMBER_HEADER_WORDS = ("number", "no", "num", "nbr", "#")
+# Words, in a column header or a file name, that say a NUMBER follows.
+NUMBER_WORDS = ("number", "no", "num", "nbr", "#")
 
 
 def is_account_number_header(header: str, keywords: Iterable[str],
@@ -571,7 +571,7 @@ def is_account_number_header(header: str, keywords: Iterable[str],
     """
     exclude = tuple(exclude)
     return (contains_keyword(header, keywords)
-            and contains_keyword(header, _NUMBER_HEADER_WORDS)
+            and contains_keyword(header, NUMBER_WORDS)
             and not contains_keyword(header, ("id",))
             and not (exclude and contains_keyword(header, exclude)))
 
@@ -617,7 +617,7 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
 
     Lower-cases text, then strips each keyword using _word_pattern, longest
     first (so "account number" goes before "account"), counting matches.
-    Then strips _NUMBER_HEADER_WORDS without counting. Returns True when at
+    Then strips NUMBER_WORDS without counting. Returns True when at
     least one keyword matched and no alphanumeric character remains.
 
     True:  "Account", "Account Number", "Acct #", "SSN".
@@ -635,7 +635,7 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
             lowered = new_text
     # Strip number-header words without counting: "Account Number" and
     # "Account" are both bare headings; "Number" alone is not.
-    for k in _NUMBER_HEADER_WORDS:
+    for k in NUMBER_WORDS:
         lowered = re.sub(_word_pattern(k), " ", lowered)
     return matched > 0 and not any(ch.isalnum() for ch in lowered)
 
@@ -712,6 +712,12 @@ def _lettered_kind(raw: str, is_known: Callable[[str], bool], is_id: Callable[[s
     if is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits):
         return "other"
     return "new"
+
+
+def is_new_lettered(raw: str, is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                    min_digits: int, max_digits: int) -> bool:
+    """True if raw could be an account number with letters that isn't known yet."""
+    return _lettered_kind(raw, is_known, is_id, min_digits, max_digits) == "new"
 
 
 def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:

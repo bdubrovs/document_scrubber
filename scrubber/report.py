@@ -235,13 +235,12 @@ def _suspect_lines(suspects: Sequence[Suspect], show_originals: bool,
 
 def format_report(reports: List[FileReport], *, header: str, output_folder: str,
                   show_originals: bool, quiet: bool = False,
-                  dictionary_note: str = "", suspects: Sequence[Suspect] = ()) -> str:
+                  suspects: Sequence[Suspect] = ()) -> str:
     """Return the full printable report as one string.
 
     header           first line (which settings/dictionary were used)
     output_folder    shown at the end
     quiet            only failures, the summary and the warning
-    dictionary_note  line about new dictionary rows (may be empty)
     suspects         the run's suspected numbers, as collect_suspects gives them
     """
     shown = shown_text(reports, show_originals)
@@ -265,17 +264,17 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
             continue
         lines.append(name)
         if not result.replacements:
-            lines.append("  (nothing to scrub)")
+            lines.append("  (nothing replaced)")
         rows = [(shown(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
-                 clean(r.replacement), "  (new, added to dictionary)" if r.new_id else "")
+                 clean(r.replacement))
                 for r in result.replacements]
         if rows:
             # Line the columns up within each file.
             w_loc = max(len(r[0]) for r in rows)
             w_kind = max(len(r[1]) for r in rows)
             w_orig = max(len(r[2]) for r in rows)
-            for loc, kind, orig, new, note in rows:
-                lines.append(f"  {loc:<{w_loc}}  {kind:<{w_kind}}  {orig:<{w_orig}} -> {new}{note}")
+            for loc, kind, orig, new in rows:
+                lines.append(f"  {loc:<{w_loc}}  {kind:<{w_kind}}  {orig:<{w_orig}} -> {new}")
         for warning in result.warnings:
             lines.append(f"  warning: {shown(warning)}")
         lines.append("")
@@ -293,8 +292,6 @@ def format_report(reports: List[FileReport], *, header: str, output_folder: str,
     if quiet and unsure and unsure < len(suspects):
         # The warning leaves these out, and with quiet no list shows them.
         lines.append(_unsure_note(unsure))
-    if dictionary_note:
-        lines.append(dictionary_note)
     lines.append(f"Output: {clean(output_folder)}")
     return "\n".join(lines)
 
@@ -307,14 +304,11 @@ def _summary(reports: List[FileReport]) -> str:
     records = [x for r in reports if r.result for x in r.result.replacements]
     ssns = sum(1 for x in records if x.kind == "ssn")
     accounts = sum(1 for x in records if x.kind == "account")
-    new_ids = len({x.replacement for x in records if x.new_id})  # distinct IDs
 
     files = f"{scrubbed} scrubbed, {skipped} skipped"
     if failed:
         files += f", {failed} failed"
     counts = f"{ssns} SSN{'s' if ssns != 1 else ''}, {accounts} account number{'s' if accounts != 1 else ''}"
-    if new_ids:
-        counts += f" ({new_ids} new ID{'s' if new_ids != 1 else ''} added)"
     return f"Summary: {files} | {counts}"
 
 
@@ -346,7 +340,7 @@ def write_report_csv(path: Path, reports: List[FileReport], suspects: Sequence[S
             for r in result.replacements:
                 writer.writerow([_csv_safe(v) for v in (
                     name, shown(r.location), KIND_LABEL[r.kind], shown_original(r, show_originals),
-                    clean(r.replacement), "new ID" if r.new_id else "")])
+                    clean(r.replacement), "")])
             for warning in result.warnings:
                 writer.writerow([_csv_safe(name), "", "", "", "", _csv_safe("warning: " + shown(warning))])
         for row in _suspect_rows(reports, suspects, show_originals, shown):

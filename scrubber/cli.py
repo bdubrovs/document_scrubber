@@ -7,23 +7,23 @@ WHERE IT SITS
 
 DATA FLOW
     1. Read the command line and settings.ini (flags override the file).
-    2. run_scrub() does the run: dictionary, discovery pass, names, path
-       checks, scrubbing into staging, dictionary save, publishing (see
-       run.py for each step).
+    2. run_scrub() does the run: dictionary, names, path checks, scrubbing
+       into staging, publishing (see run.py for each step).
     3. Print the report, with the suspected numbers that are still readable
        (and write --report CSV if asked).
 
 KEY RULES
-    * All the safety rules (originals never written, protected paths,
-      dictionary saved before anything is published) live in run.py.
+    * All the safety rules (originals and dictionary never written, protected
+      paths, nothing published half-way) live in run.py.
     * Every option overrides settings.ini for this run only.
 
 EXIT CODES
     0  every file scrubbed (or skipped with a reason)
     1  at least one file failed (the rest were scrubbed), or the --report
        file couldn't be written
-    2  nothing was done: bad settings, bad dictionary, bad paths, or the
-       dictionary could not be saved
+    2  nothing was done: bad settings, bad dictionary or bad paths
+    3  as 0, but likely account numbers that aren't in the dictionary are
+       still readable in the scrubbed copies (the report lists them)
     130  stopped with Ctrl+C before the run finished (a short message is
        printed instead of Python's traceback)
 """
@@ -59,7 +59,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--settings", type=Path, help="settings file (default: settings.ini)")
     parser.add_argument("--dictionary", type=Path, help="Excel account dictionary")
     parser.add_argument("--out", type=Path, dest="output_folder", help="output folder")
-    parser.add_argument("--mode", choices=("dictionary", "last3"), help="how to replace account numbers")
+    parser.add_argument("--mode", choices=("dictionary", "last3"),
+                        help="replace accounts in the dictionary with their IDs, or keep only "
+                             "their last 3 digits")
     parser.add_argument("--show-originals", action=argparse.BooleanOptionalAction, default=None,
                         help="print full original numbers in the report (masked otherwise); "
                              "--no-show-originals masks them even if settings.ini says yes")
@@ -79,8 +81,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return EXIT_NOTHING_DONE
     except KeyboardInterrupt:
         print("\nStopped (Ctrl+C) before the run finished; run it again to finish. Originals "
-              "are never changed, and scrubbed files only reach the output folder after the "
-              "dictionary is saved.", file=sys.stderr)
+              "are never changed, and scrubbed files only reach the output folder at the end "
+              "of a run.", file=sys.stderr)
         return EXIT_INTERRUPTED
     if result.error:
         print(f"error: {result.error}", file=sys.stderr)
@@ -92,10 +94,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     count = len(result.reports)
     header = (f"Scrubbing {count} file{'s' if count != 1 else ''} with "
               f"{settings.settings_file.name} "
-              + (f"(dictionary: {settings.dictionary})" if result.dictionary_used else "(mode: last3)"))
+              f"(dictionary: {settings.dictionary}{', last 3 digits' if settings.mode == 'last3' else ''})")
     print(format_report(result.reports, header=header, output_folder=str(settings.output_folder),
                         show_originals=settings.show_originals, quiet=args.quiet,
-                        dictionary_note=result.dictionary_note, suspects=result.suspects))
+                        suspects=result.suspects))
     if args.report:
         try:
             write_report_csv(args.report, result.reports, result.suspects, settings.show_originals)

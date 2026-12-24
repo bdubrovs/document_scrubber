@@ -18,6 +18,7 @@ import time
 import pymupdf
 import pytest
 
+from scrubber.dictionary import AccountDictionary
 from scrubber.handlers import pdf_columns, pdf_handler
 from scrubber.handlers.pdf_columns import SpanIndex, page_layout, split_cells
 from scrubber.handlers.pdf_handler import _page_chars
@@ -460,8 +461,8 @@ def comparisons_on_crowded_page(monkeypatch, scrubber, cells, text_of):
     lambda n: str(60000000 + n) if n % 3 == 0 else "word",
     lambda n: "XXX-XX-XXXX" if n % 2 else str(60000000 + n),
 ], ids=["numbers", "replacements"])
-def test_work_grows_with_the_page(monkeypatch, make_settings, text_of):
-    scrubber = TextScrubber(make_settings(mode="last3"))
+def test_work_grows_with_the_page(monkeypatch, make_settings, dictionary_path, text_of):
+    scrubber = TextScrubber(make_settings(mode="last3"), AccountDictionary.load(dictionary_path))
     small, large = (comparisons_on_crowded_page(monkeypatch, scrubber, cells, text_of)
                     for cells in (500, 2000))
     assert 0 < large < 6 * small

@@ -14,6 +14,7 @@ import pytest
 
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
+from tests.conftest import approve
 
 
 @pytest.fixture
@@ -22,17 +23,17 @@ def scrubber(make_settings, dictionary_path):
 
 
 # Scenario: a sentence holding an SSN, a known account and a new account.
-# Protects: all three are replaced correctly, everything else is kept.
-# A failure means wrong replacements or damaged surrounding text.
+# Protects: the SSN and the known account are replaced, everything else is
+# kept, and the new account is listed with its reason.
+# A failure means wrong replacements, damaged surrounding text, or an account
+# left readable without a word.
 def test_mixed_text(scrubber):
     text = "SSN 078-05-1120, acct 000012345, account 87654321 (call 555-123-4567)."
     out, records = scrubber.scrub(text, "p1")
-    assert out == "SSN XXX-XX-XXXX, acct ACCT1, account ACCT4 (call 555-123-4567)."
-    assert [(r.kind, r.original, r.replacement, r.new_id) for r in records] == [
-        ("ssn", "078-05-1120", "XXX-XX-XXXX", False),
-        ("account", "000012345", "ACCT1", False),
-        ("account", "87654321", "ACCT4", True),
-    ]
+    assert out == "SSN XXX-XX-XXXX, acct ACCT1, account 87654321 (call 555-123-4567)."
+    assert [(r.kind, r.original, r.replacement) for r in records] == [
+        ("ssn", "078-05-1120", "XXX-XX-XXXX"), ("account", "000012345", "ACCT1")]
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("87654321", "label")]
     assert all(r.location == "p1" for r in records)
 
 
@@ -66,41 +67,52 @@ def test_dictionary_beats_bare_ssn(make_settings, tmp_path):
 
 # Scenario: account keyword and SSN keyword both before a 9-digit number.
 # Protects: a plain SSN beats a NEW account number.
-# A failure means an SSN gets a dictionary ID (and is stored in the file).
+# A failure means an SSN stays readable, listed as an account.
 def test_bare_ssn_beats_new_account(scrubber):
     out, records = scrubber.scrub("Account holder SSN 123456789", "x")
     assert out == "Account holder SSN XXX-XX-XXXX"
-    assert scrubber.dictionary.new_rows == []
+    assert scrubber.take_suspects() == []
 
 
 # Scenario: column headers.
-# Protects: header hints mark plain cell values; exclude words cancel.
+# Protects: header hints mark plain cell values: a new account is left and
+# listed as one in a column, an SSN is replaced; exclude words cancel.
 # A failure means spreadsheet columns are missed or wrongly scrubbed.
 def test_column_headers(scrubber):
-    assert scrubber.scrub("87654321", "x", column_header="Account Number")[0] == "ACCT4"
+    assert scrubber.scrub("87654321", "x", column_header="Account Number") == ("87654321", [])
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("87654321", "column")]
     assert scrubber.scrub("123456789", "x", column_header="SSN")[0] == "XXX-XX-XXXX"
     assert scrubber.scrub("5551234567", "x", column_header="Account Phone")[0] == "5551234567"
     assert scrubber.scrub("76543210", "x", column_header="Order")[0] == "76543210"
 
 
 # Scenario: last3 mode.
-# Protects: accounts keep only the last 3 digits; the dictionary is never
-# consulted or changed.
-# A failure means last3 mode leaks digits or edits the dictionary.
+# Protects: accounts in the dictionary keep only their last 3 digits; any
+# other is left and listed; the dictionary isn't changed, and scrubbing the
+# result again changes nothing, though a kept "345" is how 000000345 can be
+# written.
+# A failure means last3 mode leaks digits, masks a number nobody approved, or
+# damages its own output.
 def test_last3_mode(make_settings, dictionary_path):
     d = AccountDictionary.load(dictionary_path)
     s = TextScrubber(make_settings(mode="last3"), d)
     out, records = s.scrub("acct 0000-12345 and account 87654321", "x")
-    assert out == "acct ****-**345 and account *****321"
-    assert d.new_rows == [] and s.dictionary is None
+    assert out == "acct ****-**345 and account 87654321"
+    assert [r.original for r in records] == ["0000-12345"]
+    assert [x.original for x in s.take_suspects()] == ["87654321"]
+    assert d.new_rows == []
+    d.id_for("000000345")  # added by a person
+    assert s.scrub("acct 000000345", "x")[0] == "acct ******345"
+    assert s.scrub("acct ******345", "x") == ("acct ******345", [])
 
 
-# Scenario: dictionary mode without a dictionary.
+# Scenario: either mode without a dictionary.
 # Protects: a programming mistake fails loudly instead of skipping accounts.
 # A failure means accounts could pass through unscrubbed.
-def test_dictionary_mode_requires_dictionary(make_settings):
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_both_modes_require_dictionary(make_settings, mode):
     with pytest.raises(ValueError):
-        TextScrubber(make_settings(), None)
+        TextScrubber(make_settings(mode=mode), None)
 
 
 # Scenario: whole texts that are, or are not, something this tool writes, in
@@ -110,7 +122,7 @@ def test_dictionary_mode_requires_dictionary(make_settings):
 # contains one.
 # A failure means a second scrub of a PDF reads its text in the wrong order.
 def test_is_own_replacement(make_settings, dictionary_path, scrubber):
-    last3 = TextScrubber(make_settings(mode="last3"))
+    last3 = TextScrubber(make_settings(mode="last3"), AccountDictionary.load(dictionary_path))
     for s in (scrubber, last3):
         assert s.is_own_replacement("ACCT4") and s.is_own_replacement("XXX-XX-XXXX")
         for other in ("Closed", "4433221100", "acct ACCT4", "", "****"):
@@ -175,7 +187,13 @@ def plan_cells(scrubber, text, headers):
 # A failure means a table on a page hides the labelled numbers around it.
 def test_columns_add_to_page_findings(scrubber):
     text = "acct 87654321\nPaid 000012345\nNotes 66001122 Closed 212345678"
-    found, review = plan_cells(scrubber, text, {"66001122": "Account Number", "212345678": "SSN"})
+    headers = {"66001122": "Account Number", "212345678": "SSN"}
+    found, listed = plan_cells(scrubber, text, headers)
+    assert found == [("account", "000012345"), ("ssn", "212345678")]
+    assert listed == ["87654321", "66001122"]
+    for number in listed:
+        scrubber.dictionary.id_for(number)  # approved
+    found, review = plan_cells(scrubber, text, headers)
     assert found == [("account", "87654321"), ("account", "000012345"),
                      ("account", "66001122"), ("ssn", "212345678")]
     assert review == []
@@ -184,10 +202,10 @@ def test_columns_add_to_page_findings(scrubber):
 # Scenario: the page text and the heading above a cell disagree on its kind:
 # "Account" is the nearest word, "SSN" is the heading.
 # Protects: the heading wins for a new number; a known account stays one.
-# A failure means an SSN is written into the dictionary as an account.
+# A failure means an SSN stays readable, listed as an account.
 def test_column_decides_kind(scrubber):
-    assert plan_cells(scrubber, "Account 212345678", {"212345678": "SSN"})[0] == [("ssn", "212345678")]
-    assert scrubber.dictionary.new_rows == []
+    assert plan_cells(scrubber, "Account 212345678", {"212345678": "SSN"}) == (
+        [("ssn", "212345678")], [])
     assert plan_cells(scrubber, "Paid 000012345", {"000012345": "SSN"})[0] == [("account", "000012345")]
 
 
@@ -206,14 +224,16 @@ def test_column_look_alikes(scrubber):
 # A failure means a number is replaced twice, or half of it is left.
 def test_column_never_cuts_a_finding(scrubber):
     text = "Account 1234 5678 9012 3456"
-    assert plan_cells(scrubber, text, {"5678 9012": "Account Number"})[0] == [
-        ("account", "1234 5678 9012 3456")]
+    assert plan_cells(scrubber, text, {"5678 9012": "Account Number"}) == ([], ["1234 5678 9012 3456"])
+    scrubber.dictionary.id_for("1234567890123456")  # approved
+    assert plan_cells(scrubber, text, {"5678 9012": "Account Number"}) == (
+        [("account", "1234 5678 9012 3456")], [])
 
 
 # Scenario: two numbers after "Account", in one cell and in two.
 # Protects: a space between two cells of a row doesn't make a list, for
 # digits-only numbers and ones with letters; within a cell it still does.
-# A failure means the order number next to an account is replaced.
+# A failure means the order number next to an account is called a likely one.
 @pytest.mark.parametrize("first, second", [("66001122", "77001133"), ("AB7654321", "CD7654321")])
 def test_cell_starts_end_a_list(make_settings, dictionary_path, first, second):
     text = f"Account {first} {second}"
@@ -221,23 +241,24 @@ def test_cell_starts_end_a_list(make_settings, dictionary_path, first, second):
     for cell_starts, expected in (((), [first, second]),
                                   ((text.index(second),), [first]),
                                   ((text.index(first),), [first, second])):
-        # A fresh dictionary each time, so neither number is known already.
+        # A fresh dictionary each time, since approve() adds to it.
         s = TextScrubber(make_settings(with_letters="keyword"),
                          AccountDictionary.load(dictionary_path))
-        planned = s.plan(text, "page 1", cell_starts=cell_starts)
-        assert [record.original for *_, record in planned] == expected
+        assert s.plan(text, "page 1", cell_starts=cell_starts) == []
+        assert approve(s) == expected
 
 
 # Scenario: a spreadsheet cell or paragraph holding a known account, a space
 # and another number, in both orders of labelling.
-# Protects: without a label the second number is listed for review, not
-# replaced, in every file type; after a label it is still part of the list.
-# A failure means a number beside a known account silently gets an ID, or a
-# labelled list is only half replaced.
+# Protects: the second number is left and listed: as unsure without a label,
+# as part of the list after one.
+# A failure means a number beside a known account is replaced, or a labelled
+# account is listed as less likely than it is.
 def test_number_beside_known_account_is_listed(scrubber):
     assert scrubber.scrub("Paid 000012345 77001133", "B2")[0] == "Paid ACCT1 77001133"
-    assert [s.original for s in scrubber.take_suspects()] == ["77001133"]
-    assert scrubber.scrub("Accounts 000012345 77001133", "B3")[0] == "Accounts ACCT1 ACCT4"
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("77001133", "unlabelled")]
+    assert scrubber.scrub("Accounts 000012345 77001133", "B3")[0] == "Accounts ACCT1 77001133"
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("77001133", "list")]
 
 
 # Scenario: texts that do and don't label a number written right after them.
