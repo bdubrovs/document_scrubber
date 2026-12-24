@@ -529,3 +529,48 @@ def test_labelled_number_too_long_for_an_account(make_settings, scrub_text, scru
     scrubber = TextScrubber(make_settings(review_numbers=False), scrubber.dictionary)
     scrubber.scrub(f"Account {number}, order 99887766", "x")
     assert [s.original for s in scrubber.take_suspects()] == [number]
+
+
+# Scenario: "_" with a short group on its other side, and a dictionary account in
+# groups after or before that group.
+# Protects: the group belongs to the word, so the account is replaced; a
+# card-like number after "_" is still left as it is and listed.
+# A failure means "ref_2026 4433 2211" keeps the account readable.
+@pytest.mark.parametrize("mode", MODES)
+def test_group_that_belongs_to_a_word(scrub_text, mode):
+    account = written(mode, "ACCT1", "**** *211")
+    assert scrub_text(mode, "ref_2026 4433 2211") == (f"ref_2026 {account}", [])
+    assert scrub_text(mode, "4433 2211 2026_x") == (f"{account} 2026_x", [])
+    assert scrub_text(mode, "card_4433 2211 5566 7788") == (
+        "card_4433 2211 5566 7788", [("4433 2211 5566 7788", "contains")])
+
+
+# Scenario: an account beside an amount or beside another number in dashes.
+# Protects: what stands beside the account hides neither of them.
+# A failure means one of the two numbers is neither replaced nor listed.
+def test_neighbours_of_a_known_account_stay_visible(scrub_text):
+    assert scrub_text("dictionary", "$1,250.00-44332211")[1] == [
+        ("1,250.00-44332211", "contains")]
+    assert scrub_text("dictionary", "5566-7788 4433 2211/x")[1] == [
+        ("5566-7788", "unlabelled"), ("4433 2211/x", "contains")]
+
+
+# Scenario: PDF table cells whose text touches what stands in the next cell,
+# read on the page as one longer number holding a dictionary account.
+# Protects: an SSN or account that a cell shows is replaced, and what is left
+# of the longer number is still replaced or listed.
+# A failure means an SSN under its own heading stays readable, or an account is
+# neither replaced nor listed.
+def test_cells_inside_a_longer_number(make_settings, tmp_path):
+    path = write_dictionary(tmp_path / "cells.xlsx", [("44332211", "ACCT1"), ("KX4455667", "ACCT2")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+
+    def replaced(text, *columns):
+        """What is replaced in text, with these cells."""
+        return [text[start:end] for start, end, *_ in scrubber.plan(text, "page 1", columns=columns)]
+
+    assert replaced("4433-2211-212-34-5678", ColumnCell(10, 21, "SSN")) == ["4433-2211", "212-34-5678"]
+    text = "KX4455667-44332211 99887766-1"
+    assert replaced(text, ColumnCell(0, 9, "Account Number"),
+                    ColumnCell(19, 29, "Account Number")) == ["KX4455667", "44332211"]
+    assert [s.original for s in scrubber.take_suspects()] == ["99887766-1"]

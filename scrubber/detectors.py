@@ -567,9 +567,13 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                    or _follows_other_kind(text, start, lettered_ends))
         has_context = context(start, in_list)
 
-        # Rule 1b: a known number as some of the groups.
+        # Rule 1b: a known number as some of the groups. A group with "_" on its
+        # other side ("ref_2026 4433 2211") belongs to that word instead.
         parts = _split_groups(raw, is_known, min_digits) if " " in raw else []
-        if any(part[2] for part in parts) and (has_context or all(part[2] for part in parts)):
+        beside = [i for i, group in ((0, text[start - 1:start]), (-1, text[end:end + 1]))
+                  if group == "_" and parts and not parts[i][2] and " " not in raw[slice(*parts[i][:2])]]
+        unknown = sum(not part[2] for part in parts)
+        if len(parts) > unknown and (has_context or unknown == len(beside)):
             for part_start, part_end, part_known in parts:
                 part = raw[part_start:part_end]
                 if part_known or min_digits <= len(digits_only(part)) <= max_digits:
@@ -1012,7 +1016,7 @@ _PIECE = re.compile(r"[^\W_]+")
 _PIECE_RUN = re.compile(r"[^\W_]+(?:[- _][^\W_]+)*")
 
 # Groups of 4 digits, as in ACCOUNT_CANDIDATE, but also separated by "_".
-_FOURS = re.compile(r"(?<![^\W_])\d{4}(?:[ _]\d{4})+(?:[ _]\d{1,4})?(?![^\W_])")
+_FOURS = re.compile(r"(?<![^\W_]|[-/])\d{4}(?:[ _]\d{4})+(?:[ _]\d{1,4})?(?![^\W_]|[-/])")
 
 # What belongs to one written value: pieces joined by "-" or "/", or by "." or
 # "," between two digits (44332211-2026, 44332211/2026).
@@ -1053,8 +1057,11 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
         while first < len(pieces):
             step = 1
             for last in range(min(len(pieces), first + MAX_SPACED_PIECES), first, -1):
-                if _is_known_run(text, pieces[first:last], is_known, min_digits):
-                    matches.append((pieces[first][0], pieces[last - 1][1]))
+                start, end = pieces[first][0], pieces[last - 1][1]
+                if (_is_known_run(text, pieces[first:last], is_known, min_digits)
+                        and not _AMOUNT_BEFORE.fullmatch(text, max(start - 1, 0), start)
+                        and not _AMOUNT_AFTER.match(text, end)):
+                    matches.append((start, end))
                     step = last - first  # go on after the match
                     break
             first += step
@@ -1065,9 +1072,6 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
     groups = [match.span() for match in _FOURS.finditer(text)]
     found = []
     for start, end in matches:
-        if (_AMOUNT_BEFORE.fullmatch(text, max(start - 1, 0), start)
-                or _AMOUNT_AFTER.match(text, end)):
-            continue
         # The whole of what it is part of, on both sides.
         around = [_around(values, start), _around(values, end - 1)]
         if not has_letters(text[start:end]):

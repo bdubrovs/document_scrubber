@@ -450,6 +450,7 @@ class TextScrubber:
         that runs into the next column. Returns new (findings, review).
         """
         starts = [f.start for f in findings]
+        in_cells: List[Finding] = []
         added: List[Finding] = []
         replaced = set()  # indexes of page findings a cell's finding stands in for
         review = list(review)
@@ -461,24 +462,31 @@ class TextScrubber:
             else:
                 found, listed = self._find(value, cell.header)
             review.extend(_moved(r, cell.start) for r in listed)
-            for finding in (_moved(f, cell.start) for f in found):
-                # The page findings this one touches: from the last that
-                # starts at or before it, to the last that starts inside it.
-                first = max(bisect.bisect_right(starts, finding.start) - 1, 0)
-                last = bisect.bisect_left(starts, finding.end)
-                touched = [i for i in range(first, last)
-                           if _overlaps_any(finding, [findings[i]])]
-                # A known account stays as it is, and so does a finding that
-                # reaches outside this value. But an account the cell shows to
-                # be a known one wins over a suspected number around it.
-                if any(findings[i].known or findings[i].kind == "ssn"
-                       or not finding.known and (findings[i].start < finding.start
-                                                 or findings[i].end > finding.end)
-                       for i in touched):
-                    continue
-                replaced.update(touched)
-                added.append(finding)
+            in_cells.extend(_moved(f, cell.start) for f in found)
+        # SSNs and known accounts first: they win over a suspected number that
+        # reaches outside the cell, which other values then needn't give way to.
+        sure, unsure = _split(in_cells)
+        for finding in sure + unsure:
+            # The page findings this one touches: from the last that
+            # starts at or before it, to the last that starts inside it.
+            first = max(bisect.bisect_right(starts, finding.start) - 1, 0)
+            last = bisect.bisect_left(starts, finding.end)
+            touched = [i for i in range(first, last)
+                       if i not in replaced and _overlaps_any(finding, [findings[i]])]
+            # A known account stays as it is, and so does a finding that
+            # reaches outside this value.
+            if any(findings[i].known
+                   or (findings[i].start < finding.start or findings[i].end > finding.end)
+                   and (findings[i].kind == "ssn" or not (finding.known or finding.kind == "ssn"))
+                   for i in touched):
+                continue
+            replaced.update(touched)
+            added.append(finding)
         kept = [f for i, f in enumerate(findings) if i not in replaced]
+        if replaced:
+            # A longer number may have held a second account besides the cell's.
+            added += find_inside(blank_out(normalize_separators(text), kept + added),
+                                 self._is_known, self.settings.min_digits)
         result = sorted(kept + added, key=lambda f: f.start)
         return result, [r for r in review if not _overlaps_any(r, result)]
 
