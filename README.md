@@ -194,6 +194,30 @@ code, a reference), so these are handled more carefully:
   "Account Holder" columns hold IDs, words and names, so letters in them are
   never taken for account numbers.
 
+**Finding a table's header row** (CSV, Excel and Word tables)
+
+A header row is a row of two or more short labels, at least one naming an
+account or SSN, directly above rows with numbers in that column. Row 1 also
+counts as the header, unless it is just a title: one cell alone above a wider
+table, saying more than "Account Number" or "SSN". So title rows above the
+table, as in many bank exports, don't hide its header.
+
+- "Short label" means text with no number longer than a year.
+- **Several tables in one sheet:** a new header takes over only after an empty
+  row. A second table without an account column (say, orders) is left alone if
+  the first header was below row 1; if it was in row 1, that header still
+  applies to the whole sheet.
+- **Rows below the table** still count as part of it: a footer such as
+  "Phone / 5551234567" under an account column is replaced and added to the
+  dictionary.
+- **Not recognised below a title:** a header spread over two lines, one with a
+  full date in a label ("Balance 01/31/2026"), or one whose first row of data
+  has no numbers at all. The same goes for a CSV that separates cells with
+  semicolons, tabs or pipes but has commas in both its titles and its amounts.
+  New account numbers there are not replaced: digits-only ones are listed for
+  you to check, ones with letters are not (see
+  [Numbers to review](#numbers-to-review)).
+
 **Left alone:** phone numbers, dates, money amounts (`$12345678`,
 `1,234,567.89`), and numbers with no account word nearby. Long ones of those
 are listed for you to check (see [Numbers to review](#numbers-to-review)).
@@ -429,6 +453,7 @@ scrubber/
   settings.py     reads and checks settings.ini
   detectors.py    finds SSNs and account numbers in text
   dictionary.py   the Excel account dictionary (read, look up, add, save)
+  tables.py       finds the header row of a table
   scrub.py        decides each replacement and applies it to text
   report.py       the on-screen report and the CSV report
   safety.py       the post-save check every handler runs on its output
