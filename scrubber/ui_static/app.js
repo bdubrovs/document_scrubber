@@ -22,6 +22,7 @@ const token = document.querySelector('meta[name="token"]').content;
 const $ = (id) => document.getElementById(id);
 let chosen = [];      // File objects the user picked
 let running = false;
+let loading = 0;      // settings requests still waiting for their answer
 let limits = null;    // the server's upload limits, from /api/settings
 
 // ---------------------------------------------------------------- helpers
@@ -65,7 +66,11 @@ function limitProblem(files) {
 }
 
 // --------------------------------------------------------------- settings
+// Fill in the Scrub tab from the settings file. Scrub waits for the answer: a
+// run started before it would have no mode, or the one from before a save.
 async function loadSettings() {
+  loading++;
+  renderChosen();
   try {
     const s = await api("/api/settings");
     $("settings-error").hidden = true;
@@ -80,6 +85,9 @@ async function loadSettings() {
   } catch (error) {
     $("settings-error").textContent = `${error.message}. Fix it in the Settings tab.`;
     $("settings-error").hidden = false;
+  } finally {
+    loading--;
+    renderChosen();
   }
 }
 
@@ -106,7 +114,7 @@ function renderChosen() {
     item.append(remove);
     list.append(item);
   });
-  $("scrub").disabled = running || chosen.length === 0;
+  $("scrub").disabled = running || loading > 0 || chosen.length === 0;
 }
 
 function setUpDrop() {
@@ -123,7 +131,7 @@ function setUpDrop() {
 
 // -------------------------------------------------------------------- run
 async function scrub() {
-  if (running || chosen.length === 0) return;
+  if (running || loading > 0 || chosen.length === 0) return;
   clearResults();
   const problem = limitProblem(chosen);
   if (problem) {
@@ -146,9 +154,12 @@ async function scrub() {
       });
     }
     progress.textContent = "Scrubbing…";
+    // No mode is chosen while the settings file has a mistake: send none, and
+    // the server uses the file's own, or names the mistake.
+    const mode = document.querySelector('input[name="mode"]:checked');
     const options = {
       batch,
-      mode: document.querySelector('input[name="mode"]:checked').value,
+      mode: mode ? mode.value : null,
       show_originals: $("show").checked,
     };
     const result = await api("/api/run", {
@@ -178,6 +189,7 @@ function clearResults() {
   $("run-error").hidden = true;
   $("readable").hidden = true;
   for (const id of ["suspects", "results", "summary"]) $(id).replaceChildren();
+  $("progress").textContent = "";
 }
 
 function showResults(result) {

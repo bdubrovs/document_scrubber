@@ -181,6 +181,37 @@ def test_old_results_go_when_a_run_fails(corpus, server, tab):
         tab.locator("#chosen button").first.click()
 
 
+# Scenario: the settings take a while to arrive, when the page opens and again
+# after a save, and a file is chosen meanwhile.
+# Protects: Scrub can't be clicked until they are there; then the run works,
+# with the saved mode.
+# A failure means a quick click stops with a script error, or scrubs with the
+# mode from before the save.
+def test_scrub_waits_for_the_settings(corpus, server, tab):
+    source = corpus.root / "listed.csv"
+    source.write_text("Note\nAccount 87654321\nAccount 000012345\n")
+    waiting = []
+    tab.route("**/api/settings", lambda route: waiting.append(route))
+    tab.reload(wait_until="commit")
+    for mode in ("dictionary", "last3"):
+        while not waiting:
+            tab.wait_for_timeout(20)
+        tab.set_input_files("#picker", source)
+        assert tab.locator("#chosen li").count() == 1 and tab.locator("#scrub").is_disabled()
+        waiting.pop().continue_()
+        tab.click("#scrub")
+        tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+        assert tab.locator("#suspects td.num").count() == 1
+        assert ("******345" in (corpus.out / "listed.csv").read_text()) == (mode == "last3")
+        if mode == "dictionary":
+            tab.click("#tab-settings")
+            tab.select_option("#set-accounts-mode", "last3")
+            tab.click("#edit-save")
+            tab.locator("#edit-status", has_text="Saved 1 change.").wait_for()
+            tab.click("#tab-scrub")
+    tab.unroute("**/api/settings")
+
+
 # Scenario: open Settings with the arrow key, type a bad value and press
 # Enter, correct it, change the mode, press Enter again, then scrub.
 # Protects: the bad value is refused at its own field, which gets the focus;

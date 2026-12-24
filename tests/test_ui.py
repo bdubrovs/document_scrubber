@@ -1077,3 +1077,20 @@ def test_download_with_an_accent(page):
     assert status == 200
     assert headers["Content-Disposition"] == (
         "attachment; filename=\"Relev_.csv\"; filename*=UTF-8''Relev%C3%A9.csv")
+
+
+# Scenario: a clear, a good and a refused upload, a run and a settings save.
+# Protects: each answer is sent when the server is free again.
+# A failure means the page's next request, sent as soon as it has the answer,
+# is sometimes refused as "busy".
+def test_answers_are_sent_when_free(page, monkeypatch):
+    sent, real = [], ui.Handler._json
+    monkeypatch.setattr(ui.Handler, "_json", lambda self, status, data: (
+        sent.append((status, self.app.busy.locked())), real(self, status, data))[1])
+    page.upload("clients.csv", CSV)
+    page.run()
+    page.new_batch()
+    page.upload(".hidden", CSV)
+    page.save_settings(accounts={"mode": "last3"})
+    assert [status for status, _ in sent] == [200, 200, 200, 200, 400, 200]
+    assert not any(locked for _, locked in sent)
