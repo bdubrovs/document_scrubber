@@ -12,7 +12,13 @@ from __future__ import annotations
 
 import pytest
 
-from scrubber.detectors import contains_keyword, find_accounts, find_formatted_ssns
+from scrubber.detectors import (
+    contains_keyword,
+    find_accounts,
+    find_formatted_ssns,
+    has_code,
+    is_bare_heading,
+)
 
 KEYWORDS = ("account", "acct", "a/c", "routing")
 EXCLUDE = ("phone", "tel", "fax", "zip", "date", "amount", "invoice")
@@ -196,3 +202,42 @@ def test_short_known_numbers_need_context():
 def test_period_before_number():
     assert found("Account No.98765432") == ["98765432"]
     assert found("Account balance 1.98765432") == []
+
+
+# is_bare_heading is asked about account and SSN keywords together.
+_HEADING_KEYWORDS = KEYWORDS + ("ssn",)
+
+
+# Scenario: header texts that are bare account/SSN headings versus ones that
+# also contain other words or no keyword at all.
+# Protects: is_bare_heading separates a plain "Account Number" label from a
+# title like "Account Statement 2026", so tables.py can tell headers from
+# titles.
+# A failure means title rows are taken as headers, or real headers are skipped.
+@pytest.mark.parametrize("text, expected", [
+    ("Account", True),
+    ("Account Number", True),
+    ("Acct #", True),
+    ("SSN", True),
+    ("Account Number Report", False),
+    ("Checking Account", False),
+    ("Account Statement 2026", False),
+    ("Number", False),  # no account/SSN keyword matched
+])
+def test_bare_heading(text, expected):
+    assert is_bare_heading(text, _HEADING_KEYWORDS) == expected
+
+
+# Scenario: tokens that look like alphanumeric codes versus plain words and
+# plain numbers.
+# Protects: has_code rejects labels like "Address 1" so they are not mistaken
+# for account codes; "AB1234" is correctly recognised as a code.
+# A failure means code cells are accepted as column labels, or codes are
+# missed.
+@pytest.mark.parametrize("text, expected", [
+    ("AB1234", True),
+    ("Address 1", False),
+    ("2026 Balance", False),
+])
+def test_has_code(text, expected):
+    assert has_code(text) == expected

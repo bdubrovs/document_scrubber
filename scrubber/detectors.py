@@ -451,6 +451,55 @@ def is_account_number_header(header: str, keywords: Iterable[str],
             and not (exclude and contains_keyword(header, exclude)))
 
 
+# A run of letters and digits joined by optional single dashes; each such run
+# is one "token" for has_code().
+_CODE_TOKEN = re.compile(r"[^\W_]+(?:-[^\W_]+)*")
+
+
+def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
+    """True when text says only "account" or "SSN" (or "Account Number").
+
+    Lower-cases text, then strips each keyword using _word_pattern, longest
+    first (so "account number" goes before "account"), counting matches.
+    Then strips _NUMBER_HEADER_WORDS without counting. Returns True when at
+    least one keyword matched and no alphanumeric character remains.
+
+    True:  "Account", "Account Number", "Acct #", "SSN".
+    False: "Account Number Report", "Checking Account",
+           "Account Statement 2026", "Number".
+    """
+    lowered = text.lower()
+    # Longest keyword first, so a short one can't leave part of a longer one.
+    sorted_keywords = sorted(keywords, key=len, reverse=True)
+    matched = 0
+    for k in sorted_keywords:
+        new_text, n = re.subn(_word_pattern(k), " ", lowered)
+        if n:
+            matched += n
+            lowered = new_text
+    # Strip number-header words without counting: "Account Number" and
+    # "Account" are both bare headings; "Number" alone is not.
+    for k in _NUMBER_HEADER_WORDS:
+        lowered = re.sub(_word_pattern(k), " ", lowered)
+    return matched > 0 and not any(ch.isalnum() for ch in lowered)
+
+
+def has_code(text: str) -> bool:
+    """True if any token in text looks like an alphanumeric code.
+
+    A token is a run of letters/digits joined by single dashes, matching
+    ``[^\\W_]+(?:-[^\\W_]+)*``. It is a code when it contains at least one
+    letter and at least LETTERED_MIN_DIGITS digits, e.g. "AB1234".
+
+    True: "AB1234". False: "Address 1", "2026 Balance".
+    """
+    for m in _CODE_TOKEN.finditer(text):
+        token = m.group(0)
+        if has_letters(token) and sum(ch.isdigit() for ch in token) >= LETTERED_MIN_DIGITS:
+            return True
+    return False
+
+
 def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
     """A new account number with letters: right length, enough digits."""
     digit_count = sum(ch.isdigit() for ch in chars)
