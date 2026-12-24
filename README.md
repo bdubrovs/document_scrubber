@@ -207,13 +207,14 @@ table, as in many bank exports, don't hide its header.
   row. A second table without an account column (say, orders) is left alone if
   the first header was below row 1; if it was in row 1, that header still
   applies to the whole sheet.
-- **Empty rows inside a titled table:** the header stays in force when the
-  next row is blank in the account column, or holds a formula, "n/a", "none",
-  "pending", "closed" or similar there. Any other word in that column
-  ("moved") is taken as a new label and ends the header: new account numbers
-  below it are then only listed for you to check, and ones with letters may
-  not be listed at all. The other way round, a second table whose column in
-  that place has no label, or one such as "Pending", is still read as accounts.
+- **Empty rows inside a titled table:** the header stays in force, unless the
+  next row of two or more cells holds only labels. A row with a number, a
+  formula, "n/a", "none" or "unknown" in it, or with "Account closed" in the
+  account column, is not one. A row of ordinary words ("Eve / moved / ok") looks
+  the same as labels, so it ends the header: new account numbers below it are
+  only listed for you to check, and ones with letters are not listed. A note
+  such as "Account frozen" there is taken for a new header, so ones with
+  letters below it can be missed too.
 - **Rows below the table** still count as part of it: a footer such as
   "Phone / 5551234567" under an account column is replaced and added to the
   dictionary.
