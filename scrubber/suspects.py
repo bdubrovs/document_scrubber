@@ -1,0 +1,196 @@
+"""
+Collects and groups suspected account numbers across a whole run.
+
+WHERE IT SITS
+    run.py calls collect_suspects() after all files have been scrubbed, passing
+    each file's list of Sighting objects (produced by TextScrubber._collect).
+    The resulting List[Suspect] is stored in RunResult and passed to report.py
+    (screen and CSV) and ui.py (the page's JSON).
+
+DATA FLOW
+    Sighting(original, location, reason) per piece of text, one per place seen
+      -> collect_suspects merges by account_key: one Suspect per distinct number
+      -> Suspect carries the best reason seen, the longest form, and up to
+         MAX_PLACES (file, location) pairs from every file of the run
+      -> sorted by group (likely first, possible_ssn next, unsure last),
+         then within unsure by reason rank; likely entries stay in first-seen order
+
+KEY RULES
+    * No full number outside the Excel list file: Sighting.original holds the
+      original text; callers mask it with mask_account before showing it.
+    * "Best" reason = earliest in REASONS (column is best; unlabelled is worst).
+    * likely accounts and possible SSNs are NEVER cut from the list; only the
+      unsure group is capped, and only in the Excel list (not on screen).
+    * collect_suspects imports only from scrubber.detectors to avoid circular
+      imports with scrub or report.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from scrubber.detectors import account_chars, account_key
+
+# Reason codes, ordered best-to-worst within each group.
+REASONS: Tuple[str, ...] = (
+    "column", "label", "list", "look_alike",   # likely accounts
+    "nine_digits",                              # possible SSN
+    "beside", "unlabelled",                    # unsure
+)
+
+# The three groups, in display order.
+GROUPS: Tuple[str, ...] = ("likely", "possible_ssn", "unsure")
+
+# How many (file, location) pairs are stored per Suspect. Additional sightings
+# still increment count so the caller can show "... and N more places".
+MAX_PLACES: int = 20
+
+# Human-readable note for each reason, shown in the suspect list.
+REASON_TEXT: Dict[str, str] = {
+    "column":      "under an account heading",
+    "label":       "after an account word",
+    "list":        "in a list of account numbers",
+    "look_alike":  "under an account heading, but laid out like a phone number or ZIP code",
+    "nine_digits": "9 digits with no label",
+    "beside":      "right after an account number",
+    "unlabelled":  "long number with no label",
+}
+
+# Map each reason to its group.
+_REASON_GROUP: Dict[str, str] = {
+    "column":      "likely",
+    "label":       "likely",
+    "list":        "likely",
+    "look_alike":  "likely",
+    "nine_digits": "possible_ssn",
+    "beside":      "unsure",
+    "unlabelled":  "unsure",
+}
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """One place where a suspected number was seen.
+
+    original   the number exactly as it appears in the text (may have
+               leading zeros or dashes; not yet masked)
+    location   where in the file (e.g. "row 2, column A (Ref)")
+    reason     why it was flagged (one of REASONS)
+    """
+
+    original: str
+    location: str
+    reason: str
+
+
+@dataclass
+class Suspect:
+    """One suspected number, merged from every sighting across the whole run.
+
+    key          the account_key() form used to match variants
+    number       the longest account_chars() form seen (keeps leading zeros)
+    reason       the best (earliest in REASONS) reason from all sightings
+    places       up to MAX_PLACES (file, location) pairs, in sighting order
+    count        total number of sightings (may exceed len(places))
+    suggested_id tentative ID for the Excel list (empty if not set by run.py)
+    """
+
+    key: str
+    number: str
+    reason: str
+    places: List[Tuple[str, str]] = field(default_factory=list)
+    count: int = 0
+    suggested_id: str = ""
+
+    @property
+    def group(self) -> str:
+        """Which display group this suspect belongs to (likely / possible_ssn / unsure)."""
+        return _REASON_GROUP.get(self.reason, "unsure")
+
+
+def better_reason(a: str, b: str) -> str:
+    """Return whichever reason comes earlier in REASONS (earlier = better).
+
+    Both strings must be valid reason codes. If either is not recognised, the
+    other wins; if neither is, return the first argument unchanged.
+    """
+    try:
+        rank_a = REASONS.index(a)
+    except ValueError:
+        return b
+    try:
+        rank_b = REASONS.index(b)
+    except ValueError:
+        return a
+    return a if rank_a <= rank_b else b
+
+
+def collect_suspects(
+    files: Iterable[Tuple[str, Iterable[Sighting]]],
+) -> List[Suspect]:
+    """Merge all sightings into one Suspect per distinct account number.
+
+    files   iterable of (file_name, iterable_of_Sighting); each pair is
+            one file's contribution (name sightings plus content sightings)
+
+    Rules:
+    * One entry per account_key (matches variants with different leading zeros,
+      dashes or capitalisation).
+    * Keeps the best (earliest-in-REASONS) reason from all sightings.
+    * number is the longest account_chars form seen; ties go to the first seen.
+    * places collects up to MAX_PLACES (file, location) pairs in insertion order;
+      count tallies every sighting regardless.
+    * Sorted: likely first, possible_ssn next, unsure last.  Within unsure, by
+      reason rank (beside before unlabelled). Within likely, stable (first-seen)
+      order is kept.
+    """
+    suspects: Dict[str, Suspect] = {}  # key -> Suspect
+    order: List[str] = []             # keys in first-seen order
+
+    for file_name, sightings in files:
+        for sighting in sightings:
+            key = account_key(sighting.original)
+            chars = account_chars(sighting.original)
+            if key not in suspects:
+                suspects[key] = Suspect(key=key, number=chars, reason=sighting.reason)
+                order.append(key)
+            s = suspects[key]
+            # Longest account_chars form wins (first seen wins a tie).
+            if len(chars) > len(s.number):
+                s.number = chars
+            # Best reason wins.
+            s.reason = better_reason(s.reason, sighting.reason)
+            # Count every sighting; store up to MAX_PLACES places.
+            s.count += 1
+            if len(s.places) < MAX_PLACES:
+                s.places.append((file_name, sighting.location))
+
+    # Sort: by group index first, then by reason rank within unsure only.
+    # Likely ones preserve first-seen (reading) order.
+    def sort_key(key: str) -> Tuple[int, int]:
+        s = suspects[key]
+        group_idx = GROUPS.index(s.group) if s.group in GROUPS else len(GROUPS)
+        reason_rank = REASONS.index(s.reason) if s.reason in REASONS else len(REASONS)
+        # For likely and possible_ssn, use original insertion order (stable
+        # sort preserves it when rank is 0); for unsure, sort by reason rank.
+        if s.group == "unsure":
+            return (group_idx, reason_rank)
+        return (group_idx, 0)
+
+    order.sort(key=sort_key)
+    return [suspects[k] for k in order]
+
+
+def in_group(suspects: Sequence[Suspect], group: str) -> List[Suspect]:
+    """Return suspects that belong to the given group."""
+    return [s for s in suspects if s.group == group]
+
+
+def suspects_path(dictionary: Path) -> Path:
+    """Path of the Excel list of suspected accounts, next to the dictionary.
+
+    Example: data/accounts.xlsx -> data/accounts.suspected.xlsx
+    """
+    return dictionary.with_name(dictionary.stem + ".suspected" + dictionary.suffix)
