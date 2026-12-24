@@ -24,6 +24,7 @@ from openpyxl.cell.text import InlineFont
 from scrubber.handlers import office_zip
 from scrubber.run import EXIT_STILL_READABLE, run_scrub
 from scrubber.safety import blanker
+from tests.conftest import write_dictionary
 
 KNOWN = "000012345"
 LONGER = "000012345-2026"
@@ -55,6 +56,7 @@ def word_layouts():
         ("tab and line break", lambda p: p.add_run(f"Ref\t{LONGER}\tPaid\n{LONGER}\nend")),
         ("changed text", lambda p: (p.add_run(KNOWN + "-"), tracked(p, "w:del", "2026"),
                                     tracked(p, "w:ins", "2027"))),
+        ("amounts and letters", lambda p: p.add_run(f"paid ${KNOWN}, {KNOWN}.50, Stmt{KNOWN}.")),
         ("field code", lambda p: (p.add_run("see"), run_in(p._p, f" REF {KNOWN}", "w:instrText"),
                                   run_in(p._p, "-2026 ", "w:instrText"), p.add_run("page"))),
     ]
@@ -102,9 +104,12 @@ def excel_file(path, cells):
 def test_excel_file_with_a_longer_number(make_settings, tmp_path):
     rich = CellRichText("ref ", TextBlock(InlineFont(b=True), KNOWN), "-2026 paid")
     excel_file(tmp_path / "a.xlsx", [f"Account {KNOWN}", f"ref {LONGER}", "Paid", LONGER, 5,
-                                     f'="x {LONGER}"', rich, "end"])
-    result = run_scrub([tmp_path / "a.xlsx"], make_settings())
+                                     f'="x {LONGER}"', rich, 12345678.5, f"${KNOWN}", f"Stmt{KNOWN}",
+                                     "Account 12345678", "end"])
+    dictionary = write_dictionary(tmp_path / "two.xlsx", [(KNOWN, "ACCT1"), ("12345678", "ACCT2")])
+    result = run_scrub([tmp_path / "a.xlsx"], make_settings(dictionary=dictionary))
     assert [r.error for r in result.reports] == [None]
+    assert "Sheet!A8" in [place for s in result.suspects for _, place in s.places]  # the decimal
     assert {s.reason for s in result.suspects} == {"contains"}
 
 
@@ -114,7 +119,8 @@ def test_excel_file_with_a_longer_number(make_settings, tmp_path):
 # holds the same account is left on purpose.
 # A failure means the safety check no longer sees an account left readable.
 @pytest.mark.parametrize("pieces", [(f"left {KNOWN} here",), ("left 0000", "12345 here"),
-                                    (f"{KNOWN}-20267",), (f"x{LONGER}",)])
+                                    (f"{KNOWN}-20267",), (f"x{LONGER}",),
+                                    (f"${KNOWN}",)])
 def test_real_leftover_is_still_refused(make_settings, tmp_path, monkeypatch, pieces):
     document = docx.Document()
     for text in (f"Account {KNOWN}", f"ref {LONGER}", "Paid"):

@@ -440,7 +440,8 @@ class TextScrubber:
 
         # Part of one of our own IDs (CUST_170012) is no account number.
         inside, new_accounts, lettered_review = (
-            [f for f in found if not self.dictionary.in_id(written or text, f.start, f.end)]
+            [f for f in found if not self._is_id(f.text)
+             and not self.dictionary.in_id(written or text, f.start, f.end)]
             for found in (inside, new_accounts, lettered_review))
 
         findings = formatted + known + bare + inside + new_accounts

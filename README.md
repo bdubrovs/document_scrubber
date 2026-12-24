@@ -170,9 +170,10 @@ Download them first, then scrub the downloaded file:
 - A dictionary account that is only **part of a longer number**: replaced when
   it stands in groups separated by spaces with account context, as described
   below (`Account 4433 2211 2026`, with `44332211` in the dictionary), or when
-  the groups are all dictionary accounts. Otherwise the longer number may be a
-  different one, such as a card number (`4433 2211 5566 7788`) or a reference
-  (`44332211-2026`), so it is left as it is and listed.
+  the groups are all dictionary accounts. Otherwise the whole may be something
+  else, such as a card number (`4433 2211 5566 7788`), a reference
+  (`44332211-2026`, `Stmt44332211`) or an amount (`$44332211`, `44332211.50`),
+  so it is left as it is and listed.
 - An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
   digits into one number, except for an account already in the dictionary
   (`AB_7654321` is `AB7654321`).
@@ -448,7 +449,7 @@ with the reason and where it is:
   whether the account is `7654321` or `AB7654321`, and add that one.
 - `review_numbers = no` leaves out only the long numbers with no label.
 - **What is not listed:** phone numbers (`555-123-4567`), dates, money and
-  decimals (also when the digits equal a dictionary account), numbers right after an exclude word (phone, date, zip, amount,
+  decimals (unless the digits are those of a dictionary account), numbers right after an exclude word (phone, date, zip, amount,
   invoice ...) or in a column headed with one, numbers shorter than
   `min_digits` (6), numbers with letters and no label, and anything in pictures
   or in files that failed or were skipped.

@@ -15,6 +15,7 @@ DATA FLOW
 KEY RULES
     * A number glued to letters or '-' (ABC123456789, ID-123-45-6789) is
       never matched: it is part of a larger code, not a standalone number.
+      Only a dictionary account in such a code is listed (find_inside).
     * An underscore ends a number like a space does, as in file names: in
       "ref_44332211" the number stands by itself. It never joins groups of
       digits into a NEW number and never continues a list; only a dictionary
@@ -36,7 +37,8 @@ KEY RULES
       continues a list. Otherwise a known account would pull in whatever
       number is printed beside it, such as an order number.
     * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
-      (01/15/2024) are never account candidates. Dates written with dashes
+      (01/15/2024) are never account candidates; when the digits are those of a
+      dictionary account they are listed (find_inside), not replaced. Dates written with dashes
       (2024-01-15, 01-15-2024) are never NEW account numbers, even after an
       account keyword ("Account opened 2024-01-15") or in an account column
       ("Account Open Date"); only a dictionary entry can match one.
@@ -51,8 +53,8 @@ KEY RULES
       only one that names the number itself, never "Account Summary".
     * A dictionary account that is only part of a longer number is never
       silent. In "Account 4433 2211 2026" it is found by itself; without a
-      label, or joined by dashes, the longer number may be a different one, so
-      find_inside() returns that whole, to be listed.
+      label, joined by dashes, glued to letters or written as an amount, the
+      whole may be something else, so find_inside() returns it, to be listed.
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -1025,10 +1027,9 @@ _FOURS = re.compile(r"(?<![^\W_]|[-/])\d{4}(?:[ _]\d{4})+(?:[ _]\d{1,4})?(?![^\W
 # "," between two digits (44332211-2026, 44332211/2026).
 _WRITTEN_VALUE = re.compile(r"[^\W_]+(?:(?:[-/]|(?<=\d)[.,](?=\d))[^\W_]+)*")
 
-# Around a number that is an amount: a currency sign or the whole part of a
-# decimal before it, or one or two decimals after it.
-_AMOUNT_BEFORE = re.compile(r"[$€£¥]|(?<=\d)\.")
-_AMOUNT_AFTER = re.compile(r"[.,]\d{1,2}(?!\d)")
+# The letters-only and digits-only parts of a piece: Stmt44332211.
+_PARTS = re.compile(r"\d+|[^\W\d_]+")
+_CURRENCY = frozenset("$€£¥")
 
 
 def _around(spans: List[Tuple[int, int]], position: int) -> Optional[Tuple[int, int]]:
@@ -1045,11 +1046,12 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
 
     An account counts where it stands as whole groups: "44332211-2026",
     "4433 2211 5566 7788" and "KX 4455667-1" hold one, "443322112026" does
-    not. The longer number may be a different one, such as a card number, so
+    not. So do an amount ("$44332211", "44332211.50") and letters glued to it
+    ("Stmt44332211", "KX4455667USD"). The longer number may be a different one, such as a card number, so
     it is not replaced: it is returned whole, not known, with the reason
     "contains", for a person to decide. When nothing longer is there
-    ("-44332211") the account itself is returned, known. Amounts
-    ("$44332211", "44332211.50") and dashed dates are left out.
+    ("-44332211") the account itself is returned, known. Dashed dates are
+    left out.
     """
     matches = []
     for run in _PIECE_RUN.finditer(text):
@@ -1061,12 +1063,12 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
             step = 1
             for last in range(min(len(pieces), first + MAX_SPACED_PIECES), first, -1):
                 start, end = pieces[first][0], pieces[last - 1][1]
-                if (_is_known_run(text, pieces[first:last], is_known, min_digits)
-                        and not _AMOUNT_BEFORE.fullmatch(text, max(start - 1, 0), start)
-                        and not _AMOUNT_AFTER.match(text, end)):
+                if _is_known_run(text, pieces[first:last], is_known, min_digits):
                     matches.append((start, end))
                     step = last - first  # go on after the match
                     break
+            else:
+                matches += _known_part(text, pieces[first], is_known, min_digits)
             first += step
     if not matches:
         return []
@@ -1083,6 +1085,8 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
         whole_end = max(span[1] for span in around if span)
         if DASHED_DATE.fullmatch(text, whole_start, whole_end):
             continue  # "2024-01" in 2024-01-15 is no account 202401
+        if text[max(whole_start - 1, 0)] in _CURRENCY:
+            whole_start -= 1
         known = (whole_start, whole_end) == (start, end)
         if found and whole_start < found[-1].end:
             # A second account in the same longer number: list that once.
@@ -1091,6 +1095,24 @@ def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> 
         found.append(Finding(whole_start, whole_end, "account", text[whole_start:whole_end],
                              known=known, reason="" if known else "contains"))
     return found
+
+
+def _known_part(text: str, piece: Tuple[int, int], is_known: Callable[[str], bool],
+                min_digits: int) -> List[Tuple[int, int]]:
+    """Where a dictionary account is glued to letters inside one piece, if it is.
+
+    It must be whole parts of the piece: digits have a letter or nothing on
+    both sides, letters a digit or nothing. Returns no span or one.
+    """
+    parts = [match.span() for match in _PARTS.finditer(text, *piece)]
+    if len(parts) < 2:
+        return []
+    for size in range(min(len(parts), MAX_SPACED_PIECES), 0, -1):  # the longest first
+        for first in range(len(parts) - size + 1):
+            span = (parts[first][0], parts[first + size - 1][1])
+            if _is_known_run(text, [span], is_known, min_digits):
+                return [span]
+    return []
 
 
 def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],

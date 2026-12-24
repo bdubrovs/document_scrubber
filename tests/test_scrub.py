@@ -399,8 +399,8 @@ def test_two_known_accounts_in_a_row(scrub_text, mode):
     assert scrub_text(mode, "AB 7654321 44332211") == (f"{letters} {plain}", [])
 
 
-# Scenario: a dictionary account that is only part of a longer number, which may
-# be something else: a card number, or a reference made with dashes or slashes.
+# Scenario: a dictionary account that is only part of something longer: a card
+# number, a reference made with dashes, slashes or letters, or an amount.
 # Protects: such a number is never changed, and is listed whole with the
 # reason that says why, whatever stands before it.
 # A failure means a different number is damaged, or an account stays readable
@@ -421,21 +421,29 @@ def test_two_known_accounts_in_a_row(scrub_text, mode):
     ("AB 7654321-1", "AB 7654321-1"),
     ("Account AB7654321-1", "AB7654321-1"),
     ("Account XX-AB7654321", "XX-AB7654321"),
+    ("paid $44332211 today", "$44332211"),               # amounts
+    ("$44332211.00", "$44332211.00"),
+    ("Account 44332211.50", "44332211.50"),
+    ("rate 0.44332211", "0.44332211"),
+    ("Stmt44332211", "Stmt44332211"),                    # glued to letters
+    ("Account 44332211USD", "44332211USD"),
+    ("xAB1-44332211x", "xAB1-44332211x"),
+    ("AB7654321USD", "AB7654321USD"),
 ])
 def test_account_inside_a_longer_number(scrub_text, mode, text, listed):
     assert scrub_text(mode, text) == (text, [(listed, "contains")])
     # The same when a column heading says it is an account.
     header = "Account Number"
-    if "-" in text or "/" in text:
+    if " " not in listed:
         assert scrub_text(mode, text, header) == (text, [(listed, "contains")])
 
 
 # Scenario: text that resembles a dictionary account inside a longer number.
-# Protects: amounts, dates and digits that are no whole groups are neither
+# Protects: dates, thousands and digits that are no whole groups are neither
 # changed nor listed as holding an account; a lone dash before one is no part.
 # A failure means the list fills with false alarms.
 def test_not_an_account_inside(make_settings, tmp_path, scrub_text):
-    for text in ("$44332211", "44332211.50", "0.44332211", "INV44332211", "443322110", "4 4332211"):
+    for text in ("$44,332,211", "INV443322110", "443322110", "4 4332211", "CAB7654321", "AB76543210"):
         out, found = scrub_text("dictionary", text)
         assert out == text and "contains" not in [reason for _, reason in found], text
     assert scrub_text("dictionary", "-44332211") == ("-ACCT1", [])
@@ -550,7 +558,7 @@ def test_group_that_belongs_to_a_word(scrub_text, mode):
 # A failure means one of the two numbers is neither replaced nor listed.
 def test_neighbours_of_a_known_account_stay_visible(scrub_text):
     assert scrub_text("dictionary", "$1,250.00-44332211")[1] == [
-        ("1,250.00-44332211", "contains")]
+        ("$1,250.00-44332211", "contains")]
     assert scrub_text("dictionary", "5566-7788 4433 2211/x")[1] == [
         ("5566-7788", "unlabelled"), ("4433 2211/x", "contains")]
 

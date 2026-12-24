@@ -131,6 +131,10 @@ def _scrub_cell(cell, header: str, location: str, scrubber: TextScrubber, result
 
     digits = _number_text(value)
     if not digits:
+        if isinstance(value, float):
+            # A decimal is never replaced, but 44332211.5 is listed when
+            # 44332211 is in the dictionary.
+            scrubber.plan(str(value), location)
         return  # dates, booleans, decimals: nothing to scrub
     if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) < 9:
         digits = digits.zfill(9)  # Excel dropped the SSN's leading zeros
