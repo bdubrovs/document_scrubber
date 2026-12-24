@@ -144,7 +144,7 @@ def _scrub_cell(cell, header: str, location: str, scrubber: TextScrubber, result
             # the check of the saved file finds the same text.
             scrubber.plan(safe_string(value), location)
         return  # dates, booleans, decimals: nothing to scrub
-    if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) < 9:
+    if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) in (7, 8):
         digits = digits.zfill(9)  # Excel dropped the SSN's leading zeros
     new_value, records = scrubber.scrub(digits, location, column_header=header)
     if records:

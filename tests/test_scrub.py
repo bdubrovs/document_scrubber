@@ -709,3 +709,29 @@ def test_ssn_inside_a_longer_number(scrub_text):
     assert scrub_text("dictionary", "44332211-123-45-6789")[1] == [("44332211-123-45-6789", "contains")]
     for text in ("AB123456789", "ID-000-12-3456", "1123-45-6789"):
         assert "ssn_inside" not in [reason for _, reason in scrub_text("dictionary", text)[1]], text
+
+
+# Scenario: numbers under an SSN heading, as a cell or a cell on a PDF page: 9
+# digits that lost one or two zeros, and ones that can't be an SSN.
+# Protects: the first are replaced, the second listed as possible SSNs with no
+# ID, whatever review_numbers says. Without that heading nothing changes, and a
+# dictionary account or other text in the cell is not taken for an SSN.
+# A failure means an SSN from a spreadsheet stays readable, or the owner is
+# invited to add it to the dictionary.
+def test_ssn_column(scrub_text, make_settings, tmp_path):
+    for value, new in (("78051120", "XXX-XX-XXXX"), (" 1234567 ", " XXX-XX-XXXX "),
+                       ("44332211", "ACCT1"), ("n/a", "n/a"), ("6789", "6789"), ("2024-01-15", "2024-01-15"),
+                       ("01/15/2024", "01/15/2024")):
+        assert scrub_text("dictionary", value, "SSN") == (new, []), value
+    for value in ("12003456", "666-12-3456", "123-45-678", "12345678901", "123 45 678"):
+        assert scrub_text("dictionary", value, "Client SSN") == (value, [(value, "ssn_label")]), value
+    assert scrub_text("dictionary", "78051120")[1] == [("78051120", "unlabelled")]
+    assert scrub_text("dictionary", "SSN 78051120") == ("SSN 78051120", [("78051120", "ssn_label")])
+    assert scrub_text("dictionary", "call 5512345 now", "SSN") == (
+        "call 5512345 now", [("5512345", "ssn_label")])
+    path = write_dictionary(tmp_path / "page.xlsx", [("44332211", "ACCT1")])
+    scrubber = TextScrubber(make_settings(dictionary=path, review_numbers=False), AccountDictionary.load(path))
+    planned = scrubber.plan("78051120 666-12-3456 5551234", "page 1", columns=[
+        ColumnCell(0, 8, "SSN"), ColumnCell(9, 20, "SSN"), ColumnCell(21, 28, "Order")])
+    assert [new for _, _, new, _ in planned] == ["XXX-XX-XXXX"]
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("666-12-3456", "ssn_label")]

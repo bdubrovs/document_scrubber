@@ -72,6 +72,7 @@ from scrubber.detectors import (
     find_inside,
     find_lettered_accounts,
     find_review_numbers,
+    find_ssn_column_rest,
     find_ssn_inside,
     is_account_number_header,
     is_bare_heading,
@@ -157,6 +158,7 @@ class TextScrubber:
             raise ValueError("both modes need a loaded AccountDictionary")
         self.settings = settings
         self.dictionary = dictionary
+        self._kinds: Dict[str, Tuple[bool, bool]] = {}  # see _column_kinds
         self._within = ""  # put before every place, see within()
         self.start_suspects()
 
@@ -211,8 +213,17 @@ class TextScrubber:
         # whatever else it was taken for; one holding a dictionary account stays.
         covered = [f for f in findings if f.kind == "ssn" or f.known]
         covered += [f for f in listed if f.reason == "contains"]
-        longer = self._outside_ids(written or normalised, find_ssn_inside(
-            blank_out(normalised, covered), s.ssn_keywords, self._column_kinds(column_header)[0]))
+        left = blank_out(normalised, covered)
+        longer = find_ssn_inside(left, s.ssn_keywords)
+        # Under an SSN heading, every number left is one.
+        headed = [(0, len(text), column_header)] + [(c.start, c.end, c.header) for c in columns]
+        for start, end, header in headed:
+            if self._column_kinds(header)[0]:
+                cell = left[start:end]
+                found = find_ssn_inside(cell, s.ssn_keywords, True)
+                rest = blank_out(cell, found)
+                longer += [_moved(f, start) for f in found + find_ssn_column_rest(rest)]
+        longer = _apart(self._outside_ids(written or normalised, longer))
         if longer:
             spans = SpanLookup(longer)
             suspected = [f for f in suspected if not spans.overlaps(f.start, f.end)] + longer
@@ -226,6 +237,8 @@ class TextScrubber:
                 if (len(digits_only(f.text)) > s.max_digits
                         and self._has_label(normalised, f, column_header, columns)):
                     f = replace(f, reason="too_long")
+                elif keyword_before(normalised, f.start, s.ssn_keywords, SSN_KEYWORD_WINDOW):
+                    f = replace(f, reason="ssn_label")
                 if s.review_numbers or f.reason not in NO_LABEL:
                     suspected.append(f)
         # Last, because it needs to know every number replaced or listed.
@@ -318,11 +331,14 @@ class TextScrubber:
         """
         if not header:
             return (False, False)
+        if header in self._kinds:  # a column has one header and many cells
+            return self._kinds[header]
         s = self.settings
         is_ssn = contains_keyword(header, s.ssn_keywords)
         is_account = (contains_keyword(header, s.account_keywords)
                       and not contains_keyword(header, s.exclude_keywords))
-        return (is_ssn, is_account)
+        self._kinds[header] = (is_ssn, is_account)
+        return self._kinds[header]
 
     def marks_column(self, header: str) -> bool:
         """True when header names an SSN or account column.
@@ -711,6 +727,15 @@ def _split(findings: List[Finding]) -> Tuple[List[Finding], List[Finding]]:
     """
     replaced = [f for f in findings if f.kind == "ssn" or f.known]
     return replaced, [f for f in findings if not (f.kind == "ssn" or f.known)]
+
+
+def _apart(findings: List[Finding]) -> List[Finding]:
+    """findings in text order, without those that overlap the one before."""
+    kept: List[Finding] = []
+    for finding in sorted(findings, key=lambda f: (f.start, -f.end)):
+        if not kept or finding.start >= kept[-1].end:
+            kept.append(finding)
+    return kept
 
 
 def _moved(finding: Finding, by: int) -> Finding:

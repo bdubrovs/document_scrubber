@@ -55,6 +55,7 @@ import pymupdf
 import pytest
 from docx.shared import Pt
 
+from scrubber.run import EXIT_STILL_READABLE, run_scrub
 from scrubber.scrub import mask_account
 from scrubber.settings import load_settings
 from tests.conftest import (
@@ -936,3 +937,38 @@ def test_page_refuses_outsiders(corpus, page):
     assert page.request("POST", "/api/clear", b"{}", origin=False)[0] == 403
     status, _ = page.request("POST", "/api/run", b"{}", token="")
     assert status == 403 and page.process.poll() is None
+
+
+# Scenario: an SSN column that lost its leading zeros, in a CSV, a workbook, a
+# Word table and a PDF table, with one number that can't be an SSN.
+# Protects: in every format the SSN is replaced and the other one is listed as a
+# possible SSN with no ID, and the run ends with exit code 3.
+# A failure means an SSN stays readable with nobody the wiser.
+def test_ssn_column_without_zeros_in_every_format(make_settings, tmp_path):
+    rows = [("Name", "SSN", "City"), ("Ann", "78051120", "Rome"), ("Bob", "12003456", "Oslo")]
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.csv").write_text("".join(",".join(row) + "\n" for row in rows))
+    workbook = openpyxl.Workbook()
+    for row in rows:
+        workbook.active.append([int(v) if v.isdigit() else v for v in row])
+    workbook.save(folder / "b.xlsx")
+    document = docx.Document()
+    table = document.add_table(rows=3, cols=3)
+    for cells, row in zip(table.rows, rows):
+        for cell, value in zip(cells.cells, row):
+            cell.text = value
+    document.save(str(folder / "c.docx"))
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            page.insert_text((60 + 150 * x, 80 + 30 * y), value)
+    pdf.save(folder / "d.pdf")
+    settings = make_settings()
+    result = run_scrub([folder], settings)
+    assert [(r.error, len(r.result.replacements)) for r in result.reports] == [(None, 1)] * 4
+    assert [(s.reason, s.suggested_id, s.count) for s in result.suspects] == [("ssn_label", "", 4)]
+    assert result.exit_code == EXIT_STILL_READABLE
+    for path in settings.output_folder.iterdir():
+        assert "78051120" not in everything_in(path), path.name

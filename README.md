@@ -79,7 +79,7 @@ Exit codes:
 | `0` | Every file scrubbed or skipped. Possible SSNs or unsure numbers may be listed |
 | `1` | Some files failed (the rest were scrubbed), or the `--report` file or the Excel list couldn't be written |
 | `2` | Nothing was done (bad settings, dictionary or paths), or the scrubbed files couldn't all be put in the output folder |
-| `3` | As `0`, but likely account numbers, or a number written like an SSN inside a longer one, or the digits of an SSN replaced elsewhere in the run, are **still readable** in the scrubbed copies (see [Suspected account numbers](#suspected-account-numbers)) |
+| `3` | As `0`, but likely account numbers, or a number labelled as an SSN, or written like one inside a longer number, or the digits of an SSN replaced elsewhere in the run, are **still readable** in the scrubbed copies (see [Suspected account numbers](#suspected-account-numbers)) |
 | `130` | Stopped with Ctrl+C |
 
 Links (symlinks) inside a folder are not followed, so the files they point
@@ -157,11 +157,14 @@ Download them first, then scrub the downloaded file:
 - Written as `123-45-6789` or `123 45 6789`: always. Look-alike characters
   Word and PDFs use (non-breaking hyphens and spaces, en dashes) count too.
 - Written as 9 digits in a row (`123456789`): when a word like "SSN" or
-  "Social Security" is just before it, or it's in a column headed "SSN".
+  "Social Security" is just before it, or it's in a column headed "SSN". In such
+  a column 7 or 8 digits alone in a cell count too, since spreadsheets drop
+  leading zeros (`78051120` for `078051120`).
 - An SSN joined to more digits or letters (`123-45-6789-01`, `ID-123-45-6789`)
   may be something else: it is left as it is and listed as a possible SSN.
 - Numbers that can't be real SSNs (starting 000, 666 or 9, or with an all-zero
-  group) are left alone.
+  group) are left alone. Under an SSN heading, or right after a word like "SSN",
+  a number of 7 or more digits that isn't replaced is listed as a possible SSN.
 
 **Account numbers**
 - Any number already in your dictionary, written with at least 6 digits
@@ -437,7 +440,7 @@ with the reason and where it is:
 | Group | Reasons shown | What it means |
 |---|---|---|
 | **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP | Probably an account. Gives the warning and exit code `3` |
-| **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number (both give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
+| **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
 - Numbers are masked (last 3 digits) on screen, on the page and in the

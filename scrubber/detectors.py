@@ -96,6 +96,9 @@ SSN_FORMATTED = re.compile(r"(?<![^\W_]|-)(\d{3})([- ])(\d{2})\2(\d{4})(?![^\W_]
 # Exactly 9 digits standing alone.
 NINE_DIGITS = re.compile(r"(?<![^\W_]|-)\d{9}(?![^\W_]|-)")
 
+# A cell with an SSN that lost one or two leading zeros (078051120 -> 78051120).
+_LOST_ZEROS = re.compile(r"\s*(\d{7,8})\s*")
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -116,6 +119,7 @@ class Finding:
                                before it may be part of it
                   look_alike   phone/ZIP shape in an account column (review)
                   ssn_inside   an SSN's shape inside a longer number (review)
+                  ssn_label    labelled as an SSN, but not written like one (review)
                   nine_digits  9 digits with no label (possible SSN, review)
                   beside       right after a number that was found or listed
                                (review)
@@ -305,9 +309,14 @@ def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = Fal
 
     A plain 9-digit number is only an SSN when an SSN keyword is just before
     it, or column_is_ssn is True (the text sits under an SSN column header).
+    There, 7 or 8 digits that are all of the text count too, if they are an SSN
+    with its leading zeros back: spreadsheets drop those.
     """
     keywords = tuple(keywords)
     findings = []
+    short = _LOST_ZEROS.fullmatch(text) if column_is_ssn else None
+    if short and is_valid_ssn(digits_only(short.group(1)).zfill(9)):
+        return [Finding(short.start(1), short.end(1), "ssn", short.group(1))]
     for match in NINE_DIGITS.finditer(text):
         if not is_valid_ssn(digits_only(match.group(0))):
             continue
@@ -1170,6 +1179,37 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
         found.append(Finding(whole_start, whole_end, "review", text[whole_start:whole_end],
                              reason="ssn_inside"))
     return found
+
+
+# A date written with slashes: 01/15/2024, 2024/01/15, 01/2024, 2024/2025.
+_SLASH_DATE = re.compile(
+    rf"\d{{1,2}}/\d{{1,2}}/(?:\d{{4}}|\d{{2}})|\d{{4}}/\d{{1,2}}/\d{{1,2}}|\d{{1,2}}/{_YEAR}"
+    rf"|{_YEAR}/(?:\d{{1,2}}|{_YEAR})|\d{{1,2}}/{_MONTH_NAME}/\d{{2,4}}", re.IGNORECASE)
+# Fewest digits of an SSN that lost its leading zeros.
+_SHORTEST_SSN = 7
+
+
+def _is_date(value: str) -> bool:
+    """True for a date in any layout, or a range of slash dates (1/1/2024-1/31/2024)."""
+    return bool(DASHED_DATE.fullmatch(value) or LETTERED_DATE.fullmatch(value)
+                or all(_SLASH_DATE.fullmatch(part) for part in value.split("-")))
+
+
+def find_ssn_column_rest(text: str) -> List[Finding]:
+    """The numbers in a cell under an SSN heading that weren't replaced.
+
+    text  the cell's normalised text, with what was replaced blanked out
+
+    The heading says they are SSNs, though they aren't written like one:
+    too many or too few digits, or an area that is never used. Dates and
+    numbers too short for an SSN are left out ("ending 6789"). Findings are of
+    kind "review", reason "ssn_label".
+    """
+    whole = re.fullmatch(r"\s*(\d[\d\- ]*\d)\s*", text)
+    spans = [whole.span(1)] if whole else [m.span() for m in _WRITTEN_VALUE.finditer(text)]
+    return [Finding(start, end, "review", text[start:end], reason="ssn_label")
+            for start, end in spans
+            if len(digits_only(text[start:end])) >= _SHORTEST_SSN and not _is_date(text[start:end])]
 
 
 def _known_part(text: str, pieces: Sequence[Tuple[int, int]], is_known: Callable[[str], bool],

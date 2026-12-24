@@ -173,8 +173,8 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         value, kind = next((v, k) for v, k in checked.items() if v in left)
         reason = f"a replaced {kind} value is still readable"
         if kind == "ssn" and value.isdecimal():
-            # Only a label tells such an SSN from any other 9 digits.
-            reason += " (the same 9 digits also appear without an SSN label)"
+            # Only a label tells such an SSN from any other number.
+            reason += f" (the same {len(value)} digits also appear without an SSN label)"
         return reason
     account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
     # Read as the scrubber reads it, so both agree on where a number ends.
