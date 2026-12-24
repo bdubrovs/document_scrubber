@@ -484,6 +484,26 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
     return matched > 0 and not any(ch.isalnum() for ch in lowered)
 
 
+# Words a data row holds where a value is missing. Short on purpose: each is
+# also a possible column label, and then a header above it wrongly stays on.
+_EMPTY_VALUE_WORDS = frozenset((
+    "n/a", "na", "none", "nil", "null", "unknown", "tbd", "pending", "closed"))
+
+
+def is_empty_value(text: str, keywords: Iterable[str]) -> bool:
+    """True for text standing in for a missing number, not labelling a column.
+
+    True:  "n/a", "None", "Account closed" (keywords are ignored).
+    False: "Account", "Account ID", "Order No", "".
+    """
+    lowered = text.lower()
+    for k in sorted(keywords, key=len, reverse=True):
+        lowered = re.sub(_word_pattern(k), " ", lowered)
+    words = [word.strip(".,;:()-") for word in lowered.split()]
+    words = [word for word in words if word]
+    return bool(words) and all(word in _EMPTY_VALUE_WORDS for word in words)
+
+
 def has_code(text: str) -> bool:
     """True if any token in text looks like an alphanumeric code.
 

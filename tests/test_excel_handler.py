@@ -17,6 +17,7 @@ import openpyxl
 import pytest
 from openpyxl.comments import Comment
 from openpyxl.styles import Font
+from openpyxl.worksheet.formula import ArrayFormula
 
 from scrubber.dictionary import AccountDictionary
 from scrubber.handlers.excel_handler import scrub_xlsx
@@ -271,3 +272,17 @@ def test_true_is_not_a_label(tmp_path, scrubber):
         wb.active.append(row)
     out, _ = run(tmp_path, scrubber, wb)
     assert out.active["C4"].value == "ACCT4"
+
+
+# Scenario: a titled sheet with an empty row and an array formula's total
+# inside it, then one more account with letters.
+# Protects: such a formula is not a column label, so the header stays.
+# A failure means accounts below a total are missed.
+def test_array_formula_is_not_a_label(tmp_path, scrubber):
+    wb = openpyxl.Workbook()
+    for row in (["First Example Bank"], ["Client", "Total", "Account Number"],
+                ["Ann", 10, 9988001122], [], ["All", ArrayFormula("B5", "=SUM(B3:B3)"), "closed"],
+                ["Bob", 11, "CD1122334"]):
+        wb.active.append(row)
+    out, _ = run(tmp_path, scrubber, wb)
+    assert [out.active[c].value for c in ("C3", "C5", "C6")] == ["ACCT4", "closed", "ACCT5"]

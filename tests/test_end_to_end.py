@@ -569,6 +569,63 @@ def test_titled_files_end_to_end(tmp_path, mode):
     assert read_dictionary(tmp_path / "accounts.xlsx") == after_first
 
 
+# Scenario: titled CSV and Excel files with an empty row inside the account
+# table, then a total, a row of words, or "Account closed", then two more
+# accounts. One further file has a table of orders after the empty row. All
+# go through the whole program, twice, in both account modes.
+# Protects: accounts below such a row are replaced, with letters too; the
+# orders are not; the dictionary gains exactly the accounts.
+# A failure means accounts after a gap are missed without being listed.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_gaps_in_titled_tables(tmp_path, mode):
+    rng = random.Random(SEED + 3)
+    corpus = Corpus(tmp_path)
+    corpus.inputs.mkdir()
+    write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    (tmp_path / "settings.ini").write_text(
+        "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
+    middles = {"total": ["Total", "", "=SUM(C5:C5)"], "words": ["Savings", "n/a", "pending"],
+               "closed": ["Eve", "Account closed", "none"], "orders": ["Order No", "Date", "Amount"]}
+    accounts, orders = set(), set()
+    for name, middle in middles.items():
+        for kind in ("csv", "xlsx"):
+            first, second, third = _digits(rng, 10), _digits(rng, 10), "EF" + _digits(rng, 7)
+            accounts.add(first)
+            if name == "orders":
+                orders.update([second, third])
+                below = [[second, "2026-01-15", "10.50"], [third, "2026-01-16", "11.50"]]
+            else:
+                accounts.update([second, third])
+                below = [["Cy", second, "12.50"], ["Di", third, "13.50"]]
+            rows = [["First Example Bank", "", ""], ["Export", "", ""], ["", "", ""],
+                    ["Client", "Account Number", "Amount"], ["Ada", first, "10.50"],
+                    ["", "", ""], middle] + below
+            if kind == "csv":
+                with open(corpus.inputs / f"{name}.csv", "w", newline="", encoding="utf-8") as handle:
+                    csv.writer(handle).writerows(rows)
+            else:
+                workbook = openpyxl.Workbook()
+                for row in rows:
+                    workbook.active.append([value or None for value in row])
+                workbook.save(corpus.inputs / f"{name}.xlsx")
+
+    done = run_cli(corpus, "in", "--mode", mode)
+    assert done.returncode == 0, done.stdout + done.stderr
+    everything = "\n".join(everything_in(path) for path in corpus.out.iterdir())
+    assert not [value for value in accounts if value in everything]
+    assert not [value for value in orders if value not in everything]
+    for formula_file in ("total.csv", "total.xlsx"):
+        assert "SUM(C5:C5)" in everything_in(corpus.out / formula_file)
+    added = [number for number, _ in read_dictionary(tmp_path / "accounts.xlsx")[len(SAMPLE_ROWS):]]
+    assert sorted(added) == (sorted(accounts) if mode == "dictionary" else [])
+
+    again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert "-> " not in again.stdout
+    for path in corpus.out.iterdir():
+        assert content_of(path) == content_of(tmp_path / "out2" / path.name), path.name
+
+
 # Scenario: a large CSV and workbook (thousands of rows), with two title rows
 # and an empty row above their headers.
 # Protects: every row comes through, every planted number is replaced, and

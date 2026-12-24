@@ -47,6 +47,7 @@ from scrubber.detectors import (
     find_review_numbers,
     is_account_number_header,
     is_bare_heading,
+    is_empty_value,
     normalize_separators,
 )
 from scrubber.dictionary import AccountDictionary, looks_like_new_id
@@ -222,6 +223,11 @@ class TextScrubber:
         """
         s = self.settings
         return is_bare_heading(text, list(s.account_keywords) + list(s.ssn_keywords))
+
+    def is_empty_value(self, text: str) -> bool:
+        """True for "n/a", "none" or "Account closed": data, not a label."""
+        s = self.settings
+        return is_empty_value(text, list(s.account_keywords) + list(s.ssn_keywords))
 
     def is_replaced(self, text: str) -> bool:
         """True if text holds something a previous scrub wrote.

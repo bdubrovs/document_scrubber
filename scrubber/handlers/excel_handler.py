@@ -40,6 +40,7 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.comments import Comment
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from scrubber.detectors import contains_keyword
 from scrubber.handlers import FileResult
@@ -65,6 +66,8 @@ def _grid_text(value) -> str:
         return ""
     if isinstance(value, bool):
         return str(int(value))  # "TRUE" would read as a column label
+    if isinstance(value, (ArrayFormula, DataTableFormula)):
+        return "="  # openpyxl gives these as objects; any formula reads the same
     return str(value)
 
 

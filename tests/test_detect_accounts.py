@@ -18,6 +18,7 @@ from scrubber.detectors import (
     find_formatted_ssns,
     has_code,
     is_bare_heading,
+    is_empty_value,
 )
 
 KEYWORDS = ("account", "acct", "a/c", "routing")
@@ -241,3 +242,22 @@ def test_bare_heading(text, expected):
 ])
 def test_has_code(text, expected):
     assert has_code(text) == expected
+
+
+# Scenario: words for a missing value, alone and with an account keyword,
+# and texts that label a column.
+# Protects: "Account closed" is read as data, "Account ID" as a label.
+# A failure means a data row ends a table's header, or a header is ignored.
+@pytest.mark.parametrize("text, expected", [
+    ("n/a", True),
+    ("None", True),
+    ("Account closed", True),
+    ("N/A - acct closed.", True),
+    ("Account", False),
+    ("Account ID", False),
+    ("Closed on", False),
+    ("Order No", False),
+    ("", False),
+])
+def test_empty_value(text, expected):
+    assert is_empty_value(text, _HEADING_KEYWORDS) == expected

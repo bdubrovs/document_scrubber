@@ -25,13 +25,16 @@ KEY RULES
       number below one.
     * The answer is worked out before any cell is changed.
     * Nothing here replaces anything or adds a dictionary ID.
-    * Once a header is found, another row can take over only after an empty
-      row, so words in a data row ("Account closed") don't switch it off.
+    * Once a header is found, it stays in force past empty rows. Only the first
+      row of two or more cells after an empty row can end it, and only if it is
+      a header itself or puts a label of its own above an account or SSN
+      column. A blank, "n/a" or "Account closed" there is just data.
+    * A formula ("=SUM(C5:C6)") is never a label.
 """
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Optional, Sequence, Set, Tuple
 
 from scrubber.detectors import has_code
 from scrubber.scrub import TextScrubber
@@ -83,7 +86,7 @@ def header_rows(grid: Sequence[Sequence[str]], scrubber: TextScrubber) -> List[O
                                  or _names_number(cells, scrubber))
                 if may_take_over and _heads(filled, index, scrubber):
                     current, settled = index, True
-                else:
+                elif current is not None and _relabels(filled[current], cells, scrubber):
                     # Labels of some other table: the found header ends here.
                     current = base
             after_gap = False
@@ -115,25 +118,27 @@ def _is_label_row(cells: Cells, scrubber: TextScrubber) -> bool:
     in such a column isn't known yet, so assume they are: then the answer is
     the same before and after a scrub.
     """
-    column = next(iter(scrubber.settings.account_keywords), "")
-    return all(_is_label(text, scrubber, column) for _, text in cells)
+    return all(_is_label(text, scrubber, in_column=True) for _, text in cells)
 
 
-def _is_label(text: str, scrubber: TextScrubber, column: str = "") -> bool:
+def _is_label(text: str, scrubber: TextScrubber, in_column: bool = False) -> bool:
     """True for short text such as "Client" or "Balance 2026".
 
-    Numbers, codes (AB1234) and anything a scrub replaces or has written are
-    never labels. The cheapest checks come first: this runs on many cells.
+    Numbers, codes (AB1234), formulas and anything a scrub replaces or has
+    written are never labels. The cheapest checks come first: this runs on many cells.
 
-    column  the column header the text is judged under ("" for none)
+    in_column  judge the text as if it were in an account column
     """
-    if len(text) > MAX_LABEL_LENGTH or not any(ch.isalpha() for ch in text):
+    if len(text) > MAX_LABEL_LENGTH or text.startswith("=") or not any(ch.isalpha() for ch in text):
         return False
     digits = sum(ch.isdigit() for ch in text)
     if digits > MAX_LABEL_DIGITS or has_code(text) or scrubber.is_replaced(text):
         return False
+    if not digits:
+        return True
     # Up to 4 digits can still be an account number, if the settings allow it.
-    return not (digits and scrubber.find(text, column_header=column))
+    column = next(iter(scrubber.settings.account_keywords), "") if in_column else ""
+    return not scrubber.find(text, column_header=column)
 
 
 def _names_number(cells: Cells, scrubber: TextScrubber) -> bool:
@@ -141,13 +146,30 @@ def _names_number(cells: Cells, scrubber: TextScrubber) -> bool:
     return any(scrubber.names_number(text) for _, text in cells)
 
 
+def _marked_columns(cells: Cells, scrubber: TextScrubber) -> Set[int]:
+    """The columns whose label names an account or SSN ("Account closed" is data)."""
+    return {column for column, text in cells
+            if scrubber.marks_column(text) and not scrubber.is_empty_value(text)}
+
+
+def _relabels(header: Cells, cells: Cells, scrubber: TextScrubber) -> bool:
+    """True if a row of labels names one of header's marked columns anew.
+
+    "Order No, Date, Amount" does. A row that has nothing there, or only a
+    word for a missing value ("n/a", "Account closed"), is a row of data.
+    """
+    marked = _marked_columns(header, scrubber)
+    return any(column in marked and not scrubber.is_empty_value(text)
+               for column, text in cells)
+
+
 def _heads(filled: List[Cells], row: int, scrubber: TextScrubber) -> bool:
     """True if this row of labels stands above numbers in a marked column.
 
-    A marked column is one whose label names an account or SSN. Only the next
-    MAX_LOOK_DOWN rows are searched, and only up to another row of labels.
+    Only the next MAX_LOOK_DOWN rows are searched, and only up to another row
+    of labels.
     """
-    columns = {column for column, text in filled[row] if scrubber.marks_column(text)}
+    columns = _marked_columns(filled[row], scrubber)
     if not columns:
         return False
     for cells in filled[row + 1:row + 1 + MAX_LOOK_DOWN]:
