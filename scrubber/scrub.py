@@ -53,6 +53,8 @@ from scrubber.detectors import (
     find_lettered_accounts,
     find_review_numbers,
     is_account_number_header,
+    is_bare_heading,
+    is_empty_value,
     is_phone_or_zip,
     keyword_before,
     normalize_separators,
@@ -229,6 +231,90 @@ class TextScrubber:
                                ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
                 or keyword_before(text, len(text), s.ssn_keywords, SSN_KEYWORD_WINDOW))
 
+    # ----------------------------------------------- column-header questions
+    def _column_kinds(self, header: str) -> Tuple[bool, bool]:
+        """Return (is_ssn_column, is_account_column) for a column header.
+
+        An empty header gives (False, False). A header containing an SSN
+        keyword marks an SSN column; one containing an account keyword but
+        no exclude word marks an account column. The two are independent.
+        """
+        if not header:
+            return (False, False)
+        s = self.settings
+        is_ssn = contains_keyword(header, s.ssn_keywords)
+        is_account = (contains_keyword(header, s.account_keywords)
+                      and not contains_keyword(header, s.exclude_keywords))
+        return (is_ssn, is_account)
+
+    def marks_column(self, header: str) -> bool:
+        """True when header names an SSN or account column.
+
+        Used by tables.py to decide whether a column is worth looking into.
+        Any header that would change how scrub() treats cell text returns True.
+        """
+        return any(self._column_kinds(header))
+
+    def names_number(self, header: str) -> bool:
+        """True when header says the column holds the number itself.
+
+        Stricter than marks_column: requires an SSN keyword, or the header to
+        be an account NUMBER header ("Account Number", "Acct No", "Account #").
+        "From Account" marks a column but does not name a number; it may hold
+        an account name or ID rather than a number, so only marks_column fires.
+        """
+        s = self.settings
+        return (contains_keyword(header, s.ssn_keywords)
+                or is_account_number_header(header, s.account_keywords,
+                                            s.exclude_keywords))
+
+    def is_bare_heading(self, text: str) -> bool:
+        """True when text is nothing but an account or SSN column heading.
+
+        Delegates to detectors.is_bare_heading with the account keywords and
+        SSN keywords from settings combined. Used by tables.py to tell apart a
+        bare "Account Number" or "SSN" header from a title that happens to
+        mention an account ("Account Activity Report").
+        """
+        s = self.settings
+        return is_bare_heading(text, list(s.account_keywords) + list(s.ssn_keywords))
+
+    def is_empty_value(self, text: str) -> bool:
+        """True for "n/a", "none" or "Account closed": data, not a label."""
+        s = self.settings
+        return is_empty_value(text, list(s.account_keywords) + list(s.ssn_keywords))
+
+    def is_replaced(self, text: str) -> bool:
+        """True if text holds something a previous scrub wrote.
+
+        Any of these qualifies:
+          * the text contains '*' (last3-mode masks);
+          * the text contains settings.ssn_replacement, unless that
+            replacement itself contains an SSN keyword (a replacement of
+            "SSN" would otherwise disqualify every "SSN" header);
+          * _is_id(text), i.e. the whole text is a dictionary ID;
+          * _is_id of any ``[\\w-]+`` token inside text.
+
+        Used by tables.py so that a scrubbed cell is never read as a column
+        label, keeping header_rows() stable across runs (second-run safety).
+        """
+        s = self.settings
+        # '*' appears in every last3 replacement ("****789").
+        if "*" in text:
+            return True
+        # ssn_replacement appears verbatim, unless it names an SSN keyword
+        # (replacement = "SSN" would wrongly disqualify an "SSN" header).
+        if s.ssn_replacement and not contains_keyword(s.ssn_replacement, s.ssn_keywords):
+            if s.ssn_replacement in text:
+                return True
+        # Whole text is an ID (ACCT4), or a token inside it is ("acct ACCT5,").
+        if self._is_id(text):
+            return True
+        for m in re.finditer(r"[\w-]+", text):
+            if self._is_id(m.group(0)):
+                return True
+        return False
+
     def find(self, text: str, column_header: str = "") -> List[Finding]:
         """Return every finding in text, in order, with no overlaps.
 
@@ -249,10 +335,7 @@ class TextScrubber:
         # Detect on a copy with look-alike dashes/spaces made plain. It has the
         # same length, so every position also fits the original text.
         text = normalize_separators(text)
-        column_is_ssn = bool(column_header) and contains_keyword(column_header, s.ssn_keywords)
-        column_is_account = (bool(column_header)
-                             and contains_keyword(column_header, s.account_keywords)
-                             and not contains_keyword(column_header, s.exclude_keywords))
+        column_is_ssn, column_is_account = self._column_kinds(column_header)
 
         # 1. Formatted SSNs win over everything.
         formatted = find_formatted_ssns(text)

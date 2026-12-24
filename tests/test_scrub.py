@@ -248,3 +248,49 @@ def test_ends_in_label(scrubber):
         assert scrubber.ends_in_label(text), text
     for text in ("Order No", "Account holder phone", "Account 66001122", ""):
         assert not scrubber.ends_in_label(text), text
+
+
+# Scenario: column-header question methods on a range of header strings.
+# Protects: marks_column fires on SSN and account headers; names_number only
+# fires when the header says the column holds the number itself; "Account
+# Phone" is excluded; "From Account" marks a column but does not name a number.
+# A failure means tables.py picks the wrong columns as candidates, missing
+# accounts or scrubbing non-account columns.
+def test_header_questions(scrubber):
+    # marks_column: account or SSN keyword present (and no exclude word).
+    assert scrubber.marks_column("Account Number") is True
+    assert scrubber.marks_column("SSN") is True
+    assert scrubber.marks_column("From Account") is True
+    # exclude word cancels the account match.
+    assert scrubber.marks_column("Account Phone") is False
+    # names_number: requires SSN keyword OR account NUMBER header.
+    assert scrubber.names_number("Account Number") is True
+    assert scrubber.names_number("SSN") is True
+    # "From Account" marks a column but has no number-header word.
+    assert scrubber.names_number("From Account") is False
+    assert scrubber.names_number("Account Phone") is False
+
+
+# Scenario: is_replaced recognises all outputs a previous scrub could have
+# written, and nothing else.
+# Protects: tables.py never reads a scrubbed cell as a column label, so
+# header_rows() gives the same answer for a file and its scrubbed copy.
+# A failure means re-running the scrubber changes results or header detection
+# breaks on previously scrubbed files.
+def test_is_replaced(scrubber, make_settings, dictionary_path):
+    # Dictionary IDs -- whole text or as a token.
+    assert scrubber.is_replaced("ACCT4") is True
+    assert scrubber.is_replaced("acct ACCT5,") is True
+    # last3-mode mask contains '*'.
+    assert scrubber.is_replaced("*****789") is True
+    # SSN replacement appears verbatim.
+    assert scrubber.is_replaced("SSN XXX-XX-XXXX") is True
+    # Plain label -- none of the above.
+    assert scrubber.is_replaced("Client") is False
+    # When ssn_replacement IS an SSN keyword, a header saying just "SSN"
+    # must NOT be classified as replaced (it is a column heading, not output).
+    ssn_scrubber = TextScrubber(
+        make_settings(ssn_replacement="SSN"),
+        AccountDictionary.load(dictionary_path),
+    )
+    assert ssn_scrubber.is_replaced("SSN") is False
