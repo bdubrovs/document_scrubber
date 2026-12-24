@@ -114,7 +114,7 @@ def test_stacked_tables(scrubber, text, expected):
 
 
 # Scenario: tables with no usable header: none at all, labels over two lines,
-# a heading holding a full date, a first data row without any number, and a
+# a heading holding a full date, a sentence beside a label, a first data row without any number, and a
 # marked column with no number in the rows that are searched.
 # Protects: nothing is guessed; such columns stay "review only".
 # A failure means look-alike numbers are replaced without a label.
@@ -122,6 +122,7 @@ def test_stacked_tables(scrubber, text, expected):
     ("T0|33000001|10.50\nT1|33000002|10.50", [N, 0]),
     ("Bank export\nClient|Account|Amount\nName|Number|Due\nT0|9988001122|10.50", [N, N, N, N]),
     ("Bank export\nAccount Number|Balance 01/31/2026\n9988001122|10.50", [N, N, N]),
+    ("Bank export\n" + "Please read this " * 4 + "|Account Number\nT0|9988001122", [N, N, N]),
     ("Bank export\nClient|Account Number\nT0|pending\nT1|9988001122", [N, N, N, N]),
     ("Bank export\nClient|Account Number" + "\nT0|-" * 21 + "\nT1|9988001122", [N] * 24),
 ])
