@@ -10,6 +10,8 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from scrubber.detectors import (
@@ -391,3 +393,24 @@ def test_reason_for_each_context():
     # List: first by keyword, second by list continuation.
     r = reasons("Account 87654321, 76543210")
     assert r == ["label", "list"]
+
+
+# Scenario: a cell with 300, then 3,000 groups of 4 digits after an account word,
+# with a dictionary account near the end, and one entry of 9 groups.
+# Protects: ten times the text takes about ten times as long, not a hundred,
+# and the account is still found.
+# A failure means one long cell keeps a run busy for minutes.
+def test_many_groups_stay_fast():
+    def seconds(count):
+        """The best of three times for a text with this many groups."""
+        text = "Account " + " ".join(["5005"] * count) + " 4433 2211 5005"
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            assert "4433 2211" in found(text, known={"44332211"})
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert seconds(3000) < 40 * max(seconds(300), 0.001)
+    longest = " ".join(["1234"] * 9)
+    assert longest in found(f"Account {longest} 5005", known={"1234" * 9})

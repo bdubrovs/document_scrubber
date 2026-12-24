@@ -458,13 +458,15 @@ def _split_groups(raw: str, is_known: Callable[[str], bool],
 
     Returns (start, end, known) for each part, in order: a run of whole groups
     that is an account in the dictionary, the longest first, or what stands
-    between two of those. One part means nothing was found inside.
+    between two of those. One part means nothing was found inside. A run is
+    at most MAX_SPACED_PIECES groups (36 digits), more than any account has, so
+    the time grows with the length of the text and no faster.
     """
     groups = [match.span() for match in re.finditer(r"\d+", raw)]
 
     def known_end(first: int) -> Optional[int]:
         """Where the longest known run starting at group first ends, or None."""
-        for last in range(len(groups), first, -1):
+        for last in range(min(len(groups), first + MAX_SPACED_PIECES), first, -1):
             digits = digits_only(raw[groups[first][0]:groups[last - 1][1]])
             if len(digits) >= min_digits and is_known(digits):
                 return last
