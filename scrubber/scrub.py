@@ -211,10 +211,8 @@ class TextScrubber:
         # A column headed "Phone", "Amount", ... holds no account numbers.
         excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
         # A longer number that looks like it holds an SSN is listed as that,
-        # whatever else it was taken for; one holding a dictionary account stays.
-        covered = [f for f in findings if f.kind == "ssn" or f.known]
-        covered += [f for f in listed if f.reason == "contains"]
-        left = blank_out(normalised, covered)
+        # whatever else it was taken for (see _joined).
+        left = blank_out(normalised, _split(findings)[0])
         longer = find_ssn_inside(left, s.ssn_keywords)
         # Under an SSN heading, every number left is one.
         headed = [(0, len(text), column_header)] + [(c.start, c.end, c.header) for c in columns]
@@ -226,8 +224,7 @@ class TextScrubber:
                 longer += [_moved(f, start) for f in found + find_ssn_column_rest(rest)]
         longer = _apart(self._outside_ids(written or normalised, longer))
         if longer:
-            spans = SpanLookup(longer)
-            suspected = [f for f in suspected if not spans.overlaps(f.start, f.end)] + longer
+            suspected = _joined(suspected, longer)
         if not excluded:
             suspected += self._outside_ids(written or normalised, find_labelled_codes(
                 normalised, covered=findings + suspected,
@@ -260,7 +257,8 @@ class TextScrubber:
             self._add_sighting(Sighting(number, location, item.reason))
             if item.reason == "contains":
                 self.left_inside.add(number)
-            elif item.reason == "ssn_inside":
+            elif item.reason == "ssn_inside" and not find_formatted_ssns(reading_form(number)):
+                # An SSN by itself stays in the check: elsewhere it must be gone.
                 self.left_ssns.add(number)
 
     def _has_label(self, text: str, number: Finding, column_header: str,
@@ -756,6 +754,29 @@ def _apart(findings: List[Finding]) -> List[Finding]:
         if not kept or finding.start >= kept[-1].end:
             kept.append(finding)
     return kept
+
+
+def _joined(suspected: List[Finding], longer: List[Finding]) -> List[Finding]:
+    """suspected with the longer numbers holding an SSN put in.
+
+    Where they share characters ("9988 7766 5-212-34-5678") they become one
+    entry for all of it, so no part goes unlisted. It has the longer number's
+    reason, unless it also contains a dictionary account.
+    """
+    spans = SpanLookup(longer)
+    out = [f for f in suspected if not spans.overlaps(f.start, f.end)]
+    shared = [f for f in suspected if spans.overlaps(f.start, f.end)]
+    ssn_reasons = {f.reason for f in longer}
+    merged: List[Finding] = []
+    for item in sorted(longer + shared, key=lambda f: f.start):
+        if merged and item.start < merged[-1].end:
+            last = merged.pop()
+            reasons = (last.reason, item.reason)
+            reason = "contains" if "contains" in reasons else next(
+                r for r in (*reasons, "ssn_inside") if r in ssn_reasons or r == "ssn_inside")
+            item = replace(last, end=max(last.end, item.end), reason=reason)
+        merged.append(item)
+    return out + merged
 
 
 def _moved(finding: Finding, by: int) -> Finding:

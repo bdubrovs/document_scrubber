@@ -694,7 +694,7 @@ def test_new_account_beside_a_dash(scrub_text):
 # an account word. Without a label, 9 digits in a code mean nothing, and an area
 # that can't be an SSN isn't one.
 # A failure means a readable SSN that nobody hears about.
-def test_ssn_inside_a_longer_number(scrub_text):
+def test_ssn_inside_a_longer_number(scrub_text, make_settings, tmp_path):
     for text, listed in (
             ("SSN 123-45-6789-01", "123-45-6789-01"), ("9-123-45-6789", "9-123-45-6789"),
             ("ID-123-45-6789", "ID-123-45-6789"), ("SSN-123-45-6789", "SSN-123-45-6789"),
@@ -707,6 +707,19 @@ def test_ssn_inside_a_longer_number(scrub_text):
     assert scrub_text("dictionary", "SSN 123-45-6789/2") == ("SSN XXX-XX-XXXX/2", [])
     # A dictionary account beside it is the better reason.
     assert scrub_text("dictionary", "44332211-123-45-6789")[1] == [("44332211-123-45-6789", "contains")]
+    # What shares characters with it is listed in the same entry, all of it.
+    text = "0044332211-212 34 5678"
+    assert scrub_text("dictionary", text) == (text, [(text, "contains")])
+    path = write_dictionary(tmp_path / "cell.xlsx", [("44332211", "ACCT1")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    text = "9988 7766 5-212-34-5678"
+    assert scrubber.plan(text, "page 1", columns=[ColumnCell(0, 11, "Account Number")]) == []
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [(text, "ssn_inside")]
+    # Joined only to a cell's account that is replaced: listed by itself, but the
+    # safety check goes on looking for it.
+    planned = scrubber.plan("44332211-212-34-5678", "page 1", columns=[ColumnCell(0, 8, "Account Number")])
+    assert [new for _, _, new, _ in planned] == ["ACCT1"] and scrubber.left_ssns == set()
+    assert [(s.original, s.reason) for s in scrubber.take_suspects()] == [("212-34-5678", "ssn_inside")]
     for text in ("AB123456789", "ID-000-12-3456", "1123-45-6789"):
         assert "ssn_inside" not in [reason for _, reason in scrub_text("dictionary", text)[1]], text
 

@@ -1154,8 +1154,9 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
     "123-45-6789-01" and "ID-123-45-6789" may be other numbers, so they are
     not replaced, but nobody should have to guess that they were left. Plain
     9 digits ("123456789-01") count only with an SSN label, which may also be
-    joined to them ("SSN123456789"). Returns the whole of what is written,
-    kind "review", reason "ssn_inside".
+    joined to them ("SSN123456789"). So does an SSN that only a dash joins to
+    something replaced ("44332211-123-45-6789" in a table cell). Returns the
+    whole of what is written, kind "review", reason "ssn_inside".
     """
     keywords = tuple(keywords)
     shapes = [match.span() for match in _SSN_SHAPE.finditer(text)]
@@ -1169,8 +1170,6 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
             continue
         whole_start = min(_around(values, start)[0], start)
         whole_end = max(_around(values, end - 1)[1], end)
-        if (whole_start, whole_end) == (start, end):
-            continue  # by itself: find_ssns has judged it
         if (start, end) in plain and not (
                 column_is_ssn or text[whole_start:start].rstrip("-/").lower() in keywords
                 or keyword_before(text, whole_start, keywords, SSN_KEYWORD_WINDOW)):
