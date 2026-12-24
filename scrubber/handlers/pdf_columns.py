@@ -490,11 +490,15 @@ def page_layout(chars: Sequence[_Char], directions: Dict[int, Tuple[float, float
     cell_starts: List[int] = []
     for cells in groups:
         block = _Block(cells, settings.ssn_replacement)
+        # Positions only compare within one writing direction, so a cell read
+        # just before in another one is never "directly above".
+        same_direction = {id(cell) for cell in cells}
         for index, cell in enumerate(cells):
             if not _has_digit(cell.text):
                 continue
+            earlier = before[id(cell)] if id(before[id(cell)]) in same_direction else None
             if (any(mate.left < cell.left for mate in block.mates(index))
-                    and not _directly_above(before[id(cell)], cell)):
+                    and not _directly_above(earlier, cell)):
                 cell_starts.append(cell.start)
             heading = _heading_for(block, index, settings) if _is_number(cell.text) else ""
             if heading:

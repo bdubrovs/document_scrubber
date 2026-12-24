@@ -354,6 +354,19 @@ def test_slanted_text_ignored(make_settings):
     assert "77009999" not in layout(page, make_settings())[0]
 
 
+# Scenario: a sideways note that ends above a row, so it is read just before the
+# number in that row; its turned position seems to be above the number.
+# Protects: only text in the same writing direction counts as directly above.
+# A failure means an account list can run across the cells of one row.
+def test_sideways_text_is_not_above(make_settings):
+    page = new_page()
+    page.insert_text((400, 60), "Sideways note in the margin of this statement",
+                     fontsize=10, rotate=270)
+    page.insert_text((210, 300), "66001122", fontsize=10)
+    page.insert_text((60, 300), "Account", fontsize=10)
+    assert layout(page, make_settings())[1] == ["66001122"]
+
+
 # Scenario: one line of text whose pieces are one blank, two blanks, or a
 # gap wider than a letter apart (with no blank in between).
 # Protects: what counts as one cell, whatever way a PDF stores the gap.

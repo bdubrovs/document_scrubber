@@ -547,4 +547,7 @@ def test_list_down_a_column(tmp_path, stored_columns, mode):
     accounts = ["66001122", "66001133", "66001144"]
     assert added == (accounts if mode == "dictionary" else [])
     assert not set(accounts) & set(all_text(scrubbed).split())
+    # The order numbers, in the case that has them, are still there.
+    orders = {text for text in stored_columns[1] if text.startswith("77")}
+    assert orders <= set(all_text(scrubbed).split())
     assert_second_scrub_changes_nothing(tmp_path, scrubbed, mode)
