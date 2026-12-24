@@ -356,7 +356,8 @@ def test_names_masked_in_results(page):
     for number in ("99887766", "7654321", "55443322"):
         assert number not in readable_text(data), number
     _, headers, _ = page.request("GET", f"/api/download/{data['run']}/0")
-    assert headers["Content-Disposition"] == "attachment; filename*=UTF-8''Ref_99887766.csv"
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Ref_99887766.csv\"; filename*=UTF-8''Ref_99887766.csv")
     assert (page.out / "Ref_99887766.csv").exists()
 
 
@@ -413,7 +414,8 @@ def test_download(page):
     run, index = data["run"], data["files"][0]["download"]
     status, headers, body = page.request("GET", f"/api/download/{run}/{index}")
     assert status == 200 and b"XXX-XX-XXXX" in body and b"123-45-6789" not in body
-    assert headers["Content-Disposition"] == "attachment; filename*=UTF-8''Statement%20XXX-XX-XXXX.csv"
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Statement XXX-XX-XXXX.csv\"; filename*=UTF-8''Statement%20XXX-XX-XXXX.csv")
     assert headers["Content-Length"] == str(len(body)) and headers["X-Content-Type-Options"] == "nosniff"
     for bad in ("1", "2", "-1", "x", "..%2F..%2Fs.ini", "0/../../s.ini"):
         assert page.request("GET", f"/api/download/{run}/{bad}")[0] == 404, bad
@@ -1047,3 +1049,31 @@ def test_settings_save_keeps_outside_edits(page):
     values = page.json("GET", "/api/settings/edit")[1]["values"]
     assert values["ssn"]["keywords"] == "ssn, taxpayer"
     assert values["report"]["show_originals"] == "yes"
+
+
+# Scenario: outputs with accents, another alphabet, quotes, a backslash and
+# line breaks in their names; one of them is downloaded.
+# Protects: the header names the file in plain ASCII, with its extension and
+# nothing that ends the quotes or the header, and then in full.
+# A failure means some browsers save downloads as "0", or a file name can add
+# headers of its own.
+@pytest.mark.parametrize("name, plain, full", [
+    ("Relev\u00e9.csv", "Relev_.csv", "Relev%C3%A9.csv"),
+    ("\u0432\u044b\u043f\u0438\u0441\u043a\u0430.xlsx", "_______.xlsx", "%D0%B2%D1%8B%D0%BF%D0%B8%D1%81%D0%BA%D0%B0.xlsx"),
+    ('a "b" \\c.csv', 'a \\"b\\" \\\\c.csv', "a%20%22b%22%20%5Cc.csv"),
+    ("a\r\nX: 1\x7f.csv", "a__X: 1_.csv", "a%0D%0AX%3A%201%7F.csv"),
+])
+def test_download_name_header(name, plain, full):
+    assert ui.content_disposition(name) == f"attachment; filename=\"{plain}\"; filename*=UTF-8''{full}"
+
+
+# Scenario: the same, over HTTP, for a file with an accent in its name.
+# Protects: the server can send the header and the browser gets both names.
+# A failure means files with accents in their names can't be downloaded.
+def test_download_with_an_accent(page):
+    page.upload("Relev\u00e9.csv", CSV)
+    _, data = page.run()
+    status, headers, _ = page.request("GET", f"/api/download/{data['run']}/0")
+    assert status == 200
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Relev_.csv\"; filename*=UTF-8''Relev%C3%A9.csv")

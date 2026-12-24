@@ -281,6 +281,18 @@ def unique_name(name: str, taken: List[str]) -> str:
     return candidate
 
 
+def content_disposition(name: str) -> str:
+    """The header value that makes a browser save a download as name.
+
+    It names the file twice, as RFC 6266 advises: first in plain ASCII, with
+    "_" for every other character, for browsers that read only that form, then
+    in full, which other browsers prefer.
+    """
+    plain = "".join(ch if " " <= ch <= "~" else "_" for ch in name)
+    plain = plain.replace("\\", "\\\\").replace('"', '\\"')
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+
+
 def parse_length(value: Optional[str]) -> Optional[int]:
     """A Content-Length as a non-negative int, or None if missing or malformed."""
     if value is None or not value.isascii() or not value.isdigit():
@@ -660,14 +672,13 @@ class Handler(BaseHTTPRequestHandler):
         resolved = path.resolve()
         if root not in resolved.parents or not resolved.is_file():
             return self._error(404, "not found")
-        quoted = urllib.parse.quote(path.name)
         with open(resolved, "rb") as handle:
             size = os.fstat(handle.fileno()).st_size
             self._responded = True
             self.send_response(200)
             headers = {**SECURITY_HEADERS, "Content-Type": "application/octet-stream",
                        "Content-Length": str(size),
-                       "Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"}
+                       "Content-Disposition": content_disposition(path.name)}
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
