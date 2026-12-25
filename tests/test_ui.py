@@ -307,13 +307,13 @@ def test_upload_and_run(page):
     assert csv_result["readable"] == 2
     assert files["notes.txt"]["readable"] == 0
     assert data["suspects"]["unsure"] == {"total": 1, "items": [
-        {"number": "*****432", "why": "long number with no label", "more_places": 0,
+        {"number": "*****432", "why": "long number with no label",
          "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}],
          "pick": 1,
          "group": "unsure", "account": True, "ssn": False, "twin": False}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert data["suspects"]["likely"] == {"total": 1, "items": [
-        {"number": "*****677", "why": "under an account heading", "more_places": 0,
+        {"number": "*****677", "why": "under an account heading",
          "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}],
          "pick": 0,
          "group": "likely", "account": True, "ssn": False, "twin": False}]}
@@ -332,15 +332,16 @@ def readable_text(data):
 
 
 # Scenario: a page run whose files hold a suspected number of each group, one
-# of them in seven places, and in a column header; run masked, then with
+# of them in 25 places, and in a column header; run masked, then with
 # originals shown.
 # Protects: the results have the warning and, for every group, a total and
-# items with exactly the masked number, the reason and the first five places;
+# items with exactly the masked number, the reason and every place, also
+# more than the command line keeps (20);
 # no full number is anywhere in the answer.
 # A failure means the page can't show what is still readable, or full account
 # numbers reach the browser.
 def test_suspects_in_results(page):
-    files = {"a.csv": "Note\nAccount AB7654321\n234567890\n" + "ref 99887766\n" * 7}
+    files = {"a.csv": "Note\nAccount AB7654321\n234567890\n" + "ref 99887766\n" * 25}
 
     def run(**options):
         """Upload the files and run; return the results."""
@@ -352,17 +353,16 @@ def test_suspects_in_results(page):
     data = run(show_originals=False)
     assert data["readable_note"] == ("WARNING: 1 likely account number and 1 possible SSN are "
                                      "STILL READABLE in the scrubbed copies.")
-    where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
+    where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 29)]
     assert data["suspects"] == {
         "likely": {"total": 1, "items": [{
-            "number": "******321", "why": "after an account word", "places": where[:1], "more_places": 0,
+            "number": "******321", "why": "after an account word", "places": where[:1],
             "pick": 0, "group": "likely", "account": True, "ssn": False, "twin": False}]},
         "possible_ssn": {"total": 1, "items": [{
-            "number": "******890", "why": "9 digits with no label", "places": where[1:2], "more_places": 0,
+            "number": "******890", "why": "9 digits with no label", "places": where[1:2],
             "pick": 1, "group": "possible_ssn", "account": True, "ssn": True, "twin": False}]},
         "unsure": {"total": 1, "items": [{
-            "number": "*****766", "why": "long number with no label", "places": where[2:7],
-            "more_places": 2,
+            "number": "*****766", "why": "long number with no label", "places": where[2:],
             "pick": 2, "group": "unsure", "account": True, "ssn": False, "twin": False}]}}
     assert data["denied"] == [] and data["confirmed"] is None
     for number in ("AB7654321", "7654321", "234567890", "99887766"):
@@ -397,9 +397,10 @@ def test_names_masked_in_results(page):
 # with nothing suspected the groups are there and empty, with no note.
 # A failure means the page hides numbers in silence, or its script breaks.
 def test_suspects_limited_with_total():
-    many = collect_suspects([("a.csv", [Sighting(str(10000000 + n), "x", "column")
-                                        for n in range(ui.PAGE_ROWS + 2)])])
-    group = ui.result_json(RunResult(0, suspects=many), False, Path("out"))["suspects"]["likely"]
+    report = FileReport("a.csv", FileResult(), suspects=[
+        Sighting(str(10000000 + n), "x", "column") for n in range(ui.PAGE_ROWS + 2)])
+    many = collect_suspects([(report.name, report.suspects)])
+    group = ui.result_json(RunResult(0, reports=[report], outputs=[None], suspects=many), False, Path("out"))["suspects"]["likely"]
     assert group["total"] == ui.PAGE_ROWS + 2 and len(group["items"]) == ui.PAGE_ROWS
     empty = ui.result_json(RunResult(2, error="x"), False, Path("out"))
     assert empty["readable_note"] == ""

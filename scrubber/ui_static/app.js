@@ -408,16 +408,21 @@ function placeText(place, oneFile) {
 }
 
 // One row of the list: the number, its type and one place. Why it is
-// listed and its other places are folded away.
+// listed and all its other places are folded away.
 function suspectRow(item, group, oneFile, decision) {
   const row = el("tr");
   const where = el("td");
   const more = el("details");
-  const others = item.places.length - 1 + item.more_places;
+  const others = item.places.length - 1;
   more.append(el("summary", placeText(item.places[0], oneFile) + (others ? ` (+${others})` : "")),
               el("p", `Why: ${item.why}.`));
-  item.places.slice(1).forEach((p) => more.append(el("p", placeText(p, oneFile))));
-  if (item.more_places) more.append(el("p", `…and ${plural(item.more_places, "more place")}`));
+  // Every other place, added when the row is first opened: there can be
+  // thousands.
+  const list = el("div");
+  more.append(list);
+  more.addEventListener("toggle", () => {
+    if (!list.childNodes.length) list.append(...item.places.slice(1).map((p) => el("p", placeText(p, oneFile))));
+  });
   if (!item[group.key === "possible_ssn" ? "ssn" : "account"]) {
     more.append(el("p", "This can't be approved as it stands. If it is an account, type it into the dictionary in Excel."));
   }

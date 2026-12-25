@@ -503,6 +503,19 @@ def test_change_to_account(corpus, server, tab):
     assert (corpus.out / "listed.csv").read_text() == LISTED.replace("345678901", new_id)
 
 
+# Scenario: one number stands in 30 rows of a CSV; open its row in the list.
+# Protects: every place is there, none is summed up as "more places".
+# A failure means the person can't see everywhere a number is.
+def test_every_place_is_listed(corpus, server, tab):
+    show_list(corpus, tab, "Note\n" + "Account 87654321\n" * 30)
+    row = row_of(tab, "321")
+    assert row.locator("summary").inner_text() == "row 2, column A (Note) (+29)"
+    row.locator("summary").click()
+    row.locator("details p", has_text="row 31,").wait_for()
+    assert row.locator("details p").all_inner_texts() == [
+        "Why: after an account word.", *(f"row {n}, column A (Note)" for n in range(3, 32))]
+
+
 # Scenario: a long number without a label is listed as Unsure: click Approve,
 # then scrub again.
 # Protects: it is added as an account and replaced by its own ID, and the

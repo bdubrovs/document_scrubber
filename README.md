@@ -493,8 +493,9 @@ with the reason and where it is:
 - The page shows numbers in full unless you untick the checkbox. The command line
   masks them (last 3 digits) on screen and in the `--report` file, also where
   they are part of a file name, unless you use `--show-originals`.
-- The screen shows the first 50 of each group and 3 places for each number; the
-  page 1,000 and 5. A line or a total always says how many more there are.
+- The screen shows the first 50 of each group and 3 places for each number. The page
+  shows the first 1,000 of each group, and every place of a number when you click its
+  place. A line or a total always says how many more there are.
 - In the `--report` file each number and file is a row of type `suspected
   account`, `possible SSN` or `long number`. Likely accounts and possible SSNs
   are all there; after 1,000 unsure ones a row says how many are left out.
@@ -519,7 +520,7 @@ with the reason and where it is:
 ### On the page
 
 Each row shows the number (masked if you unticked the checkbox), what it looks like and one place. Click the
-place to see why it is listed and where else it is. Then click:
+place to see why it is listed and everywhere else it is. Then click:
 
 | Button | What **Scrub again** will do |
 |---|---|

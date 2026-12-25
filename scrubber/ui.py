@@ -116,6 +116,7 @@ from scrubber.dictionary import DictionaryError
 from scrubber.detectors import account_key, digits_only
 from scrubber.handlers import supported_extensions
 from scrubber.report import (
+    FileReport,
     clean,
     hide_numbers,
     readable_note,
@@ -155,7 +156,6 @@ MAX_JSON_BYTES = 10 * 1024
 MAX_CONFIRM_BYTES = 256 * 1024  # /api/confirm: one position for every decided number
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 PAGE_ROWS = 1000              # suspected numbers sent to the page per group
-PAGE_PLACES = 5               # places sent for one of them
 CHUNK = 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 60
 SEND_TIMEOUT_SECONDS = 10     # how long stop() waits for an answer being sent
@@ -364,19 +364,32 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
-def _suspect_json(suspect: Suspect, pick: int, twin: bool,
+def _all_places(reports: Sequence[FileReport]) -> Dict[str, List[Tuple[str, str]]]:
+    """Every (file, location) of every suspected number, by Suspect.key.
+
+    From the reports, since Suspect.places stops after MAX_PLACES. Like the
+    run's own list, only files with a scrubbed copy count.
+    """
+    places: Dict[str, List[Tuple[str, str]]] = {}
+    for report in reports:
+        if report.copied:
+            for sighting in report.suspects:
+                places.setdefault(account_key(sighting.original), []).append((report.name, sighting.location))
+    return places
+
+
+def _suspect_json(suspect: Suspect, places: Sequence[Tuple[str, str]], pick: int, twin: bool,
                   show_originals: bool, shown: Callable[[str], str]) -> Dict:
     """One suspected number for the page: in full or masked, why it is listed, and where.
 
+    places every (file, location) it is at
     pick   its position in the run's list, which /api/confirm takes
     twin   True when another row looks the same (number and first place)
     shown  what report.shown_text() gave for this run
     """
-    places = suspect.places[:PAGE_PLACES]
     return {"number": shown_number(suspect.number, show_originals),
             "why": REASON_TEXT[suspect.reason],
             "places": [{"file": shown(name), "where": shown(location)} for name, location in places],
-            "more_places": suspect.count - len(places),
             "pick": pick,
             "group": suspect.group,
             "account": suspect.can_be_account,
@@ -464,7 +477,8 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                 tuple(shown(text) for text in suspect.places[0]) if suspect.places else ())
 
     rows = Counter(looks(s) for s in result.suspects) if not show_originals else Counter()
-    items = [(s, _suspect_json(s, pick, rows[looks(s)] > 1, show_originals, shown))
+    places = _all_places(result.reports)
+    items = [(s, _suspect_json(s, places[s.key], pick, rows[looks(s)] > 1, show_originals, shown))
              for pick, s in enumerate(result.suspects)]
     open_items = [(s, item) for s, item in items if s.key not in denied]
     suspects = {}
