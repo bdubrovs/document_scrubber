@@ -1,13 +1,13 @@
 ---
 pr: 21
 title: Approve, change or deny suspected numbers on the page
-commits: [44c479d, 9a47a19, 28b05e7, be711db, 73c7c0b, eb80b88, cb5afbd, fcda167, 99a6f9b]
+commits: [44c479d, 9a47a19, 28b05e7, be711db, 73c7c0b, eb80b88, cb5afbd, fcda167, 99a6f9b, 27cc4b3, 8c35c6c]
 areas: [scrubber/confirm.py, scrubber/ui.py, scrubber/ui_static, scrubber/run.py, scrubber/scrub.py, scrubber/suspects.py, scrubber/detectors.py, scrubber/dictionary.py, scrubber/settings.py, README.md]
 resolves: [RC-19-06]
 ---
 
 ## Verified before merge to dev
-- Automated, on 99a6f9b: 1,658 tests pass on macOS with Python 3.12, 99% coverage. The 14 browser tests pass in Chrome.
+- Automated, on 8c35c6c: 1,658 tests pass on macOS with Python 3.12, 99% coverage. The 14 browser tests pass in Chrome.
 - **Approved SSN in every format:** one made-up number in several layouts, in a CSV and its file name, a workbook, a Word file (split over runs, and in a workbook inside it) and a PDF. All were readable before and gone after, in both modes. A phone and an amount beside them stayed.
 - **The tests can fail:** the code was broken on purpose in 21 ways, 12 in the server and 9 in the page and whole program. A test failed each time.
 - **The page:** looked at in Chrome, wide and as narrow as a phone.
