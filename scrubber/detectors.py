@@ -102,6 +102,13 @@ NINE_DIGITS = re.compile(r"(?<![^\W_]|-)\d{9}(?![^\W_]|-)")
 
 # A cell with an SSN that lost one or two leading zeros (078051120 -> 78051120).
 _LOST_ZEROS = re.compile(r"\s*(\d{7,8})\s*")
+# What may follow "SSN" in a header that names the number itself: "SSN", "SSN #".
+_ONLY_NUMBER_WORD = re.compile(r"[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr)(?![a-z0-9]))?[^a-z0-9]*")
+# Words before "SSN" that name another field or a check of the SSN.
+_OTHER_FIELDS = (
+    "and", "or", "id", "ein", "tin", "itin", "dob", "birth", "name", "address", "email", "status",
+    "code", "type", "verified", "valid", "check", "order", "ref", "reference", "case", "claim",
+    "policy", "ticket", "time", "count", "total", "balance", "last", "no", "not", "without")
 
 
 @dataclass(frozen=True)
@@ -309,17 +316,42 @@ def find_formatted_ssns(text: str) -> List[Finding]:
     return findings
 
 
-def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+def names_ssn_column(header: str, keywords: Iterable[str], other_words: Iterable[str]) -> bool:
+    """True if a header says its column holds SSNs and nothing else.
+
+    keywords     SSN keywords from settings
+    other_words  the account and exclude words from settings
+
+    Only there may 7 or 8 digits be replaced as an SSN that lost its zeros:
+    under "SSN / Phone", "Account or SSN" or "SSN Verified Date" they are more
+    likely something else. So nothing but a word for number may follow the
+    keyword, and what stands before it must be plain words ("Employee SSN"),
+    none of them naming another field.
+    """
+    lowered = header.lower()
+    for keyword in keywords:
+        for match in re.finditer(_word_pattern(keyword), lowered):
+            before = lowered[:match.start()]
+            if (_ONLY_NUMBER_WORD.fullmatch(lowered, match.end())
+                    and not re.search(r"[^\w\s.'-]|[\d_]", before)
+                    and not contains_keyword(before, (*other_words, *_OTHER_FIELDS))):
+                return True
+    return False
+
+
+def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False,
+                   zeros_lost: bool = False) -> List[Finding]:
     """Find plain 9-digit SSNs (123456789).
 
     A plain 9-digit number is only an SSN when an SSN keyword is just before
     it, or column_is_ssn is True (the text sits under an SSN column header).
-    There, 7 or 8 digits that are all of the text count too, if they are an SSN
-    with its leading zeros back: spreadsheets drop those.
+    With zeros_lost (see names_ssn_column), 7 or 8 digits that are all of the
+    text count too, if they are an SSN with its leading zeros back:
+    spreadsheets drop those.
     """
     keywords = tuple(keywords)
     findings = []
-    short = _LOST_ZEROS.fullmatch(text) if column_is_ssn else None
+    short = _LOST_ZEROS.fullmatch(text) if zeros_lost else None
     if short and is_valid_ssn(digits_only(short.group(1)).zfill(9)):
         return [Finding(short.start(1), short.end(1), "ssn", short.group(1))]
     for match in NINE_DIGITS.finditer(text):

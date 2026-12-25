@@ -43,7 +43,6 @@ from openpyxl.comments import Comment
 from openpyxl.compat import safe_string
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
-from scrubber.detectors import contains_keyword
 from scrubber.handlers import FileResult
 from scrubber.handlers.office_zip import check_zip_limits, verify_output
 from scrubber.scrub import TextScrubber
@@ -144,7 +143,7 @@ def _scrub_cell(cell, header: str, location: str, scrubber: TextScrubber, result
             # the check of the saved file finds the same text.
             scrubber.plan(safe_string(value), location)
         return  # dates, booleans, decimals: nothing to scrub
-    if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) in (7, 8):
+    if len(digits) in (7, 8) and scrubber.names_ssn(header):
         digits = digits.zfill(9)  # Excel dropped the SSN's leading zeros
     new_value, records = scrubber.scrub(digits, location, column_header=header)
     if records:

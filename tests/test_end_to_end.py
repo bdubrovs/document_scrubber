@@ -972,3 +972,52 @@ def test_ssn_column_without_zeros_in_every_format(make_settings, tmp_path):
     assert result.exit_code == EXIT_STILL_READABLE
     for path in settings.output_folder.iterdir():
         assert "78051120" not in everything_in(path), path.name
+
+
+# Scenario: dates, phones and new accounts, as text and as numbers, under
+# headings that name more than the SSN, in a CSV, a workbook, a Word table, a PDF
+# table and a PDF form field.
+# Protects: every format uses the same rule: none is replaced, and every one is
+# listed with no ID.
+# A failure means a date, a phone or a new account is replaced as an SSN.
+def test_mixed_ssn_headings_in_every_format(make_settings, tmp_path):
+    rows = [("Name", "SSN Verified Date", "SSN / Phone", "Account or SSN"),
+            ("Ann", "11152024", "5551234", "87654321")]
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.csv").write_text("".join(",".join(row) + "\n" for row in rows))
+    workbook = openpyxl.Workbook()
+    for row in (rows[0], rows[1], [int(v) if v.isdigit() else v for v in rows[1]]):
+        workbook.active.append(row)
+    workbook.save(folder / "b.xlsx")
+    document = docx.Document()
+    table = document.add_table(rows=2, cols=4)
+    for cells, row in zip(table.rows, rows):
+        for cell, value in zip(cells.cells, row):
+            cell.text = value
+    document.save(str(folder / "c.docx"))
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, (name, value) in enumerate(zip(rows[0][1:], rows[1][1:])):
+        widget = pymupdf.Widget()
+        widget.field_name, widget.field_value = name, value
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.rect = pymupdf.Rect(40, 200 + 40 * y, 240, 220 + 40 * y)
+        page.add_widget(widget)
+    pdf.save(folder / "d.pdf")
+    # A heading on a PDF page must name the number itself, so this table's
+    # headings don't count at all: its numbers are listed for other reasons.
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            page.insert_text((40 + 140 * x, 80 + 30 * y), value)
+    pdf.save(tmp_path / "table.pdf")
+    table = run_scrub([tmp_path / "table.pdf"], make_settings())
+    assert table.reports[0].result.replacements == []
+    assert {s.number for s in table.suspects} == set(rows[1][1:])
+    result = run_scrub([folder], make_settings())
+    assert [(r.error, r.result.replacements) for r in result.reports] == [(None, [])] * 4
+    assert {s.number for s in result.suspects} == set(rows[1][1:])
+    assert {(s.reason, s.suggested_id) for s in result.suspects} == {("ssn_label", "")}
+    assert result.exit_code == EXIT_STILL_READABLE

@@ -81,6 +81,7 @@ from scrubber.detectors import (
     is_new_lettered,
     is_phone_or_zip,
     keyword_before,
+    names_ssn_column,
     reading_form,
 )
 from scrubber.dictionary import AccountDictionary
@@ -358,6 +359,16 @@ class TextScrubber:
         self._kinds[header] = (is_ssn, is_account)
         return self._kinds[header]
 
+    def names_ssn(self, header: str) -> bool:
+        """True when header says the column holds SSNs and nothing else.
+
+        The one rule, for every file type, for whether 7 or 8 digits are an SSN
+        that lost its leading zeros (see detectors.names_ssn_column).
+        """
+        s = self.settings
+        return self._column_kinds(header)[0] and names_ssn_column(
+            header, s.ssn_keywords, (*s.account_keywords, *s.exclude_keywords))
+
     def marks_column(self, header: str) -> bool:
         """True when header names an SSN or account column.
 
@@ -478,7 +489,8 @@ class TextScrubber:
         accounts = sorted(accounts + lettered, key=lambda f: f.start)
         known = [a for a in accounts if a.known]
         # 3. Plain SSNs, unless the dictionary already claimed those digits.
-        bare = [f for f in find_bare_ssns(text, s.ssn_keywords, column_is_ssn)
+        bare = [f for f in find_bare_ssns(text, s.ssn_keywords, column_is_ssn,
+                                             self.names_ssn(column_header))
                 if not _overlaps_any(f, known)]
         # 4. Dictionary accounts that are only part of something longer.
         inside = find_inside(blank_out(text, formatted + known + bare),

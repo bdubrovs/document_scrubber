@@ -790,3 +790,22 @@ def test_labelled_codes_are_listed(scrub_text, make_settings, tmp_path):
                                     ("Account CUSTOMER_00001700123, C/170012", "", 0)):
             scrubber.scrub(text, "x", header)
             assert len(scrubber.take_suspects()) == count, (policy, text)
+
+
+# Scenario: 7 or 8 digits, and 9, under headings that name the SSN, and under
+# ones that name another field too or a fact about the SSN.
+# Protects: only the first replace a number that lost its zeros; under the rest
+# it is listed as a possible SSN. 9 digits are replaced under both.
+# A failure means a date, a phone or a new account is replaced as an SSN.
+def test_short_ssn_needs_its_own_heading(scrub_text):
+    for header in ("SSN", "ssn", "SSN #", "SSN No.", "Social Security Number", "Employee SSN", "Client's SSN",
+                   "Co-Borrower Social Security No", "SS#", "SSN:"):
+        for value in ("78051120", "5551234", "01152024"):
+            assert scrub_text("dictionary", value, header) == ("XXX-XX-XXXX", []), (header, value)
+    for header in ("SSN Verified Date", "SSN / Phone", "Account or SSN", "SSN Status Code", "SSN/ITIN", "No SSN",
+                   "Date of SSN", "SSN Number Verified", "Name, SSN", "Social Security Benefits", "Account SSN",
+                   "Last 4 SSN", "SSN 2024"):
+        for value in ("78051120", "5551234", "01152024"):
+            assert scrub_text("dictionary", value, header) == (value, [(value, "ssn_label")]), (header, value)
+        assert scrub_text("dictionary", "212345678", header)[0] == "XXX-XX-XXXX", header
+        assert scrub_text("dictionary", "44332211", header)[0] == "ACCT1", header
