@@ -100,13 +100,15 @@ def test_page_shows_suspects():
     html, js = text("index.html"), text("app.js")
     order = [html.index(part) for part in (
         'id="run-error"', '<p id="readable" class="error" role="alert" hidden></p>',
-        '<div id="suspects"></div>', '<div id="results"></div>')]
+        'id="result-view"', 'id="suspects"', 'id="results"')]
     assert order == sorted(order)
+    # The warning is above the tab container so it stays visible on every tab.
+    assert html.index('id="readable"') < html.index('id="result-view"')
     show = js[js.index("function showResults"):js.index("function renderFile")]
     # Everything old goes first: when a run starts, before anything can fail,
     # and when its results arrive.
     clear = js[js.index("function clearResults"):js.index("function showResults")]
-    assert '$("readable").hidden = true;' in clear and '["suspects", "results", "summary"]' in clear
+    assert '$("readable").hidden = true;' in clear and '["suspects", "results", "summary", "result-tabs"]' in clear
     run = js[js.index("async function scrub()"):js.index("function clearResults")]
     assert run.index("clearResults();") < run.index("limitProblem(chosen)")
     assert show.index("clearResults();") < show.index("if (result.error)")

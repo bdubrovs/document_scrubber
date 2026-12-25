@@ -68,8 +68,16 @@
       <p id="summary"></p>
       <p id="run-error" class="error" hidden></p>
       <p id="readable" class="error" role="alert" hidden></p>
-      <div id="suspects"></div>
-      <div id="results"></div>
+      <!-- The warning sits outside the tab panels so it shows on every tab. -->
+      <div id="result-view">
+        <div id="result-tabs" class="result-tabs" role="tablist" aria-label="Results" aria-orientation="vertical" hidden></div>
+        <div class="result-panels">
+          <div id="overview">
+            <div id="suspects"></div>
+          </div>
+          <div id="results"></div>
+        </div>
+      </div>
     </section>
     </div>
 

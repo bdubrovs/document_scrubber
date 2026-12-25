@@ -3,8 +3,9 @@
 
   Flow: load settings -> user picks files -> Scrub: check sizes against the
   server's limits, start a batch (the server returns its ID), upload each
-  file with that ID, ask for a run with the ID -> show the results: a warning
-  and one list of suspected numbers still readable, then each file.
+  file with that ID, ask for a run with the ID -> show the results: a warning,
+  then the Overview with the suspected numbers, then one tab per file; a
+  single file has no tabs.
 
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
@@ -24,6 +25,7 @@ let chosen = [];      // File objects the user picked
 let running = false;
 let loading = 0;      // settings requests still waiting for their answer
 let limits = null;    // the server's upload limits, from /api/settings
+let resultTabs = [];  // [{tab, panel}], Overview first; empty when the run had one file
 
 // ---------------------------------------------------------------- helpers
 function el(tag, text, className) {
@@ -188,8 +190,17 @@ function clearResults() {
   $("results-section").hidden = true;
   $("run-error").hidden = true;
   $("readable").hidden = true;
-  for (const id of ["suspects", "results", "summary"]) $(id).replaceChildren();
+  for (const id of ["suspects", "results", "summary", "result-tabs"]) $(id).replaceChildren();
   $("progress").textContent = "";
+  // Reset the tab state so a one-file run after a multi-file run looks right.
+  resultTabs = [];
+  $("result-tabs").hidden = true;
+  $("result-view").classList.remove("tabbed");
+  // Remove ARIA attributes added by setUpResultTabs; overview becomes a plain div.
+  $("overview").hidden = false;
+  $("overview").removeAttribute("role");
+  $("overview").removeAttribute("aria-labelledby");
+  $("overview").removeAttribute("tabindex");
 }
 
 function showResults(result) {
@@ -204,13 +215,15 @@ function showResults(result) {
     $("summary").textContent = "Nothing was written.";
     return;
   }
+  const tabbed = result.files.length > 1;
+  const names = resultNames(result.files);
   let ssn = 0, accounts = 0, failed = 0, skipped = 0;
-  for (const file of result.files) {
+  result.files.forEach((file, index) => {
     for (const r of file.replacements) (r.kind === "ssn" ? ssn++ : accounts++);
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
-    box.append(renderFile(file, result.run));
-  }
+    box.append(renderFile(file, result.run, names[index], tabbed));
+  });
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
   if (skipped) parts.push(`${skipped} skipped`);
   if (failed) parts.push(`${failed} failed`);
@@ -219,6 +232,7 @@ function showResults(result) {
   summary.append(el("span", `Saved in ${result.output_folder}.`));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
   renderSuspects(result.suspects);
+  if (tabbed) setUpResultTabs(result.files, names);
 }
 
 // The groups of suspected numbers, in the order they are shown.
@@ -337,10 +351,12 @@ function renderReplacements(replacements) {
 
 // run: the run's ID; download links name it, so they stop working (404)
 // after a newer run instead of fetching another run's file.
-function renderFile(file, run) {
+// name: the display name (from resultNames, may have a disambiguation suffix).
+// tabbed: true when the run had more than one file, so the hint can point to the right place.
+function renderFile(file, run, name, tabbed) {
   const section = el("section", null, "file");
   const head = el("div", null, "file-head");
-  head.append(el("h3", file.name), el("span", file.status, `status ${file.status}`));
+  head.append(el("h3", name), el("span", file.status, `status ${file.status}`));
   section.append(head);
   if (file.message) section.append(el("p", file.message));
   if (file.download !== null) {
@@ -357,6 +373,13 @@ function renderFile(file, run) {
     link.addEventListener("click", (event) => checkDownload(event, link, problem));
     line.append(link);
     section.append(line, problem);
+  }
+  // Tell the user how many numbers are still readable and where to find the list.
+  if (file.readable > 0) {
+    section.append(el("p",
+      `${plural(file.readable, "suspected number")} still readable in this copy or its name; ` +
+      `see the list ${tabbed ? "on the Overview tab" : "above"}.`,
+      "hint"));
   }
   if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
   if (file.replacements.length) section.append(renderReplacements(file.replacements));
@@ -385,6 +408,98 @@ async function checkDownload(event, link, problem) {
     problem.textContent = `Can't download this file: ${error.message}.`;
     problem.hidden = false;
   }
+}
+
+// --------------------------------------------------------------- result tabs
+// Return display names for the files. When masking makes two names equal,
+// every copy gets " (file N)" appended so the user can tell them apart.
+function resultNames(files) {
+  const count = new Map();
+  for (const f of files) count.set(f.name, (count.get(f.name) || 0) + 1);
+  return files.map((f, i) => count.get(f.name) > 1 ? `${f.name} (file ${i + 1})` : f.name);
+}
+
+// Return the second line shown on a file's tab: status word or counts.
+function tabNote(file) {
+  if (file.status === "failed") return "failed";
+  if (file.status === "skipped") return "skipped";
+  const parts = [`${file.replacements.length} replaced`];
+  if (file.warnings.length > 0) parts.push(plural(file.warnings.length, "warning"));
+  if (file.readable > 0) parts.push(`${file.readable} still readable`);
+  return parts.join(" \u00b7 ");
+}
+
+// Build the vertical tab list. Panels are the Overview and each file section.
+function setUpResultTabs(files, names) {
+  const list = $("result-tabs");
+  const panelEls = [$("overview"), ...$("results").children];
+
+  for (let n = 0; n < panelEls.length; n++) {
+    const panel = panelEls[n];
+    const isOverview = (n === 0);
+    const label = isOverview ? "Overview" : names[n - 1];
+    const file = isOverview ? null : files[n - 1];
+
+    // Give every panel its id and ARIA panel role.
+    if (!isOverview) panel.id = `result-panel-${n}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `result-tab-${n}`);
+    panel.tabIndex = 0;
+
+    // Build the tab button.
+    const tab = el("button");
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.id = `result-tab-${n}`;
+    tab.setAttribute("aria-controls", panel.id);
+    tab.setAttribute("title", label);
+    tab.append(el("span", label, "tab-name"));
+
+    if (file) {
+      const noteClass = "tab-note" + (file.status === "failed" ? " failed" :
+                                      file.status === "skipped" ? " skipped" :
+                                      file.warnings.length ? " warned" : "");
+      tab.append(el("span", tabNote(file), noteClass));
+    }
+
+    // Click: show this panel.
+    tab.addEventListener("click", () => showResult(n));
+    // Arrow keys move between tabs; Home/End jump to the ends.
+    tab.addEventListener("keydown", (event) => {
+      const total = resultTabs.length;
+      let next = n;
+      if (event.key === "ArrowDown") next = (n + 1) % total;
+      else if (event.key === "ArrowUp") next = (n - 1 + total) % total;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = total - 1;
+      else return;
+      event.preventDefault();
+      showResult(next, true);
+    });
+
+    list.append(tab);
+    resultTabs.push({ tab, panel });
+  }
+
+  list.hidden = false;
+  $("result-view").classList.add("tabbed");
+  showResult(0);
+}
+
+// Update the tab strip and show the chosen panel.
+function showResult(index, focus = false) {
+  for (let i = 0; i < resultTabs.length; i++) {
+    const { tab, panel } = resultTabs[i];
+    const selected = (i === index);
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+  if (focus) resultTabs[index].tab.focus();
+  // If the user has scrolled down through a long file, bring the warning (or
+  // the top of the result area) back into view when they switch tabs.
+  const top = $("readable").hidden ? $("result-view") : $("readable");
+  if (top.getBoundingClientRect().top < 0) top.scrollIntoView();
 }
 
 // ------------------------------------------------------------------- tabs

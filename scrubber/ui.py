@@ -19,10 +19,12 @@ DATA FLOW
        share). run_scrub() scrubs exactly the files of that batch into the
        output folder, then the copies are deleted. Your original files are
        never touched at all.
-    4. The page shows a warning and one list of the suspected numbers still
-       readable in the copies, then each file's replacements, warnings and
-       failures (numbers masked unless "show originals"), and offers each
-       output for download (GET /api/download/<run ID>/<n>).
+    4. The page shows a warning above everything else, so it is there on
+       every tab. Then come the Overview, with one list of the suspected
+       numbers still readable in the copies, and a tab per file with its
+       replacements, warnings and failures (numbers masked unless "show
+       originals"). A run of one file has no tabs. Each output is offered for
+       download (GET /api/download/<run ID>/<n>).
     5. The Settings tab reads every setting as written in the settings file
        (GET /api/settings/edit) and saves changes (POST /api/settings/save),
        checked by settings.save_settings() with the same rules as a run.
