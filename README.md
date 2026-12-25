@@ -115,8 +115,7 @@ Your browser opens a page where you can:
      warnings and a **Download scrubbed copy** link.
 
    One file by itself shows without tabs. A number that was replaced several
-   times is one row, with how often and where; past five places, click
-   **more places** for the rest. With numbers masked, rows marked
+   times is one row, with how often and every place. With numbers masked, rows marked
    **look-alike** are different numbers whose visible digits are the same.
 
    The scrubbed copies are also saved in the output

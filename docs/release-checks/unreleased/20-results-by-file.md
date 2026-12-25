@@ -17,7 +17,7 @@ resolves: []
 - [ ] **RC-20-01** · verify: manual · areas: page, results
   **What:** a real run of many files is easy to read.
   **How:** on the page, scrub copies of 20 or more real files, with a scanned PDF and a file of an unsupported type among them. Open the Overview and a few files.
-  **Expected:** failed and skipped files are at the top of the Overview and say why. The warning shows on every tab. Repeated numbers are one row with the right count, and **more places** opens the rest.
+  **Expected:** failed and skipped files are at the top of the Overview and say why. The warning shows on every tab. Repeated numbers are one row with the right count and every place.
 - [ ] **RC-20-02** · verify: manual · areas: page, accessibility
   **What:** the tabs work with a screen reader.
   **How:** with VoiceOver or Narrator on, go to the list of results and move with the arrow keys, Home and End.

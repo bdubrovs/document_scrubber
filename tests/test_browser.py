@@ -323,9 +323,10 @@ def test_settings_by_keyboard(corpus, server, tab):
 # both share their last four digits. Run as the page opens, then masked.
 # Protects: the results table has one row per distinct number (not one per
 # occurrence), numbers are in full until the box is unticked, the Times cell
-# counts how often each was replaced, masked look-alikes are labelled, and the "more places" detail expands correctly.
+# counts how often each was replaced, masked look-alikes are labelled, and every place is
+# listed without a click.
 # A failure means repeated replacements appear as separate rows, two
-# different numbers are merged into one row, or the detail expansion fails.
+# different numbers are merged into one row, or a place is left out.
 def test_repeats_become_one_row(corpus, server, tab):
     source = corpus.root / "repeats.csv"
     rows = "\n".join(f"row{n},123-45-6789" for n in range(1, 8))
@@ -352,12 +353,9 @@ def test_repeats_become_one_row(corpus, server, tab):
         cell_text = table_rows.nth(n).locator("td").first.inner_text()
         assert "***-**-6789" in cell_text, n
         assert "look-alike" in cell_text, n
-    # 7 occurrences, PLACES_SHOWN=5 shown directly, 2 in the detail.
-    summary = tab.locator("#results details summary")
-    assert summary.inner_text() == "2 more places"
-    summary.click()
-    # After expanding, the last of the seven rows (row 8 of the CSV) is visible.
-    assert "row 8, column B (SSN)" in table_rows.nth(1).inner_text()
+    # All seven places are there at once: rows 2 to 8 of the CSV.
+    assert table_rows.nth(1).locator("td").last.inner_text() == "; ".join(
+        f"row {n}, column B (SSN)" for n in range(2, 9))
     # One file: no tab strip (tabs only appear for multi-file runs).
     assert tab.locator("#result-tabs").is_hidden()
 

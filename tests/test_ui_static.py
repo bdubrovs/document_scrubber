@@ -157,9 +157,9 @@ def test_no_quit_on_page(name):
 # Scenario: the script groups replacements by the row number the server assigned.
 # Protects: the page shows one table row per distinct number, using the server's
 # row number rather than the visible digits (which can be the same for two
-# different numbers); look-alike labels and the "more places" detail are present.
+# different numbers); look-alike labels are present, and no place is left out.
 # A failure means repeated replacements appear as separate rows, two different
-# numbers are merged, or the detail expansion is missing.
+# numbers are merged, or only some of a number's places are shown.
 def test_page_groups_by_the_servers_row():
     js = text("app.js")
     render = js[js.index("function renderReplacements"):js.index("function renderFile")]
@@ -167,7 +167,7 @@ def test_page_groups_by_the_servers_row():
     assert '["Original", "Replaced with", "Type", "Times", "Where"]' in render
     assert "Look-alikes are different numbers" in render
     places = js[js.index("function placesCell"):js.index("function renderReplacements")]
-    assert '"more place"' in places
+    assert "all.join" in places and "slice" not in places
 
 
 # Scenario: the script's part that draws the Overview's table of files.

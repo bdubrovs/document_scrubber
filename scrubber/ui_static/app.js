@@ -497,27 +497,11 @@ function showConfirmed(confirmed) {
   }
 }
 
-// How many places are shown directly; the rest open with a click.
-const PLACES_SHOWN = 5;
-
 // Build a table cell listing every place a repeated replacement was found.
 // places is a Map of location string to how many times it appeared there.
 function placesCell(places) {
-  const td = el("td");
-  const all = [];
-  for (const [where, times] of places) {
-    all.push(times > 1 ? `${where} (${times} times)` : where);
-  }
-  const shown = all.slice(0, PLACES_SHOWN);
-  const rest = all.slice(PLACES_SHOWN);
-  td.append(shown.join("; "));
-  if (rest.length) {
-    const details = el("details");
-    const summary = el("summary", plural(rest.length, "more place"));
-    details.append(summary, el("div", rest.join("; ")));
-    td.append(details);
-  }
-  return td;
+  const all = [...places].map(([where, times]) => (times > 1 ? `${where} (${times} times)` : where));
+  return el("td", all.join("; "));
 }
 
 // Build the replacements table with one row per distinct number.
