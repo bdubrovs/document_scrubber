@@ -81,7 +81,7 @@ import bisect
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from typing import Callable, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -1281,7 +1281,8 @@ _PLAIN_THINGS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
 _SMALL_DECIMAL = re.compile(r"(\d+)[.,]\d{1,2}|\d{1,3}\.\d+")
 
 
-def find_labelled_rest(text: str, *, covered: Iterable[Finding], listing: Iterable[Finding],
+def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable[Finding],
+                       listing: Iterable[Finding],
                        ssn_label: Callable[[Finding], bool],
                        digits_label: Callable[[Finding], bool],
                        letters_label: Callable[[Finding], bool],
@@ -1290,7 +1291,10 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], listing: Iterab
     """The safety net: every labelled number that is neither replaced nor listed.
 
     text       the (normalised) text that was scrubbed
-    covered    everything already replaced or listed in it
+    covered    what is already replaced or listed in it for good
+    parts      what is listed, but may be only a part of a longer number: the
+               "332211" of "Account 44 332211". A finding here that overlaps
+               one of them stands in for it
     listing    those of them that a list of accounts can go on from
     ssn_label / digits_label / letters_label  whether a number is labelled as an
                SSN, or as an account without or with letters: by a word before
@@ -1301,20 +1305,35 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], listing: Iterab
     stands beside it or between its groups ("87654321/", "123.45.6789",
     "8765_4321"), as long as it is labelled or goes on a list. Left out are
     dates, times, phones, ZIP codes, amounts (with a currency sign or thousands
-    separators, unless the dictionary has the number) and small decimals.
+    separators) and small decimals, unless the digits are a dictionary account,
+    or 9 digits labelled as an SSN.
+
+    A new account right after its label stays as it is in "Account 87654321 15
+    items". It gives way only to a dictionary account ("Account 443322 11") or
+    to 9 digits labelled as an SSN.
 
     Returns findings of kind "review", never to be replaced. The reason is
     "ssn_label", "contains" for a dictionary account, "too_long", or "unclear"
     when nobody can say where the number starts and ends.
     """
-    covered = list(covered)
-    rest = blank_out(text, covered)
-    plain = [Finding(*m.span(), "other", "") for pattern in _PLAIN_THINGS for m in pattern.finditer(rest)]
-    plain += [Finding(*m.span(), "other", "") for m in _THOUSANDS.finditer(rest)
-              if not is_known(m.group(0).split(".")[0])]
-    rest = blank_out(rest, plain)
-    taken = SpanLookup(listing)
+    parts, breaks = list(parts), list(breaks)
+    accounts = SpanLookup(listing)
     found: List[Finding] = []
+
+    def without_plain(rest: str, seen: str, patterns: Sequence[Pattern[str]] = _PLAIN_THINGS) -> str:
+        """rest without the dates, amounts and so on that stand in seen, cut at the cell edges."""
+        plain = [m.span() for pattern in patterns for m in pattern.finditer(seen)]
+        for m in _THOUSANDS.finditer(seen):
+            nine = ("." not in m.group(0) and len(digits_only(m.group(0))) == 9
+                    and ssn_label(Finding(*m.span(), "review", m.group(0))))
+            if not nine and not is_known(m.group(0).split(".")[0]):
+                plain.append(m.span())
+        return blank_out(rest, [Finding(*span, "other", "") for span in plain])
+
+    def follows(before: int, start: int) -> bool:
+        """True if only what joins a list (", ", " and ") is between before and start."""
+        between = text[before:start] if 0 <= before and start - before <= ACCOUNT_KEYWORD_WINDOW else ""
+        return bool(between.strip() and LIST_CONNECTOR.fullmatch(between))
 
     def judge(start: int, end: int, last: int) -> bool:
         """List text[start:end] if it is labelled. last: where the one before it ends."""
@@ -1327,42 +1346,154 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], listing: Iterab
         item = Finding(start, end, "review", raw, reason="ssn_label")
         # The digits that count: 1234.56 is an amount, not six digits.
         decimal = _SMALL_DECIMAL.fullmatch(raw)
+        if decimal and (is_known(raw) or digits == 9 and ssn_label(item)):
+            decimal = None  # no amount
         size = len(decimal.group(1) or "") if decimal else digits
         if not (size >= _SHORTEST_SSN and ssn_label(item)):
             if decimal and size < min_digits:
                 return False
-            before = max(taken.last_end(start) or -1, last)
-            between = text[before:start] if 0 <= before and start - before <= ACCOUNT_KEYWORD_WINDOW else ""
-            in_list = between.strip() and LIST_CONNECTOR.fullmatch(between)
-            if not (in_list or (letters_label if letters else digits_label)(item)):
+            known = _known_groups(raw, is_known, min_digits)
+            in_list = follows(max(accounts.last_end(start) or -1, last), start)
+            if in_list or (letters_label if letters else digits_label)(item):
+                item = replace(item, reason="contains" if known
+                               else "too_long" if too_long else "unclear")
+            else:
                 return False
-            item = replace(item, reason="contains" if is_known(raw)
-                           else "too_long" if too_long else "unclear")
         found.append(item)
         return True
 
-    last = -1
-    for match in _JOINED_RUN.finditer(rest):
-        if not any(ch.isdigit() for ch in match.group(0)):
-            continue
-        for start, end in _sensible_parts(rest, match.start(), match.end(), min_digits):
-            if judge(start, end, last):
-                last = end
+    def sweep(rest: str, judge: Callable[[int, int, int], bool], apart: bool) -> None:
+        """Offer judge every number in rest: first what signs join, then groups.
+
+        apart  True to take two long groups as two numbers: the second is listed already
+        """
+        last = -1
+        for match in _JOINED_RUN.finditer(rest):
+            if not any(ch.isdigit() for ch in match.group(0)):
                 continue
-            if has_letters(rest[start:end]):  # letters may not count; plain digits do
-                for piece in re.finditer(r"(?<![^\W_])\d+(?![^\W_])", rest[start:end]):
-                    if judge(start + piece.start(), start + piece.end(), last):
-                        last = start + piece.end()
-    # Then what blanks and brackets hold apart, inside one table cell.
-    rest = blank_out(rest, found)
-    for at in breaks:
-        if 0 < at < len(rest) and rest[at - 1].isspace():
-            rest = rest[:at - 1] + "\0" + rest[at:]
-    last = -1
-    for match in _SPREAD_RUN.finditer(rest):
-        if judge(match.start(), match.end(), last):
-            last = match.end()
+            for start, end in _sensible_parts(rest, match.start(), match.end(), min_digits):
+                if judge(start, end, last):
+                    last = end
+                    continue
+                if has_letters(rest[start:end]):  # letters may not count; plain digits do
+                    for piece in re.finditer(r"(?<![^\W_])\d+(?![^\W_])", rest[start:end]):
+                        if judge(start + piece.start(), start + piece.end(), last):
+                            last = start + piece.end()
+        # Then what blanks and brackets hold apart, inside one table cell.
+        rest = _cut_at(blank_out(rest, found), breaks)
+        last = -1
+        for match in _SPREAD_RUN.finditer(rest):
+            for start, end in _long_apart(rest, *match.span(), min_digits) if apart else [match.span()]:
+                if judge(start, end, last):
+                    last = end
+
+    # First the numbers that are wider than what is listed of them.
+    rest = blank_out(text, covered)
+    # Before the dates go: in "443322 11 04 2024" the account ends in what could be one.
+    found += _cut_through(_cut_at(rest, breaks), parts, ssn_label, digits_label, is_known, min_digits)
+    # A new account right after its label is out of reach from here on.
+    loose = [p for p in parts if p.reason in _MAY_BE_A_PART]
+    rest = blank_out(rest, found + [p for p in parts if p.reason not in _MAY_BE_A_PART])
+    # A date beside a listed number is still a date; one joined to it is not.
+    alone = blank_out(rest, [p for p in loose if not _JOINED_BEFORE.search(text, max(p.start - 2, 0), p.start)
+                             and not _JOINED_AFTER.match(text, p.end)])
+    wide = without_plain(without_plain(rest, alone), rest, (PHONE_SHAPE,))
+    spans, listed = SpanLookup(loose), {(p.start, p.end) for p in loose}
+    sweep(wide, lambda start, end, last: spans.overlaps(start, end) and (start, end) not in listed
+          and judge(start, end, last), True)
+    # Then those of which nothing is listed yet.
+    rest = blank_out(text, [*covered, *parts, *found])
+    sweep(without_plain(rest, rest), judge, False)
     return found
+
+
+def _cut_at(text: str, breaks: Iterable[int]) -> str:
+    """text with a "\0" for the blank at each edge of a table cell: no number crosses it."""
+    for at in breaks:
+        if 0 < at < len(text) and text[at - 1].isspace():
+            text = text[:at - 1] + "\0" + text[at:]
+    return text
+
+
+# Joined to a digit by a sign, on the left or on the right.
+_JOINED_BEFORE, _JOINED_AFTER = re.compile(r"\d[-./\\:,']$"), re.compile(r"[-./\\:,']\d")
+# Listed for these reasons, a number may be the end of a longer labelled one, or
+# the start of an SSN.
+_MAY_BE_A_PART = ("unlabelled", "unlabelled_letters", "ssn_label")
+# One group of digits, with the letters joined to it.
+_GROUP = re.compile(r"[^\W_]*\d[^\W_]*")
+
+
+def _cut_through(text: str, parts: List[Finding], ssn_label: Callable[[Finding], bool],
+                 digits_label: Callable[[Finding], bool], is_known: Callable[[str], bool],
+                 min_digits: int) -> List[Finding]:
+    """Labelled numbers in groups, one of them listed as if it were the whole.
+
+    In "Account No: 443322 11" the first group is listed as a new account, but
+    the two are the dictionary account 44332211. In "Account or SSN: 123456 789"
+    they are 9 digits that may be an SSN. text and the rest are as for
+    find_labelled_rest; returns findings with reason "contains" or "ssn_label".
+    """
+    labelled = [p for p in parts if p.reason not in _MAY_BE_A_PART]
+    spans = SpanLookup(labelled)
+    found = []
+    for match in _SPREAD_RUN.finditer(text):
+        start, end = match.span()
+        if not spans.overlaps(start, end):
+            continue
+        run = Finding(start, end, "review", match.group(0), reason="ssn_label")
+        known = _known_groups(run.text, is_known, min_digits)
+        if known:
+            # With what is joined to it: "443322 11/01".
+            first, last = start + known[0], start + known[1]
+            while first > start and text[first - 1] not in ", " and not text[first - 1].isspace():
+                first -= 1
+            while last < end and text[last] != "," and not text[last].isspace():
+                last += 1
+            if spans.overlaps(first, last) or digits_label(run):
+                found.append(Finding(first, last, "review", text[first:last], reason="contains"))
+        elif len(digits_only(run.text)) == 9 and ssn_label(run):
+            found.append(run)
+    return found
+
+
+def _known_groups(raw: str, is_known: Callable[[str], bool],
+                  min_digits: int) -> Optional[Tuple[int, int]]:
+    """Where neighbouring groups of raw make up a dictionary account, or None.
+
+    "4433/2211/01" holds 44332211 in its first two groups. A match has at least
+    min_digits digits, or is all of raw.
+    """
+    if is_known(raw):
+        return 0, len(raw)
+    groups = [m.span() for m in _GROUP.finditer(raw)]
+    for first in range(len(groups)):
+        for last in range(first, min(first + _MOST_GROUPS, len(groups))):
+            start, end = groups[first][0], groups[last][1]
+            if len(digits_only(raw[start:end])) >= min_digits and is_known(raw[start:end]):
+                return start, end
+    return None
+
+
+# More groups than any way of writing an account has; keeps long rows of numbers fast.
+_MOST_GROUPS = 20
+
+
+def _long_apart(text: str, start: int, end: int, min_digits: int) -> List[Tuple[int, int]]:
+    """Cut one _SPREAD_RUN between two groups that are both long enough alone.
+
+    "1 87654321 76543210" is "1 87654321" and "76543210": two accounts, not one.
+    """
+    out = [(start, start)]
+    before = 0  # digits in the group before
+    for group in _GROUP.finditer(text, start, end):
+        size = len(digits_only(group.group(0)))
+        if before >= min_digits and size >= min_digits:
+            out.append((group.start(), group.end()))
+        else:
+            out[-1] = (out[-1][0], group.end())
+        before = size
+    return out
 
 
 def _sensible_parts(text: str, start: int, end: int, min_digits: int) -> List[Tuple[int, int]]:

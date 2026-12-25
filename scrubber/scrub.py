@@ -214,7 +214,8 @@ class TextScrubber:
         excluded = bool(column_header) and contains_keyword(column_header, s.exclude_keywords)
         # A longer number that looks like it holds an SSN is listed as that,
         # whatever else it was taken for (see _joined).
-        left = blank_out(normalised, _split(findings)[0])
+        replaced = _split(findings)[0]
+        left = blank_out(normalised, replaced)
         longer = find_ssn_inside(left, s.ssn_keywords)
         # Under an SSN heading, every number left is one.
         headed = [(0, len(text), column_header)] + [(c.start, c.end, c.header) for c in columns]
@@ -250,8 +251,10 @@ class TextScrubber:
                     or keyword_before(normalised, number.start, s.ssn_keywords, SSN_KEYWORD_WINDOW,
                                       s.exclude_keywords))
 
-        suspected += self._outside_ids(written or normalised, find_labelled_rest(
-            normalised, covered=findings + suspected,
+        whole = self._outside_ids(written or normalised, find_labelled_rest(
+            normalised,
+            covered=replaced + [f for f in suspected if f.reason not in _NOT_FINAL],
+            parts=[f for f in suspected if f.reason in _NOT_FINAL],
             listing=[f for f in findings + suspected if f.reason not in NO_LABEL],
             ssn_label=ssn_label,
             digits_label=lambda f: not excluded and self._has_label(normalised, f, column_header, columns),
@@ -259,6 +262,8 @@ class TextScrubber:
                 normalised, f, column_header, columns),
             is_known=self._is_known, min_digits=s.min_digits, max_digits=s.max_digits,
             breaks=[*cell_starts, *(at for c in columns for at in (c.start, c.end + 1))]))
+        # A whole number stands in for the part of it that was listed.
+        suspected = _joined(suspected, whole)
         # Last, because it needs to know every number replaced or listed.
         if s.with_letters in ("review", "keyword") and not excluded:
             suspected += [f for f in find_beside_lettered(
@@ -755,6 +760,9 @@ class TextScrubber:
 # The reasons that review_numbers = no leaves out.
 NO_LABEL = ("unlabelled", "unlabelled_letters")
 
+# What the safety net may find to be only a part of a longer number.
+_NOT_FINAL = (*NO_LABEL, "ssn_label", "label", "column", "list")
+
 # "_" anywhere in a name, and "-" unless it sits between two digits.
 _NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")
 
@@ -806,7 +814,8 @@ def _merged(findings: List[Finding]) -> List[Finding]:
         if merged and item.start < merged[-1].end:
             last = merged.pop()
             reason = next((r for r in ("contains", "ssn_inside", "ssn_label")
-                           if r in (last.reason, item.reason)), last.reason)
+                           if r in (last.reason, item.reason)),
+                          item.reason if last.reason in NO_LABEL else last.reason)
             item = replace(last, end=max(last.end, item.end), reason=reason)
         merged.append(item)
     return merged

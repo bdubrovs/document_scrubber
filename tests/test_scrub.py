@@ -10,6 +10,7 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import itertools
 import re
 
 import pytest
@@ -824,6 +825,75 @@ def test_no_labelled_number_is_silent(scrub_text, sign):
             else:
                 assert number != "87654321" and listed == [], text
             assert scrub_text("dictionary", new)[0] == new, text
+
+
+# Scenario: "SSN" or an account word, then its number cut in every way into 2 or
+# 3 groups, with ten signs between them; new, or in the dictionary.
+# Protects: what stays readable is listed whole, for the right reason and with no
+# suggested ID. A new account may be listed by its first group alone if that is
+# long enough by itself; one written like an amount may be left out.
+# A failure means the owner is offered an ID for part of an SSN, or isn't told
+# that an account from the dictionary is still readable.
+@pytest.mark.parametrize("sign", [" ", "-", "\u2013", ".", "/", "_", ":", "\u00a0", " - ", ","])
+def test_every_cut_is_listed_whole(scrub_text, sign):
+    for label, number, reason in (("SSN ", "123456789", "ssn_label"), ("SSN: ", "123456789", "ssn_label"),
+                                  ("Account ", "87654321", "unclear"), ("Account No: ", "44332211", "contains")):
+        for cuts in [(a,) for a in range(1, len(number))] + list(
+                itertools.combinations(range(1, len(number)), 2)):
+            edges = [0, *cuts, len(number)]
+            groups = [number[a:b] for a, b in zip(edges, edges[1:])]
+            spread = sign.join(groups)
+            new, listed = scrub_text("dictionary", f"{label}{spread} ok")
+            if number not in re.sub(r"\D", "", new):
+                assert number != "87654321" and listed == [], spread
+            elif number != "87654321":
+                assert listed == [(spread, reason)], spread
+            elif re.fullmatch(r"\d{1,3}\.\d+|\d{1,3}(,\d{3})+", spread):
+                assert listed == [], spread
+            elif sign in "-\u2013" or sign in " \u00a0" and cuts == (4,):
+                # Dashes, and blanks after four digits, are how accounts are written.
+                assert [found for found, _ in listed] == [spread], spread
+            elif len(groups[0]) >= 6 and sign not in "./,":
+                assert listed == [(groups[0], "label")], spread
+            else:
+                assert listed == [(spread, "unclear")], spread
+    assert {"ssn_label", "unclear", "contains"} <= set(NO_ID_REASONS)
+
+
+# Scenario: groups beside good accounts, other digits, dates and SSNs.
+# Protects: a whole number takes the place of its listed part, and nothing else:
+# separate accounts stay separate entries, a new account right after its label
+# keeps its ID, and an SSN starts no list of accounts.
+# A failure means a good entry disappears, or the list names the wrong number.
+@pytest.mark.parametrize("text, listed", [
+    ("Account 87654321 15 items", [("87654321", "label")]),
+    ("Account 1 87654321", [("1 87654321", "unclear")]),
+    ("Accounts 87654321 76543210", [("87654321", "label"), ("76543210", "list")]),
+    ("Account 1 87654321 76543210", [("1 87654321", "unclear"), ("76543210", "unlabelled")]),
+    ("Accounts 87654321, 443322 11", [("87654321", "label"), ("443322 11", "contains")]),
+    ("Account 443322 11 04 2024", [("443322 11", "contains")]),
+    ("Account 443322 11/01", [("443322 11/01", "contains")]),
+    ("Account 4433/2211/01", [("4433/2211/01", "contains")]),
+    ("Account 12 15 2024 332211", [("332211", "unlabelled")]),
+    ("Account 443.32211", [("443.32211", "contains")]),
+    ("Account 123.456789", []),
+    ("Account or SSN: 123456 789", [("123456 789", "ssn_label")]),
+    ("Account or SSN: 87654321 15 items", [("87654321", "label")]),
+    ("SSN 123456 01 15 2024", [("123456", "ssn_label")])])
+def test_whole_number_and_its_neighbours(scrub_text, text, listed):
+    assert scrub_text("dictionary", text)[1] == listed
+
+
+# Scenario: PDF cells side by side, joined by a comma: a long code under an
+# account heading, then a number in blanks under an SSN heading.
+# Protects: neither cell's entry is lost to a number read across both.
+# A failure means an account in a PDF table is readable and not listed.
+def test_whole_number_stays_in_its_cell(make_settings, dictionary_path):
+    scrubber = TextScrubber(make_settings(), AccountDictionary.load(dictionary_path))
+    text = "DE89370400440532013000,5566 7788_5566 7788"
+    scrubber.plan(text, "page 1", columns=[ColumnCell(0, 22, "Account Number"), ColumnCell(23, 32, "SSN")])
+    assert ("DE89370400440532013000", "too_long") in [
+        (s.original, s.reason) for s in scrubber.take_suspects()]
 
 
 # Scenario: dates, times, phones, ZIP codes and amounts in many layouts after an
