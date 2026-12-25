@@ -12,6 +12,10 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import os
+import stat
+import sys
+
 import pytest
 
 from scrubber.dictionary import (
@@ -491,3 +495,150 @@ def test_new_id_is_known_as_an_id(tmp_path):
     assert not dictionary.in_id("ref ACCT1234", 8, 12)
     assert dictionary.id_for("55443322") == ("ACCT1234", True)
     assert dictionary.in_id("ref ACCT1234", 8, 12)
+
+
+# Scenario: the user's dictionary file has 0600 permissions.
+# Protects: the saved replacement file keeps the owner's chosen permissions
+# and doesn't widen access to other accounts on the same machine.
+# A failure means private files become group- or world-readable after saving.
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions only")
+def test_save_keeps_permissions(tmp_path):
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+    os.chmod(path, 0o600)
+    d = AccountDictionary.load(path)
+    d.id_for("99999999")
+    d.save(backup=False)
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+
+# Scenario: the dictionary file is read-only (0444 permissions).
+# Protects: a clear error is raised before any write is attempted, and the
+# file bytes are unchanged.
+# A failure means an obscure OS error replaces the helpful message, or the
+# file is damaged despite being read-only.
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions only")
+def test_save_refuses_read_only(tmp_path):
+    if os.getuid() == 0:
+        pytest.skip("root ignores read-only permissions")
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+    os.chmod(path, 0o444)
+    before = path.read_bytes()
+    d = AccountDictionary.load(path)
+    d.id_for("99999999")
+    with pytest.raises(DictionaryError, match="read-only"):
+        d.save(backup=False)
+    assert path.read_bytes() == before
+
+
+# Scenario: the Account ID column contains a formula with a cached value
+# (e.g. the user typed =CONCAT(...) instead of a plain text ID).  openpyxl
+# strips cached values when it resaves, so the reload gets None for that cell.
+# Protects: the reload-and-compare check refuses before the original is
+# replaced, and no backup is left behind.
+# A failure means the user's formula ID silently disappears after the first
+# approved account is saved.
+def test_save_refuses_formula_ids(tmp_path):
+    import re
+    import zipfile as zf
+
+    # Four data rows; the last one (B5) will be patched to hold a formula.
+    rows = SAMPLE_ROWS + [("000045678", "ACCT8")]
+    path = write_dictionary(tmp_path / "d.xlsx", rows)
+
+    # Patch B5: replace its shared-string cell with a formula cell whose
+    # cached value is the same string.  openpyxl strips <v> on resave, so
+    # AccountDictionary.load(temp) gets None and the check refuses.
+    patched = tmp_path / "formula.xlsx"
+    with zf.ZipFile(path) as zin, zf.ZipFile(patched, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename.startswith("xl/worksheets/sheet"):
+                data = re.sub(
+                    rb'<c r="B5"[^>]*>.*?</c>',
+                    b'<c r="B5" t="str"><f>CONCAT("ACCT","8")</f><v>ACCT8</v></c>',
+                    data,
+                    flags=re.DOTALL,
+                )
+            zout.writestr(info, data)
+
+    before = patched.read_bytes()
+    d = AccountDictionary.load(patched)
+    # The cached value is read correctly on first load.
+    assert d.is_known("000045678")
+
+    d.id_for("99999999")
+    with pytest.raises(DictionaryError, match="can't be saved safely"):
+        d.save(backup=True)  # asked for one, so "no backup" below means something
+    assert patched.read_bytes() == before
+    assert not list(tmp_path.glob("*.backup-*"))
+
+
+# Scenario: the dictionary workbook holds a zip member that openpyxl would
+# drop silently (a macro, a chart, or a picture).
+# Protects: the save is refused with a clear message before any write, and
+# the file bytes are unchanged.
+# A failure means the user's macros, charts or pictures are silently deleted
+# the first time an account is approved.
+@pytest.mark.parametrize("member", [
+    "xl/vbaProject.bin",
+    "xl/charts/chart1.xml",
+    "xl/media/image1.png",
+])
+def test_save_refuses_macros_and_charts(tmp_path, member):
+    import zipfile as zf
+
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+
+    # Add the extra member so the file looks like it has macros/charts/media.
+    patched = tmp_path / "patched.xlsx"
+    with zf.ZipFile(path) as zin, zf.ZipFile(patched, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info, zin.read(info))
+        zout.writestr(member, b"fake content")
+
+    before = patched.read_bytes()
+    d = AccountDictionary.load(patched)
+    d.id_for("99999999")
+    with pytest.raises(DictionaryError, match="macros, pictures or charts"):
+        d.save(backup=False)
+    assert patched.read_bytes() == before
+
+
+# Scenario: the owner has added a notes column, set a column width, added a
+# second sheet and put a cell comment on an account row.
+# Protects: save() preserves all owner content that openpyxl can round-trip;
+# none of it is stripped by the append-and-replace process.
+# A failure means the user loses their custom annotations the first time an
+# account is approved.
+def test_save_keeps_the_owners_content(tmp_path):
+    import openpyxl
+    from openpyxl.comments import Comment
+
+    path = tmp_path / "d.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Account Number", "Account ID", "Notes"])
+    ws.append(["000012345", "ACCT1", "First customer"])
+    ws.column_dimensions["A"].width = 25
+    ws["A2"].comment = Comment("Opened 2023", "admin")
+    ws2 = wb.create_sheet("Help")
+    ws2["A1"] = "Keep this sheet"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+    d = AccountDictionary.load(path)
+    d.id_for("99999999")
+    d.save(backup=False)
+
+    wb2 = openpyxl.load_workbook(path)
+    ws = wb2.worksheets[0]
+    # Notes column in the same row survived.
+    assert ws.cell(row=2, column=3).value == "First customer"
+    # Column width was preserved.
+    assert ws.column_dimensions["A"].width == 25
+    # Cell comment survived.
+    assert ws["A2"].comment is not None
+    # Second sheet and its content survived.
+    assert any(s.title == "Help" for s in wb2.worksheets)
+    assert wb2["Help"]["A1"].value == "Keep this sheet"
+    wb2.close()
