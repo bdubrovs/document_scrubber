@@ -23,11 +23,16 @@ DATA FLOW
        readable in the copies, then each file's replacements, warnings and
        failures (numbers masked unless "show originals"), and offers each
        output for download (GET /api/download/<run ID>/<n>).
-    5. The Settings tab reads every setting as written in the settings file
+    5. When the person approves or denies suspected numbers, the page sends
+       the files again as a new batch and then its choices (POST
+       /api/confirm). Approved accounts are added to the dictionary
+       (confirm.py), the files are scrubbed again with every SSN approved so
+       far, and the answer has the shape of a run's, plus what was done.
+    6. The Settings tab reads every setting as written in the settings file
        (GET /api/settings/edit) and saves changes (POST /api/settings/save),
        checked by settings.save_settings() with the same rules as a run.
        Runs re-read the file, so a saved change applies to the next run.
-    6. Ctrl+C in the terminal stops the server, after any run in progress
+    7. Ctrl+C in the terminal stops the server, after any run in progress
        has finished and its answer is sent, and removes uploads.
 
 KEY RULES (security)
@@ -67,6 +72,12 @@ KEY RULES (security)
       they are matched by is the full number, so it is never sent. File
       names, places and messages have them masked too (report.shown_text), so
       a download is named by the server, not by the page.
+    * /api/confirm takes positions in the latest list, never numbers, and only
+      with that list's run ID: after a newer run they mean other numbers.
+    * The files arrive and everything is checked before the dictionary is
+      saved, and it is saved before the scrub, whose copies use the new IDs.
+    * The latest list and the SSNs approved so far (LastRun) hold full numbers.
+      They live in memory only, until the next Scrub or until the page stops.
 """
 
 from __future__ import annotations
@@ -83,14 +94,18 @@ import threading
 import unicodedata
 import urllib.parse
 import webbrowser
-from dataclasses import replace
+from collections import Counter
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Tuple
 
+from scrubber.confirm import Added, add_accounts, old_copies, read_choice
+from scrubber.dictionary import DictionaryError
 from scrubber.handlers import supported_extensions
 from scrubber.report import (
     clean,
+    hide_numbers,
     readable_note,
     safe_error,
     shown_number,
@@ -117,13 +132,14 @@ from scrubber.settings import (
     save_settings,
     setting_defaults,
 )
-from scrubber.suspects import GROUPS, REASON_TEXT, Suspect, in_group
+from scrubber.suspects import GROUPS, REASON_TEXT, Suspect
 
 HOST = "127.0.0.1"
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
+MAX_CONFIRM_BYTES = 256 * 1024  # /api/confirm: one position for every decided number
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 PAGE_ROWS = 1000              # suspected numbers sent to the page per group
 PAGE_PLACES = 5               # places sent for one of them
@@ -168,6 +184,37 @@ class Busy(Exception):
     """Another run or upload holds the server, or it is stopping; the request is refused."""
 
 
+class Refused(Exception):
+    """A request that can't be carried out; _dispatch() answers with the message.
+
+    status   the HTTP status to answer with
+    message  for the page: cleaned, without a full number
+    """
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+@dataclass
+class LastRun:
+    """The run whose list the page shows, kept for /api/confirm.
+
+    run_id          the ID the page got with the list
+    suspects        that list, in the order its positions count
+    mode            the run's mode and "show originals": scrubbing again
+    show_originals  uses the same
+    ssns            every SSN approved since the last plain Scrub, 9 digits each
+    """
+
+    run_id: str
+    suspects: List[Suspect] = field(repr=False)
+    mode: str
+    show_originals: bool
+    ssns: FrozenSet[str] = field(default=frozenset(), repr=False)
+
+
 class App:
     """What the server remembers between requests.
 
@@ -193,6 +240,7 @@ class App:
         self.outputs: List[Optional[Path]] = []  # latest run's outputs
         self.run_id: Optional[str] = None     # ID of that run, used in download links
         self.output_folder: Optional[Path] = None
+        self.last: Optional[LastRun] = None   # context for the next /api/confirm
 
     def settings(self) -> Settings:
         """Read the settings file again (raises SettingsError)."""
@@ -303,24 +351,38 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
-def _suspect_json(suspect: Suspect, show_originals: bool, shown: Callable[[str], str]) -> Dict:
+def _suspect_json(suspect: Suspect, pick: int, twin: bool,
+                  show_originals: bool, shown: Callable[[str], str]) -> Dict:
     """One suspected number for the page: masked, why it is listed, and where.
 
+    pick   its position in the run's list, which /api/confirm takes
+    twin   True when another row looks the same (number and first place)
     shown  what report.shown_text() gave for this run
     """
     places = suspect.places[:PAGE_PLACES]
     return {"number": shown_number(suspect.number, show_originals),
             "why": REASON_TEXT[suspect.reason],
             "places": [{"file": shown(name), "where": shown(location)} for name, location in places],
-            "more_places": suspect.count - len(places)}
+            "more_places": suspect.count - len(places),
+            "pick": pick,
+            "group": suspect.group,
+            "account": suspect.can_be_account,
+            "ssn": bool(suspect.ssn),
+            "twin": twin}
 
 
 def result_json(result: RunResult, show_originals: bool, output_folder: Path,
-                run_id: Optional[str] = None) -> Dict:
+                run_id: Optional[str] = None,
+                confirmed: Optional[Dict] = None,
+                denied: AbstractSet[str] = frozenset()) -> Dict:
     """A run's results in the shape the page shows them (all text cleaned).
 
-    "suspects" has every group, each with its total and at most PAGE_ROWS
-    items; the page says how many more there are.
+    "suspects" has every undecided group, each with its total and at most
+    PAGE_ROWS items; the page says how many more there are. Numbers whose
+    key is in denied are in "denied" instead: all of them, since the page
+    sends the complete set back.
+    confirmed  what /api/confirm did, None after a plain run
+    denied     Suspect.key of every denied number
     """
     shown = shown_text(result.reports, show_originals)
     files = []
@@ -341,16 +403,27 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
             if result.outputs[index] is not None:
                 entry["download"] = index
         files.append(entry)
+
+    # Two rows that look the same are marked, since their number and place
+    # don't tell them apart. Compared as shown: masking can make them alike.
+    def looks(suspect: Suspect) -> Tuple[str, Tuple[str, ...]]:
+        """What a row shows before it is opened."""
+        return (shown_number(suspect.number, False),
+                tuple(shown(text) for text in suspect.places[0]) if suspect.places else ())
+
+    rows = Counter(looks(s) for s in result.suspects) if not show_originals else Counter()
+    items = [(s, _suspect_json(s, pick, rows[looks(s)] > 1, show_originals, shown))
+             for pick, s in enumerate(result.suspects)]
+    open_items = [(s, item) for s, item in items if s.key not in denied]
     suspects = {}
     for group in GROUPS:
-        members = in_group(result.suspects, group)
-        suspects[group] = {"total": len(members),
-                           "items": [_suspect_json(s, show_originals, shown)
-                                     for s in members[:PAGE_ROWS]]}
+        members = [item for s, item in open_items if s.group == group]
+        suspects[group] = {"total": len(members), "items": members[:PAGE_ROWS]}
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
-            "readable_note": readable_note(result.suspects), "suspects": suspects,
+            "readable_note": readable_note([s for s, _ in open_items]), "suspects": suspects,
+            "denied": [item for s, item in items if s.key in denied],
             "output_folder": clean(str(output_folder)), "show_originals": show_originals,
-            "run": run_id}
+            "run": run_id, "confirmed": confirmed}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -399,6 +472,8 @@ class Handler(BaseHTTPRequestHandler):
             route()
         except Busy as exc:
             self._error(409, str(exc))
+        except Refused as exc:
+            self._error(exc.status, exc.message)
         except Exception as exc:  # noqa: BLE001 (last line of defence)
             if not self._responded:
                 self._error(500, f"unexpected error: {safe_error(f'{type(exc).__name__}: {exc}')}")
@@ -478,7 +553,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(411, "send a Content-Length")
         path = urllib.parse.urlsplit(self.path).path
         routes = {"/api/clear": self._clear, "/api/upload": self._upload,
-                  "/api/run": self._run, "/api/settings/save": self._settings_save}
+                  "/api/run": self._run, "/api/confirm": self._confirm,
+                  "/api/settings/save": self._settings_save}
         if path not in routes:
             return self._error(404, "not found")
         self._dispatch(routes[path])
@@ -546,13 +622,13 @@ class Handler(BaseHTTPRequestHandler):
         except SettingsError as exc:
             return 400, {"error": f"not saved: {clean(exc)}"}
 
-    def _read_json(self) -> Optional[Dict]:
-        """The request's small JSON object body, or None after sending an error."""
+    def _read_json(self, limit: int = MAX_JSON_BYTES) -> Optional[Dict]:
+        """The request's JSON object body up to limit bytes, or None after sending an error."""
         length = parse_length(self.headers.get("Content-Length", "0"))
         if length is None:
             self._error(411, "send a valid Content-Length")
             return None
-        if length > MAX_JSON_BYTES:
+        if length > limit:
             self._error(413, "request too large")
             return None
         try:
@@ -656,20 +732,108 @@ class Handler(BaseHTTPRequestHandler):
             return 500, {"error": f"settings problem: {clean(exc)}"}
         changes = {k: v for k, v in (("mode", mode), ("show_originals", show)) if v is not None}
         settings = replace(settings, **changes)
-        if not app.uploaded:
-            return 400, {"error": "no files uploaded"}
-        files = [app.uploads / name for name in app.uploaded]
         try:
-            if not all(f.is_file() for f in files):
-                return 409, {"error": "the uploaded files are gone (another copy of the page "
-                                      "may have removed them); click Scrub again"}
-            result = run_scrub(files, settings)
+            result = run_scrub(self._batch_files(), settings)
         finally:
             app.clear_uploads()  # the copies are never kept
-        app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
+        return 200, self._finish(result, settings)
+
+    def _batch_files(self) -> List[Path]:
+        """The current batch's files; raises Refused if there are none or they are gone."""
+        app = self.app
+        if not app.uploaded:
+            raise Refused(400, "no files uploaded")
+        files = [app.uploads / name for name in app.uploaded]
+        if not all(f.is_file() for f in files):
+            raise Refused(409, "the uploaded files are gone (another copy of the page "
+                               "may have removed them); click Scrub again")
+        return files
+
+    def _finish(self, result: RunResult, settings: Settings,
+                ssns: FrozenSet[str] = frozenset(), denied: FrozenSet[str] = frozenset(),
+                confirmed: Optional[Dict] = None) -> Dict:
+        """Remember this run as the latest one; return the page's answer (lock held).
+
+        ssns       every SSN approved so far; a plain run starts with none
+        denied     Suspect.key of every denied number
+        confirmed  what /api/confirm did, None for a plain run
+        """
+        app = self.app
+        nothing_done = result.exit_code == EXIT_NOTHING_DONE
+        app.outputs = [] if nothing_done else result.outputs
         app.output_folder = settings.output_folder
         app.run_id = secrets.token_hex(8)
-        return 200, result_json(result, settings.show_originals, settings.output_folder, app.run_id)
+        app.last = None if nothing_done else LastRun(
+            app.run_id, result.suspects, settings.mode, settings.show_originals, ssns)
+        return result_json(result, settings.show_originals, settings.output_folder, app.run_id,
+                           confirmed, denied)
+
+    def _confirm(self):
+        """Carry out what was approved and denied, and scrub the files again.
+
+        Body: {"batch": ID, "run": run ID, "accounts": [positions], "ssns":
+        [positions], "denied": [positions]}. "denied" is the complete set, so
+        taking a denial back works too. Mode and "show originals" are those
+        of the run whose list the page shows.
+        """
+        options = self._read_json(MAX_CONFIRM_BYTES)
+        if options is None:
+            return
+        self._locked(lambda: self._confirm_batch(options))
+
+    def _confirm_batch(self, options: Dict) -> Tuple[int, Dict]:
+        """Check, add the accounts, scrub again (lock held); return the answer.
+
+        Whatever is refused leaves the list, its run ID and the earlier
+        copies as they were, so the same click works once the cause is gone.
+        """
+        app = self.app
+        batch = options.get("batch")
+        # Outside the try: a stale batch ID must not clear another tab's files.
+        self._check_batch(batch if isinstance(batch, str) else None)
+        try:
+            last, run = app.last, options.get("run")
+            if last is None or run != last.run_id:
+                raise Refused(409, "this list is out of date (another scrub has finished since); "
+                                   "nothing was added. Scrub the files again")
+            try:
+                choice = read_choice(last.suspects, options.get("accounts"), options.get("ssns"),
+                                     options.get("denied"))
+                settings = replace(app.settings(), mode=last.mode,
+                                   show_originals=last.show_originals)
+            except ValueError as exc:
+                raise Refused(400, str(exc)) from None
+            except SettingsError as exc:
+                raise Refused(500, f"settings problem: {clean(exc)}") from None
+            files = self._batch_files()
+            # Everything is checked and the files are here: only now save.
+            try:
+                added = add_accounts(choice.accounts, settings) if choice.accounts else Added([], None)
+            except DictionaryError as exc:
+                raise Refused(400, safe_error(exc)) from None
+            saved = "the accounts are in the dictionary, but " if added.ids else ""
+            # The earlier SSNs too, or this scrub writes them back into the copies.
+            ssns = last.ssns | choice.ssns
+            try:
+                result = run_scrub(files, settings, confirmed_ssns=ssns)
+            except Exception as exc:  # noqa: BLE001 (say that the accounts were saved)
+                raise Refused(500, f"{saved}scrubbing again failed: "
+                                   f"{safe_error(f'{type(exc).__name__}: {exc}')}") from None
+            if result.exit_code == EXIT_NOTHING_DONE:
+                raise Refused(409, f"{saved}the files were not scrubbed again: {result.error}")
+            # Names of earlier copies can hold numbers of the old list as well
+            # as of the new one.
+            keys = set() if last.show_originals else {s.key for s in last.suspects + result.suspects}
+            confirmed = {
+                "accounts": [{"number": shown_number(number, last.show_originals), "id": new_id}
+                             for number, new_id in added.ids],
+                "ssns": len(choice.ssns),
+                "backup": clean(added.backup.name) if added.backup else None,
+                "old_copies": [clean(hide_numbers(path.name, keys))
+                               for path in old_copies(app.outputs, result.outputs)]}
+            return 200, self._finish(result, settings, ssns, choice.denied, confirmed)
+        finally:
+            app.clear_uploads()  # the copies are never kept
 
     def _download(self, rest: str):
         """Send an output of the latest run, as an attachment.
@@ -740,6 +904,7 @@ def stop(server: LocalServer) -> None:
         app.busy.acquire()
     try:
         app.stopping = True
+        app.last = None  # it holds full numbers
         app.clear_uploads()
     finally:
         app.busy.release()

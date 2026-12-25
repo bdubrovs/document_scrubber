@@ -17,8 +17,10 @@ DATA FLOW
 
 KEY RULES
     * No run adds rows: a number that only looks like an account is listed for
-      a person to judge (suspects.py). So nothing a run does calls id_for() or
-      save(), and the file, its folder and its lock file are left alone.
+      a person to judge (suspects.py). confirm.py is the only module that calls
+      id_for() or save(), and only after a person explicitly approved accounts
+      on the page.  A plain run leaves the file, its folder and its lock
+      file completely alone.
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)

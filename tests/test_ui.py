@@ -22,6 +22,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 
+import pymupdf
 import pytest
 
 from scrubber import run as run_module
@@ -105,6 +106,21 @@ class Page:
         return self.json("POST", "/api/run", json.dumps(options).encode(),
                          headers={"Content-Type": "application/json"})
 
+    def confirm(self, accounts=(), ssns=(), denied=(), files=None, **options):
+        """Send the files again and confirm, as the page's Scrub again button does.
+
+        accounts, ssns, denied  positions in the latest list
+        files                   {name: bytes} to send; default: SUSPECT_FILES
+        options                 other body fields, to replace the right ones
+        """
+        self.new_batch()
+        for name, data in (SUSPECT_FILES if files is None else files).items():
+            assert self.upload(name, data)[0] == 200
+        body = {"batch": self.batch, "run": self.app.run_id, "accounts": list(accounts),
+                "ssns": list(ssns), "denied": list(denied), **options}
+        return self.json("POST", "/api/confirm", json.dumps(body).encode(),
+                         headers={"Content-Type": "application/json"})
+
 
 @pytest.fixture(autouse=True)
 def temp_folder(tmp_path, monkeypatch):
@@ -149,6 +165,7 @@ def test_listens_on_loopback_only(page):
 @pytest.mark.parametrize("method, path", [
     ("GET", "/"), ("GET", "/app.js"), ("GET", "/api/settings"), ("GET", "/api/download/0"),
     ("POST", "/api/clear"), ("POST", "/api/upload?name=a.csv"), ("POST", "/api/run"),
+    ("POST", "/api/confirm"),
     ("GET", "/api/settings/edit"), ("POST", "/api/settings/save"),
 ])
 @pytest.mark.parametrize("bad", ["missing", "wrong"])
@@ -189,7 +206,7 @@ def test_localhost_allowed(page):
 # Protects: other websites can't submit to the page, even with the secret.
 # A failure means cross-site requests could start runs.
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null"])
-@pytest.mark.parametrize("path", ["/api/clear", "/api/settings/save"])
+@pytest.mark.parametrize("path", ["/api/clear", "/api/confirm", "/api/settings/save"])
 def test_cross_site_post_refused(page, origin, path):
     headers = {"Origin": origin} if origin else {}
     before = page.settings.read_bytes()
@@ -286,11 +303,15 @@ def test_upload_and_run(page):
     assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
     assert data["suspects"]["unsure"] == {"total": 1, "items": [
         {"number": "*****432", "why": "long number with no label", "more_places": 0,
-         "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}]}]}
+         "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}],
+         "pick": 1,
+         "group": "unsure", "account": True, "ssn": False, "twin": False}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert data["suspects"]["likely"] == {"total": 1, "items": [
         {"number": "*****677", "why": "under an account heading", "more_places": 0,
-         "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}]}]}
+         "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}],
+         "pick": 0,
+         "group": "likely", "account": True, "ssn": False, "twin": False}]}
     assert "123-45-6789" not in json.dumps(data)
     assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
@@ -329,12 +350,16 @@ def test_suspects_in_results(page):
     where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
     assert data["suspects"] == {
         "likely": {"total": 1, "items": [{
-            "number": "******321", "why": "after an account word", "places": where[:1], "more_places": 0}]},
+            "number": "******321", "why": "after an account word", "places": where[:1], "more_places": 0,
+            "pick": 0, "group": "likely", "account": True, "ssn": False, "twin": False}]},
         "possible_ssn": {"total": 1, "items": [{
-            "number": "******890", "why": "9 digits with no label", "places": where[1:2], "more_places": 0}]},
+            "number": "******890", "why": "9 digits with no label", "places": where[1:2], "more_places": 0,
+            "pick": 1, "group": "possible_ssn", "account": True, "ssn": True, "twin": False}]},
         "unsure": {"total": 1, "items": [{
             "number": "*****766", "why": "long number with no label", "places": where[2:7],
-            "more_places": 2}]}}
+            "more_places": 2,
+            "pick": 2, "group": "unsure", "account": True, "ssn": False, "twin": False}]}}
+    assert data["denied"] == [] and data["confirmed"] is None
     for number in ("AB7654321", "7654321", "234567890", "99887766"):
         assert number not in readable_text(data), number
     assert run(show_originals=True)["suspects"]["likely"]["items"][0]["number"] == "AB7654321"
@@ -1139,3 +1164,335 @@ def test_stop_waits_for_the_answer(page, monkeypatch, reads):
     stopper.join(timeout=10)
     asking.join(timeout=10)
     assert not stopper.is_alive() and answers[0][0] == 200 and page.app.unsent == 0
+
+
+# ---------------------------------------------------------------------------
+# Approving and denying suspected numbers (/api/confirm)
+# ---------------------------------------------------------------------------
+
+# Position 0: an account. Position 1: 9 digits that may be an SSN, once more
+# after "phone", where only an approved SSN is replaced. Position 2: a long
+# number without a label.
+SUSPECT_FILES = {"clients.csv": b"Account Number,Note\n44556677,234567890\n,phone 234-56-7890 x\n"
+                                b",ref 99887766\n"}
+ACCOUNT, SSN, LONG = 0, 1, 2
+FULL = ("44556677", "234567890", "234-56-7890", "99887766")
+
+
+def scrub(page, files=None, **options):
+    """Send the files and scrub them, like the Scrub button; return the results."""
+    page.new_batch()
+    for name, data in (files or SUSPECT_FILES).items():
+        page.upload(name, data)
+    status, data = page.run(**options)
+    assert status == 200
+    return data
+
+
+def hide_csv_files(patch):
+    """Make every .csv look deleted, as when something cleans the temp folder."""
+    real = Path.is_file
+    patch.setattr(Path, "is_file", lambda self: self.suffix != ".csv" and real(self))
+
+
+def copy_text(page, name="clients.csv"):
+    """The scrubbed copy's text."""
+    return (page.out / name).read_text()
+
+
+@pytest.fixture
+def listed(page):
+    """The page after a scrub that listed ACCOUNT, SSN and LONG."""
+    data = scrub(page)
+    picks = {g: [i["pick"] for i in v["items"]] for g, v in data["suspects"].items()}
+    assert picks == {"likely": [ACCOUNT], "possible_ssn": [SSN], "unsure": [LONG]}
+    return page
+
+
+# Scenario: the account is approved, the other two numbers are left alone.
+# Protects: it is in the dictionary and replaced by its ID; the others are in
+# neither and still listed; the uploaded copies are gone.
+# A failure means approving doesn't work, or adds numbers nobody approved.
+def test_confirm_account(listed):
+    status, data = listed.confirm(accounts=[ACCOUNT])
+    assert status == 200
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS + [("44556677", "ACCT4")]
+    text = copy_text(listed)
+    assert "ACCT4,234567890" in text and "44556677" not in text and "99887766" in text
+    [backup] = listed.root.glob("accounts.backup-*")
+    assert data["confirmed"] == {"accounts": [{"number": "*****677", "id": "ACCT4"}], "ssns": 0,
+                                 "backup": backup.name, "old_copies": []}
+    assert [g["total"] for g in data["suspects"].values()] == [0, 1, 1]
+    assert listed.app.uploads is None and not listed.app.busy.locked()
+
+
+# Scenario: the 9 digits are approved as an SSN.
+# Protects: they are replaced everywhere, also after "phone"; the dictionary
+# isn't touched and nothing on disk holds them.
+# A failure means an SSN stays readable, or is stored.
+def test_confirm_ssn(listed):
+    before = listed.dictionary.read_bytes()
+    status, data = listed.confirm(ssns=[SSN])
+    assert status == 200 and data["confirmed"]["ssns"] == 1 and data["confirmed"]["accounts"] == []
+    assert copy_text(listed) == ("Account Number,Note\n44556677,XXX-XX-XXXX\n,phone XXX-XX-XXXX x\n"
+                                 ",ref 99887766\n")
+    assert listed.dictionary.read_bytes() == before
+    assert not list(listed.root.glob("accounts.backup-*"))
+
+
+# Scenario: an SSN is approved, and an account in a second round.
+# Protects: the SSN stays replaced, although only the account was sent.
+# A failure means the second click writes the SSN back into the copy.
+def test_confirmed_ssn_survives_the_next_round(listed):
+    _, data = listed.confirm(ssns=[SSN])
+    [item] = data["suspects"]["likely"]["items"]
+    status, data = listed.confirm(accounts=[item["pick"]])
+    assert status == 200 and data["confirmed"]["ssns"] == 0
+    text = copy_text(listed)
+    assert "ACCT4,XXX-XX-XXXX" in text and "phone XXX-XX-XXXX" in text
+
+
+# Scenario: one number is denied while another is approved; the denial is
+# taken back in the next round.
+# Protects: a denied number is listed apart, isn't counted in the warning,
+# and stays in the copy and out of the dictionary. "denied" is the complete
+# set, so leaving it out puts the number back in its group.
+# A failure means a denied number keeps coming back, or can't be undone.
+def test_denied_stays_denied(listed):
+    _, data = listed.confirm(ssns=[SSN], denied=[ACCOUNT])
+    [denied] = data["denied"]
+    assert denied["number"] == "*****677" and denied["group"] == "likely"
+    assert data["suspects"]["likely"] == {"total": 0, "items": []}
+    assert "likely" not in data["readable_note"]
+    assert "44556677" in copy_text(listed)
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS
+
+    [long_one] = data["suspects"]["unsure"]["items"]
+    _, data = listed.confirm(accounts=[long_one["pick"]])
+    assert data["denied"] == [] and data["suspects"]["likely"]["total"] == 1
+    assert "1 likely account number" in data["readable_note"]
+
+
+# Scenario: a plain Scrub of the same file after an approval and a denial.
+# Protects: it starts afresh: both numbers are listed and undecided again.
+# A failure means decisions about one file change what happens to the next.
+def test_plain_scrub_forgets_decisions(listed):
+    listed.confirm(ssns=[SSN], denied=[ACCOUNT])
+    data = scrub(listed)
+    assert data["denied"] == [] and [g["total"] for g in data["suspects"].values()] == [1, 1, 1]
+    assert "234567890" in copy_text(listed)
+    # Nor does the next confirm remember the SSN.
+    listed.confirm(accounts=[ACCOUNT])
+    assert "ACCT4,234567890" in copy_text(listed)
+
+
+# Scenario: more numbers are denied than the page shows per group.
+# Protects: all of them are sent, since the page sends the whole set back.
+# A failure means some denied numbers come back undecided the next time.
+def test_denied_are_never_cut(listed, monkeypatch):
+    monkeypatch.setattr(ui, "PAGE_ROWS", 1)
+    files = {"a.csv": b"Account Number\n44556677\n55667788\n66778899\n77889911\n"}
+    data = scrub(listed, files)
+    assert data["suspects"]["likely"]["total"] == 4 and len(data["suspects"]["likely"]["items"]) == 1
+    _, data = listed.confirm(accounts=[0], denied=[1, 2, 3], files=files)
+    assert len(data["denied"]) == 3 and data["suspects"]["likely"]["total"] == 0
+
+
+# Scenario: the numbers also stand in the file's name; one is approved, one
+# denied. The new copy gets another name, so the earlier one stays behind.
+# Protects: that copy is named, and no answer holds a full number.
+# A failure means a copy with the number in its name goes unnoticed, or the
+# page's data shows what it should hide.
+def test_confirm_answers_are_masked(page):
+    files = {"stmt 44556677 ref 99887766.csv": SUSPECT_FILES["clients.csv"]}
+    data = scrub(page, files)
+    picks = {item["number"]: item["pick"] for g in data["suspects"].values() for item in g["items"]}
+    status, data = page.confirm(accounts=[picks["*****677"]], ssns=[picks["******890"]],
+                                denied=[picks["*****766"]], files=files)
+    assert status == 200 and len(data["denied"]) == 1
+    assert data["confirmed"]["old_copies"] == ["stmt *****677 ref *****766.csv"]
+    assert (page.out / "stmt ACCT4 ref 99887766.csv").exists()
+    for number in FULL:
+        assert number not in readable_text(data), number
+    assert not any(number in repr(page.app.last) for number in FULL)
+
+
+# Scenario: the list was made with "show original numbers" on.
+# Protects: scrubbing again keeps that choice, so the person still sees which
+# number is which.
+# A failure means the numbers are masked again after the first click.
+def test_confirm_keeps_show_originals(page):
+    scrub(page, show_originals=True)
+    _, data = page.confirm(accounts=[ACCOUNT])
+    assert data["show_originals"] is True
+    assert data["confirmed"]["accounts"] == [{"number": "44556677", "id": "ACCT4"}]
+
+
+# Scenario: a request that can't be right: unknown positions, nothing
+# approved, a missing list.
+# Protects: 400, nothing is added, no copy is made, the uploads are deleted.
+# A failure means a broken request changes the dictionary.
+@pytest.mark.parametrize("choice", [
+    {"accounts": [999]}, {"accounts": ["0"]}, {"ssns": [ACCOUNT]}, {"denied": [ACCOUNT]},
+    {}, {"accounts": [ACCOUNT], "denied": [ACCOUNT]}])
+def test_confirm_refuses_bad_choices(listed, monkeypatch, choice):
+    monkeypatch.setattr(ui, "run_scrub", lambda *a, **k: pytest.fail("must not scrub"))
+    status, data = listed.confirm(**choice)
+    assert status == 400 and data["error"] in ("bad choice", "approve at least one number")
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS and listed.app.uploads is None
+
+
+# Scenario: the list on the page is no longer the latest: its run ID is old,
+# missing or not even text.
+# Protects: 409, nothing is added, the uploads are deleted.
+# A failure means a position picks a number from another list.
+@pytest.mark.parametrize("run", ["old", "", None, 5, "\ud800"])
+def test_confirm_refuses_an_old_list(listed, run):
+    old = listed.app.run_id
+    scrub(listed)
+    status, data = listed.confirm(accounts=[ACCOUNT], run=old if run == "old" else run)
+    assert status == 409 and "out of date" in data["error"]
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS and listed.app.uploads is None
+
+
+# Scenario: the same request is sent twice.
+# Protects: the second is refused, since the first made a new list.
+# A failure means a double click picks numbers from the wrong list.
+def test_confirm_works_once_per_list(listed):
+    run = listed.app.run_id
+    assert listed.confirm(accounts=[ACCOUNT], run=run)[0] == 200
+    assert listed.confirm(accounts=[ACCOUNT], run=run)[0] == 409
+    assert len(read_dictionary(listed.dictionary)) == len(SAMPLE_ROWS) + 1
+
+
+# Scenario: the dictionary is open in Excel; it is closed and the same
+# request is sent again.
+# Protects: nothing is added the first time, and the choices still work.
+# A failure means everything has to be decided again after closing Excel.
+def test_confirm_with_dictionary_open_in_excel(listed):
+    lock = listed.root / "~$accounts.xlsx"
+    lock.write_text("x")
+    status, data = listed.confirm(accounts=[ACCOUNT], ssns=[SSN])
+    assert status == 400 and "open in Excel" in data["error"]
+    assert "234567890" in copy_text(listed) and listed.app.uploads is None
+    lock.unlink()
+    assert listed.confirm(accounts=[ACCOUNT], ssns=[SSN])[0] == 200
+    assert "ACCT4,XXX-XX-XXXX" in copy_text(listed)
+
+
+# Scenario: the accounts are saved, but then the scrub stops with an error or
+# breaks with a message that quotes a number.
+# Protects: the page is told that the accounts are saved, without the number;
+# sending the same request again finishes the job, without a second row.
+# A failure means the person believes nothing was added, or can't go on.
+@pytest.mark.parametrize("outcome, status", [
+    (RunResult(ui.EXIT_NOTHING_DONE, error="disk full"), 409), (OSError("/x/44556677.csv"), 500)])
+def test_scrub_fails_after_saving(listed, monkeypatch, outcome, status):
+    def broken(*args, **kwargs):
+        """Stands in for a scrub that can't finish."""
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ui, "run_scrub", broken)
+        got, data = listed.confirm(accounts=[ACCOUNT])
+    assert got == status and data["error"].startswith("the accounts are in the dictionary, but ")
+    assert "44556677" not in data["error"] and listed.app.uploads is None
+    assert listed.confirm(accounts=[ACCOUNT])[0] == 200
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS + [("44556677", "ACCT4")]
+    assert "44556677" not in copy_text(listed)
+
+
+# Scenario: no file arrived, or the uploaded copies vanished before the save.
+# Protects: nothing is added to the dictionary.
+# A failure means accounts are saved without the copies being scrubbed.
+@pytest.mark.parametrize("vanish", [False, True])
+def test_confirm_without_files_adds_nothing(listed, monkeypatch, vanish):
+    if vanish:
+        hide_csv_files(monkeypatch)
+    status, data = listed.confirm(accounts=[ACCOUNT], files=None if vanish else {})
+    assert (status, data["error"][:22]) == ((409, "the uploaded files are") if vanish
+                                            else (400, "no files uploaded"))
+    monkeypatch.undo()
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS
+
+
+# Scenario: the uploaded copies vanish before a plain run.
+# Protects: the batch is dropped, so the next click starts clean.
+# A failure means leftovers of a broken batch stay behind.
+def test_vanished_uploads_are_dropped(page, monkeypatch):
+    page.upload("a.csv", CSV)
+    with monkeypatch.context() as patch:
+        hide_csv_files(patch)
+        assert page.run()[0] == 409
+    assert page.app.uploads is None and page.app.uploaded == []
+
+
+# Scenario: this tab confirms with its old batch while another tab has just
+# sent its files.
+# Protects: 409, and the other tab's files are still there to be scrubbed.
+# A failure means one tab deletes the files of the other.
+@pytest.mark.parametrize("batch", ["stale", None, 7])
+def test_other_tab_batch_survives_confirm(listed, batch):
+    listed.new_batch()
+    other = listed.batch
+    listed.upload("other.csv", CSV)
+    body = {"batch": batch, "run": listed.app.run_id, "accounts": [ACCOUNT], "ssns": [], "denied": []}
+    assert listed.json("POST", "/api/confirm", json.dumps(body).encode())[0] == 409
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS
+    status, data = listed.run(batch=other)
+    assert status == 200 and data["files"][0]["name"] == "other.csv"
+
+
+# Scenario: the page is stopped after a scrub.
+# Protects: the list with its full numbers is dropped.
+# A failure means SSNs stay in memory for longer than the page promises.
+def test_stop_forgets_the_list(tmp_path):
+    page = Page(tmp_path)
+    scrub(page)
+    assert page.app.last is not None
+    ui.stop(page.server)
+    page.server.server_close()
+    assert page.app.last is None
+
+
+# Scenario: one PDF page with two accounts of the same length and ending, and
+# a third one.
+# Protects: the two rows that look the same are marked, the third isn't; with
+# originals shown they can be told apart, so none is.
+# A failure means approving one of two identical rows is a guess.
+def test_twins_are_marked(page):
+    document = pymupdf.open()
+    sheet = document.new_page()
+    for line, number in enumerate(("44556677", "55667677", "66778899")):
+        sheet.insert_text((72, 72 + 40 * line), f"Account {number}")
+    files = {"a.pdf": document.tobytes()}
+    document.close()
+    items = scrub(page, files)["suspects"]["likely"]["items"]
+    assert [(i["number"], i["twin"]) for i in items] == [
+        ("*****677", True), ("*****677", True), ("*****899", False)]
+    items = scrub(page, files, show_originals=True)["suspects"]["likely"]["items"]
+    assert [i["twin"] for i in items] == [False] * 3
+
+
+# Scenario: a request larger than thousands of decisions could ever be.
+# Protects: 413, before it is read; a list of 10,000 still fits.
+# A failure means a request can fill the memory, or a long list can't be sent.
+def test_confirm_body_limit(listed):
+    listed.new_batch()
+    # Only the length is claimed: the answer comes before any of it is read.
+    status, data = listed.json("POST", "/api/confirm", b"",
+                               headers={"Content-Length": str(ui.MAX_CONFIRM_BYTES + 1)})
+    assert status == 413 and data["error"] == "request too large"
+    assert len(json.dumps(list(range(10_000)))) < ui.MAX_CONFIRM_BYTES
+
+
+# Scenario: the list comes from a run that keeps the last 3 digits.
+# Protects: scrubbing again does the same, and the account is still added.
+# A failure means the copy suddenly shows IDs instead of masked numbers.
+def test_confirm_in_last3_mode(page):
+    scrub(page, mode="last3")
+    assert page.confirm(accounts=[ACCOUNT])[0] == 200
+    assert "*****677,234567890" in copy_text(page) and "ACCT" not in copy_text(page)
+    assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
