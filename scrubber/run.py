@@ -65,7 +65,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import AbstractSet, List, Optional
 
 from scrubber.detectors import account_key
 from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
@@ -192,17 +192,24 @@ class RunResult:
     suspects: List[Suspect] = field(default_factory=list)
 
 
-def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = None) -> RunResult:
+def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = None,
+              confirmed_ssns: AbstractSet[str] = frozenset()) -> RunResult:
     """Scrub the given files and folders with these settings.
 
-    report  a report file the caller will write afterwards; only used to
-            check that it can't overwrite a protected file
+    report         a report file the caller will write afterwards; only used
+                   to check that it can't overwrite a protected file
+    confirmed_ssns 9-digit strings the user approved as SSNs on the page;
+                   they are replaced wherever their digits appear, in every
+                   layout, before the other rules run. Only in memory; never
+                   written to the dictionary file. Pass them again on every
+                   further call, or a scrub will write them back into copies.
     Never raises for problems with the inputs, dictionary or paths: they
     come back as RunResult.error with exit code 2. (Ctrl+C still stops it,
     leaving no trace.)
     """
     try:
-        scrubber = TextScrubber(settings, AccountDictionary.load(settings.dictionary))
+        scrubber = TextScrubber(settings, AccountDictionary.load(settings.dictionary),
+                                confirmed_ssns)
         jobs = collect_jobs(inputs, settings)
     except (DictionaryError, UsageError) as exc:
         return RunResult(EXIT_NOTHING_DONE, error=clean(exc))

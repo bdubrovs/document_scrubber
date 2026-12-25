@@ -206,3 +206,30 @@ def test_numbers_left_on_purpose():
     # The longest one wins, and the text keeps its length.
     assert blank("x 44332211-2026-7, $44332211.") == f"x {chr(0) * 15}, {chr(0) * 9}."
     assert blanker([])("44332211-2026") == "44332211-2026"
+
+
+# Scenario: leftover_reason with a confirmed SSN that is still present in
+# one of the output strings, even though no replaced-value record names it.
+# Protects: a confirmed SSN isn't silently skipped when no other rule caught
+# it; every string is checked individually so digits across two strings don't
+# form a false positive.
+# A failure means a confirmed SSN is left readable in the saved file.
+def test_confirmed_ssn_left_over():
+    confirmed = frozenset({"078051120"})
+    replaced = []
+
+    # Still present in one string: must be detected.
+    assert leftover_reason(["SSN 078-05-1120"], replaced, 6,
+                           confirmed_ssns=confirmed) is not None
+
+    # Digits split across two strings: not a miss (never joined).
+    assert leftover_reason(["07805", "1120"], replaced, 6,
+                           confirmed_ssns=confirmed) is None
+
+    # Already replaced (XXX-XX-XXXX has no matching digit group): clean.
+    assert leftover_reason(["SSN XXX-XX-XXXX"], replaced, 6,
+                           confirmed_ssns=confirmed) is None
+
+    # Empty confirmed set: no extra check; bare digits are not SSN-shaped.
+    assert leftover_reason(["078051120"], replaced, 6,
+                           confirmed_ssns=frozenset()) is None

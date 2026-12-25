@@ -53,7 +53,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
+from typing import AbstractSet, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 import pymupdf
 
@@ -154,7 +154,8 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
         document.close()
 
     _verify(target, result.replacements, scrubber.settings.min_digits,
-            scrubber.left_inside, scrubber.left_ssns)
+            scrubber.left_inside, scrubber.left_ssns,
+            confirmed_ssns=scrubber.confirmed_ssns)
     return result
 
 
@@ -514,7 +515,8 @@ def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
 # ---------------------------------------------------------------------------
 
 def _verify(target: Path, replacements: List[Replacement], min_digits: int,
-            left_inside: Iterable[str] = (), left_ssns: Iterable[str] = ()) -> None:
+            left_inside: Iterable[str] = (), left_ssns: Iterable[str] = (),
+            confirmed_ssns: AbstractSet[str] = frozenset()) -> None:
     """Re-read the saved PDF; fail if anything sensitive is still readable.
 
     Reads page text, form fields, comments (text, author, subject), link
@@ -547,7 +549,8 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int,
         return [blank(s) for s in strings] if numbers else None
 
     reason = leftover_reason(strings, replacements, min_digits,
-                             blanked({*left_inside, *left_ssns}), blanked(set(left_ssns)))
+                             blanked({*left_inside, *left_ssns}), blanked(set(left_ssns)),
+                             confirmed_ssns=confirmed_ssns)
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")

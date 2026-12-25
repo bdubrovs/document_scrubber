@@ -272,7 +272,8 @@ def verify_output(target: Path, replacements: List[Replacement], scrubber: TextS
             strings, without = xml_strings(data, blank)
             without_ssns = xml_strings(data, blank_ssns)[1] if left_ssns else None
             reason = leftover_reason(strings, replacements, scrubber.settings.min_digits,
-                                     without, without_ssns)
+                                     without, without_ssns,
+                                     confirmed_ssns=scrubber.confirmed_ssns)
             if reason:
                 failure = f"safety check failed: {reason} in {name}; output not written"
                 break
