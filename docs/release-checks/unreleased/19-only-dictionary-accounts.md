@@ -1,7 +1,7 @@
 ---
 pr: 19
 title: Replace only accounts in the dictionary, list the others
-commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087, 73a57f3, 47b4ed2, b9b97c5, 98555dd, 2cf2bd4, a7954da, 2999255, c0c8818, a606fbb, c0003cf, da707b8, 2efb199, b21fc63, 826801c, caa3d82, a6a6467, 8145c72]
+commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087, 73a57f3, 47b4ed2, b9b97c5, 98555dd, 2cf2bd4, a7954da, 2999255, c0c8818, a606fbb, c0003cf, da707b8, 2efb199, b21fc63, 826801c, caa3d82, a6a6467, 8145c72, c4737c4]
 areas: [scrubber/run.py, scrubber/scrub.py, scrubber/suspects.py, scrubber/report.py, scrubber/dictionary.py, scrubber/detectors.py, scrubber/safety.py, scrubber/cli.py, scrubber/ui.py, scrubber/ui_static, scrubber/handlers/office_zip.py, scrubber/handlers/word_handler.py, scrubber/handlers/excel_handler.py, scrubber/handlers/pdf_handler.py, README.md, settings.example.ini, accounts.template.xlsx]
 resolves: []
 ---
@@ -60,7 +60,7 @@ resolves: []
 ## Known limits
 - Older checks that expect a new account to be replaced or added to the dictionary no longer apply as written. The files for PR 1, 4, 5, 7, 9, 17 and 18 say which, and what to expect instead.
 - A dictionary account written as an amount (`$44332211`, `44332211.50`) or glued to letters (`Stmt44332211`) is listed, never replaced. A real amount with the same digits as an account is listed too.
-- A dictionary account with thousands separators (`44,332,211`) and no account word before it, or run straight into an amount (`$1,250.004433 2211`), is neither replaced nor listed.
+- A dictionary account with thousands separators (`44,332,211`) or another unusual sign between its groups (`4433/2211`) and no account word before it, or run straight into an amount (`$1,250.004433 2211`), is neither replaced nor listed.
 - A labelled number written like an amount (`SSN 123,456,789`, `Account $87654321`), a date or a phone is not listed.
 - An amount of 6 or more digits before the decimal point, with no currency sign or thousands separator, is listed when an account word is before it.
 - On a PDF page only a heading that names the number itself counts, so numbers under "SSN / Phone" in a PDF table are listed as unsure or likely, not as possible SSNs.
