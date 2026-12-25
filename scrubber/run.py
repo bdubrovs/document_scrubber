@@ -20,7 +20,10 @@ DATA FLOW
 
 KEY RULES
     * A run only reads the dictionary: only accounts already in it are
-      replaced, and it is never changed, backed up or locked. Every other
+      replaced, and it is never changed, backed up or locked (accounts a
+      person approves on the page are added by confirm.py, before the run
+      that replaces them). SSNs approved there come in as confirmed_ssns and
+      are replaced in this run only; nothing saves them. Every other
       number that looks like an account is left readable and listed, and
       likely ones give exit code 3 so a script notices too.
     * Original files are never written to. The run refuses to start if an
