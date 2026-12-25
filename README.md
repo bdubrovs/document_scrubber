@@ -103,10 +103,20 @@ Your browser opens a page where you can:
    setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
 3. Choose this run's account-number mode and whether to show original numbers.
-4. Click **Scrub**. A warning and the
-   [suspected account numbers](#suspected-account-numbers) come first, then
-   each file's results: replacements (masked), warnings and a **Download
-   scrubbed copy** link. The scrubbed copies are also saved in the output
+4. Click **Scrub**. A warning about numbers still readable in the copies comes
+   first and shows on every tab. Below it, a run of several files has:
+   - an **Overview** tab: a table of the files, those that failed, were skipped
+     or have warnings first, with each one's counts and download link; then the
+     [suspected account numbers](#suspected-account-numbers) of the whole run.
+   - a **tab for each file**, in a list at the side: its replacements (masked),
+     warnings and a **Download scrubbed copy** link.
+
+   One file by itself shows without tabs. A number that was replaced several
+   times is one row, with how often and where; past five places, click
+   **more places** for the rest. Rows marked **look-alike** are different
+   numbers whose visible digits are the same.
+
+   The scrubbed copies are also saved in the output
    folder, exactly as the command line saves them. The page shows suspected
    numbers masked and doesn't write the Excel list. To get their full numbers, tick
    **Show original numbers in the results**, or run the command line on the same
@@ -565,7 +575,8 @@ accounts are listed and left alone, ID consistency across files and runs, two ru
 whole session on the page.
 
 `tests/test_browser.py` uses the page in real browsers: choosing files,
-downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
+moving between the results' tabs, downloading, changing settings from the
+keyboard, stopping it with Ctrl+C. It is
 skipped unless you name the browsers. To run it in the Chrome you already have
 (`msedge` works too; `firefox` and `webkit` need
 `python -m playwright install firefox webkit` first):
