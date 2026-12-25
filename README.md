@@ -518,13 +518,13 @@ with the reason and where it is:
 
 ### On the page
 
-Each row shows the number (masked if you unticked the checkbox), what it looks like and one place. Click the
+Each row shows the number (masked if you unticked the checkbox), its type and one place. Click the
 place to see why it is listed and everywhere else it is. Then click:
 
 | Button | What **Scrub again** will do |
 |---|---|
 | **Approve** | Treat it as what it looks like: add the account to the dictionary, or replace the SSN |
-| **Change to SSN** / **Change to account** | Treat it as the other one. Only shown where the number could be both |
+| **Change to SSN** / **Change to account** | Treat it as the other one. **Change to SSN** is there for every plain number of 7 to 9 digits (an SSN stored as a number loses its leading zeros) |
 | **Deny** | Nothing: it stays readable, and moves to **Denied** below the list |
 
 Nothing changes until you click **Scrub again**. Until then the row stays where it is,

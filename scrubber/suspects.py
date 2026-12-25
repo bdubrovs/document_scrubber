@@ -35,9 +35,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
-from scrubber.detectors import account_chars, account_key, ssn_to_confirm
+from scrubber.detectors import account_chars, account_key, has_letters, ssn_to_confirm
 
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
@@ -52,6 +52,10 @@ GROUPS: Tuple[str, ...] = ("likely", "possible_ssn", "unsure")
 # How many (file, location) pairs are stored per Suspect. Additional sightings
 # still increment count so the caller can show "... and N more places".
 MAX_PLACES: int = 20
+
+# Reasons that say the number may be only a part of the real one: letters
+# before it, a known account inside it, or an unclear start or end.
+MAYBE_A_PART: FrozenSet[str] = frozenset({"contains", "after_letters", "unclear", "unlabelled_letters"})
 
 # Human-readable note for each reason, shown in the suspect list.
 REASON_TEXT: Dict[str, str] = {
@@ -231,6 +235,14 @@ def collect_suspects(
         # ssn_elsewhere is a SURE_SSN_REASONS code, so try again with the
         # longest form seen and labelled=True if the loop didn't find one.
         if not s.ssn:
+            s.ssn = ssn_to_confirm(s.number, True)
+
+    # A person may know that a number is an SSN although nothing says so: any
+    # plain one of 7 to 9 digits can be made one on the page (7 or 8: a cell
+    # dropped its leading zeros). It is only offered; no reason changes. Not
+    # when it may be just a part of something longer.
+    for s in suspects.values():
+        if not s.ssn and s.reason not in MAYBE_A_PART and not has_letters(s.number):
             s.ssn = ssn_to_confirm(s.number, True)
 
     # Sort: by group index first, then by reason rank within unsure only.

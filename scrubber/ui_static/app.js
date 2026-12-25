@@ -268,6 +268,9 @@ function showResults(result) {
 // The groups of suspected numbers, in the order they are shown.
 const SUSPECT_GROUPS = [["likely", "Likely accounts"], ["possible_ssn", "Possible SSNs"], ["unsure", "Unsure"]];
 
+// What the numbers of each group look like.
+const TYPES = { likely: "account", possible_ssn: "SSN", unsure: "account" };
+
 // What a row says once it is decided.
 const DECIDED = { account: "Will be added as an account", ssn: "Will be hidden as an SSN", denied: "Denied, stays readable" };
 
@@ -292,7 +295,7 @@ function button(text, label, onClick, className) {
 function suspectTable() {
   const table = el("table");
   const header = el("tr");
-  ["Number", "Looks like", "Where", "Decision"].forEach((h) => header.append(el("th", h)));
+  ["Number", "Type", "Where", "Decision"].forEach((h) => header.append(el("th", h)));
   table.append(header);
   return table;
 }
@@ -303,7 +306,7 @@ function suspectTable() {
 // The server sends only the first items of a very long group, so say how many
 // more there are.
 function renderSuspects(result) {
-  const rows = [];  // {item, group, decision, folded, row, cell} for every number shown
+  const rows = [];  // {item, group, decision, folded, row, cell, type} for every number shown
   if (!result.denied.length && !SUSPECT_GROUPS.some(([key]) => result.suspects[key].total)) return;
   const oneFile = result.files.length === 1;
   const box = el("div", null, "suspects");
@@ -347,6 +350,8 @@ function renderSuspects(result) {
     const next = rows.find((r) => r !== entry && r.row.parentNode === table && r.item.pick > item.pick);
     table.insertBefore(row, next ? next.row : null);
     cell.replaceChildren();
+    // What it looks like, or what it was approved as or changed to.
+    entry.type.textContent = { account: "account", ssn: "SSN" }[decision] || TYPES[group.key];
     const about = `${item.number}, ${placeText(item.places[0], oneFile)}`;
     const add = (text, label, choice, className) =>
       cell.append(button(text, label, () => { if (!running && !tooSoon()) decide(entry, choice); }, className));
@@ -430,13 +435,13 @@ function suspectRow(item, group, oneFile, decision) {
   if (item.twin) {
     where.append(el("p", "Another number here looks the same. To tell them apart, tick “Show original numbers” and scrub again."));
   }
-  const type = { likely: "account", possible_ssn: "SSN", unsure: "account" }[group.key];
   const cell = el("div", null, "decision");
   const last = el("td");
   last.append(cell);
-  row.append(el("td", item.number, "num"), el("td", type), where, last);
+  const type = el("td");  // place() fills it in
+  row.append(el("td", item.number, "num"), type, where, last);
   // folded: it came denied from the server, so it sits in the folded list.
-  return { item, group, decision, folded: decision === "denied", row, cell };
+  return { item, group, decision, folded: decision === "denied", row, cell, type };
 }
 
 // Send the same files again with every decision, and show the new results.

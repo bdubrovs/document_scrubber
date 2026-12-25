@@ -423,7 +423,7 @@ def test_decide_on_the_page(corpus, server, tab):
     again = tab.locator(".suspects button.primary")
     assert again.inner_text() == "Scrub again" and again.is_disabled()
     assert tab.get_by_role("button", name="Undo").count() == 0 and tab.locator(".denied").is_hidden()
-    assert names_in(row_of(tab, "321")) == ["Approve", "Deny"]
+    assert names_in(row_of(tab, "321")) == ["Approve", "Change to SSN", "Deny"]
     assert names_in(row_of(tab, "890")) == ["Approve", "Change to SSN", "Deny"]
     assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
 
@@ -553,7 +553,7 @@ def test_approve_an_unsure_number(corpus, server, tab):
     show_list(corpus, tab)
     before = read_dictionary(corpus.root / "accounts.xlsx")
     assert tab.locator("h4", has_text="Unsure (1)").is_visible()
-    assert names_in(row_of(tab, "766")) == ["Approve", "Deny"]
+    assert names_in(row_of(tab, "766")) == ["Approve", "Change to SSN", "Deny"]
     assert row_of(tab, "766").locator("td").nth(1).inner_text() == "account"
     row_of(tab, "766").locator("button", has_text="Approve").click()
     assert "Will be added as an account" in row_of(tab, "766").inner_text()
@@ -566,6 +566,30 @@ def test_approve_an_unsure_number(corpus, server, tab):
     assert number == "99887766" and f"*****766 is {new_id}." in said.inner_text()
     assert (corpus.out / "listed.csv").read_text() == LISTED.replace("99887766", new_id)
     assert tab.locator("h4", has_text="Unsure").is_hidden()
+
+
+# Scenario: an 8-digit account is really an SSN that lost its leading zero:
+# click Change to SSN, take it back, click it again, then scrub again.
+# Protects: the type column follows the click; the number is replaced as an
+# SSN and isn't added to the dictionary; the others stay.
+# A failure means a number's type can't be changed on the page, or an SSN is
+# saved in the dictionary.
+def test_change_a_short_account_to_ssn(corpus, server, tab):
+    show_list(corpus, tab)
+    before = (corpus.root / "accounts.xlsx").read_bytes()
+    row = row_of(tab, "321")
+    kind = row.locator("td").nth(1)
+    assert kind.inner_text() == "account"
+    for name, shown in (("Change to SSN", "SSN"), ("Undo", "account"), ("Change to SSN", "SSN")):
+        row.locator("button", has_text=name).click()
+        assert kind.inner_text() == shown
+        tab.wait_for_timeout(PAUSE)
+    again = tab.locator(".suspects button.primary")
+    assert again.inner_text() == "Scrub again: hide 1 SSN"
+    again.click()
+    tab.locator("#confirmed p", has_text="1 SSN replaced").wait_for(timeout=60_000)
+    assert (corpus.out / "listed.csv").read_text() == LISTED.replace("87654321", "XXX-XX-XXXX")
+    assert (corpus.root / "accounts.xlsx").read_bytes() == before
 
 
 def make_listed(path):

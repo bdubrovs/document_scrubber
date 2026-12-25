@@ -115,7 +115,7 @@ def test_page_shows_suspects():
     assert run.index("clearResults();") < run.index("limitProblem(chosen)")
     assert show.index("clearResults();") < show.index("if (result.error)")
     assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
-    assert '["Number", "Looks like", "Where", "Decision"]' in show and "more, also still readable" in show
+    assert '["Number", "Type", "Where", "Decision"]' in show and "more, also still readable" in show
     assert "Nothing changes until you click Scrub again." in show
     assert ".review" not in text("app.css") and "file.review" not in js
 

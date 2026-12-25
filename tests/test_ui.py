@@ -310,13 +310,13 @@ def test_upload_and_run(page):
         {"number": "*****432", "why": "long number with no label",
          "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}],
          "pick": 1,
-         "group": "unsure", "account": True, "ssn": False, "twin": False}]}
+         "group": "unsure", "account": True, "ssn": True, "twin": False}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
     assert data["suspects"]["likely"] == {"total": 1, "items": [
         {"number": "*****677", "why": "under an account heading",
          "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}],
          "pick": 0,
-         "group": "likely", "account": True, "ssn": False, "twin": False}]}
+         "group": "likely", "account": True, "ssn": True, "twin": False}]}
     assert "123-45-6789" not in json.dumps(data)
     assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
@@ -363,7 +363,7 @@ def test_suspects_in_results(page):
             "pick": 1, "group": "possible_ssn", "account": True, "ssn": True, "twin": False}]},
         "unsure": {"total": 1, "items": [{
             "number": "*****766", "why": "long number with no label", "places": where[2:],
-            "pick": 2, "group": "unsure", "account": True, "ssn": False, "twin": False}]}}
+            "pick": 2, "group": "unsure", "account": True, "ssn": True, "twin": False}]}}
     assert data["denied"] == [] and data["confirmed"] is None
     for number in ("AB7654321", "7654321", "234567890", "99887766"):
         assert number not in readable_text(data), number
@@ -1358,6 +1358,19 @@ def test_confirm_ssn(listed):
     assert not list(listed.root.glob("accounts.backup-*"))
 
 
+# Scenario: an 8-digit number under an account heading is changed to an SSN.
+# Protects: it is replaced as one and never added to the dictionary; the
+# other numbers stay.
+# A failure means "Change to SSN" does nothing, or saves an SSN.
+def test_account_changed_to_ssn(listed):
+    before = listed.dictionary.read_bytes()
+    status, data = listed.confirm(ssns=[ACCOUNT])
+    assert status == 200 and data["confirmed"]["ssns"] == 1 and data["confirmed"]["accounts"] == []
+    assert copy_text(listed) == ("Account Number,Note\nXXX-XX-XXXX,234567890\n,phone XXX-XX-XXXX x\n"
+                                 ",ref 99887766\n")
+    assert listed.dictionary.read_bytes() == before
+
+
 # Scenario: an SSN is approved, and an account in a second round.
 # Protects: the SSN stays replaced, although only the account was sent.
 # A failure means the second click writes the SSN back into the copy.
@@ -1471,7 +1484,7 @@ def data_pick(page, number):
 # Protects: 400, nothing is added, no copy is made, the uploads are deleted.
 # A failure means a broken request changes the dictionary.
 @pytest.mark.parametrize("choice", [
-    {"accounts": [999]}, {"accounts": ["0"]}, {"ssns": [ACCOUNT]}, {"denied": [ACCOUNT]},
+    {"accounts": [999]}, {"accounts": ["0"]}, {"ssns": [LONG + 1]}, {"denied": [ACCOUNT]},
     {}, {"accounts": [ACCOUNT], "denied": [ACCOUNT]}])
 def test_confirm_refuses_bad_choices(listed, monkeypatch, choice):
     monkeypatch.setattr(ui, "run_scrub", lambda *a, **k: pytest.fail("must not scrub"))

@@ -256,12 +256,12 @@ def test_what_can_be_approved(tmp_path, make_settings):
     # suggested IDs start from ACCT2 each time (ACCT1 is taken).
     # -----------------------------------------------------------
 
-    # Row 1: "Account 44556677" — an 8-digit account label; not an SSN.
+    # Row 1: "Account 44556677" — an 8-digit account; a person can still say it is an SSN.
     suspects = run_one("Account 44556677")
     assert len(suspects) == 1, suspects
     s = suspects[0]
     assert s.can_be_account, f"Account flag wrong: reason={s.reason!r}, suggested_id={s.suggested_id!r}"
-    assert not s.ssn, f"SSN flag wrong: {s.ssn!r}"
+    assert s.ssn == "044556677", f"SSN value wrong: {s.ssn!r}"
 
     # Row 2: "Account 234567890" — 9-digit valid SSN and account.
     suspects = run_one("Account 234567890")
@@ -308,6 +308,24 @@ def test_what_can_be_approved(tmp_path, make_settings):
     assert s.reason == "contains", f"Expected reason 'contains', got {s.reason!r}"
     assert not s.can_be_account, f"Account flag wrong for contains: {s.suggested_id!r}"
     assert not s.ssn, f"SSN should be empty for contains, got {s.ssn!r}"
+
+
+# Scenario: labelled accounts of 6 to 10 digits, one with a letter, and one
+# after letters that may belong to it.
+# Protects: every plain number of 7 to 9 digits can be made an SSN, also one
+# that isn't a valid SSN by the usual rules; the others can't, since the
+# scrubber couldn't replace them as one. Each stays listed as an account.
+# A failure means the page has no way to say that a number is an SSN, or
+# offers it where Scrub again would do nothing or cut a longer number.
+@pytest.mark.parametrize("text, ssn", [
+    ("Account 765432", ""), ("Account 7654321", "007654321"), ("Account 87654321", "087654321"),
+    ("Account 912345678", "912345678"), ("Account 9876543210", ""), ("Account A7654321", ""),
+    ("Account AB 7654321", "")])
+def test_plain_numbers_can_be_made_an_ssn(tmp_path, make_settings, text, ssn):
+    source = tmp_path / "input.csv"
+    source.write_text(text, encoding="utf-8")
+    [suspect] = run_scrub([source], make_settings()).suspects
+    assert suspect.ssn == ssn and suspect.group == "likely"
 
 
 # Scenario: a number that is already an account in the dictionary stands
