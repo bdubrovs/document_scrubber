@@ -24,8 +24,8 @@ resolves: [RC-19-06]
   **Expected:** the first click says beside the button that it is open in Excel, and the decisions stay. The second works.
 - [ ] **RC-21-03** · verify: manual · areas: page
   **What:** the buttons work in Safari, also without a mouse.
-  **How:** in Safari, scrub a file with several suspected numbers. Approve, Undo, Deny, Scrub again and download. Do it again with only the keyboard.
-  **Expected:** every step works, and the focus moves to the next button.
+  **How:** in Safari, scrub a file with several suspected numbers. Approve, Undo, Deny, Undo, Deny, Scrub again and download. Do it again with only the keyboard.
+  **Expected:** every step works. After each decision the row stays in place with Undo beside it, and the focus is on Undo.
 - [ ] **RC-21-04** · verify: manual · areas: ssn, page
   **What:** an SSN and an account approved one after the other are both hidden.
   **How:** in a file with a 9-digit SSN without a label and a new account, approve the SSN and scrub again. Then approve the account and scrub again.

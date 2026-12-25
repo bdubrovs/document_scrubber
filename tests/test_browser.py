@@ -415,8 +415,8 @@ def focused(tab):
 # Scenario: decide every listed number with the keyboard, taking one decision
 # back, then scrub again.
 # Protects: nothing is decided in advance; each button does what it says and
-# the focus goes to the next step; the main button counts the decisions;
-# afterwards the page names the new ID, the copy and dictionary match, and the
+# the focus stays in its row; Undo is there after Deny too; the main button
+# counts the decisions; afterwards the page names the new ID, the copy and dictionary match, and the
 # denied number is folded away but still there.
 # A failure means numbers can't be approved in this browser or without a
 # mouse, or another number is added than the one chosen.
@@ -444,8 +444,13 @@ def test_decide_on_the_page(corpus, server, tab):
     press("890", "Change to SSN")
     assert "Will be hidden as an SSN" in row_of(tab, "890").inner_text()
     press("901", "Deny")
-    assert focused(tab) == "Denied (1): still readable in the copies"  # none left in its group
-    assert row_of(tab, "901").is_hidden() and tab.locator("h4", has_text="Possible SSNs").is_hidden()
+    # It stays where it was, with Undo in reach, until Scrub again.
+    assert "Denied, stays readable" in row_of(tab, "901").inner_text() and names_in(row_of(tab, "901")) == ["Undo"]
+    assert focused(tab) == "Undo ******901, row 4, column A (Note)"
+    assert tab.locator("h4", has_text="Possible SSNs (1)").is_visible() and tab.locator(".denied").is_hidden()
+    press("901", "Undo")
+    assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
+    press("901", "Deny")
     assert again.inner_text() == "Scrub again: add 1 account, hide 1 SSN"
 
     before = read_dictionary(corpus.root / "accounts.xlsx")
@@ -459,12 +464,15 @@ def test_decide_on_the_page(corpus, server, tab):
         f"Note\nAccount {new_id}\nAccount XXX-XX-XXXX\n345678901\nref 99887766\n")
     assert tab.evaluate("document.activeElement.id") == "confirmed"
 
-    # The denied one is still denied, and can be taken back.
+    # The denied one is still denied, now folded away, and can be taken back.
+    assert row_of(tab, "901").is_hidden() and tab.locator("h4", has_text="Possible SSNs").is_hidden()
+    assert tab.locator(".denied summary").first.inner_text() == "Denied (1): still readable in the copies"
     tab.click(".denied summary")
     tab.wait_for_timeout(PAUSE)  # scrubbing again can take less than that
     row_of(tab, "901").locator("button", has_text="Undo").click()
     assert tab.locator("h4", has_text="Possible SSNs (1)").is_visible()
     assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
+    assert tab.locator(".denied").is_hidden()
     assert leaks(tab.content(), ["87654321", "234-56-7890", "345-67-8901", "99887766"]) == []
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
 
@@ -565,7 +573,8 @@ def test_approve_in_every_type_of_file(corpus, server, tab, kind):
 
 # Scenario: double-click Approve, then double-click Deny on the first of two
 # numbers in one group.
-# Protects: the second click doesn't press Undo, or the row that moved up.
+# Protects: the second click doesn't press the Undo that takes the button's place,
+# and the row below is left alone.
 # A failure means a double click undoes itself or decides another number.
 def test_double_click_decides_one_row(corpus, server, tab):
     show_list(corpus, tab)
@@ -575,7 +584,7 @@ def test_double_click_decides_one_row(corpus, server, tab):
     row_of(tab, "321").locator("button", has_text="Undo").click()
     tab.wait_for_timeout(PAUSE)
     row_of(tab, "321").locator("button", has_text="Deny").dblclick()
-    assert tab.locator(".denied summary").first.inner_text().startswith("Denied (1)")
+    assert names_in(row_of(tab, "321")) == ["Undo"]
     assert names_in(row_of(tab, "890")) == ["Approve", "Change to SSN", "Deny"]
 
 

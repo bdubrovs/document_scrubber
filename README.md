@@ -527,13 +527,14 @@ place to see why it is listed and where else it is. Then click:
 | **Change to SSN** / **Change to account** | Treat it as the other one. Only shown where the number could be both |
 | **Deny** | Nothing: it stays readable, and moves to **Denied** below the list |
 
-Nothing changes until you click **Scrub again**; until then **Undo** takes a
-decision back. It scrubs the same files again and says which IDs the accounts got.
+Nothing changes until you click **Scrub again**. Until then the row stays where it is,
+and **Undo** beside it takes the decision back, also after **Deny**. **Scrub again** scrubs the same files again and says which IDs the accounts got.
 
 - **Approved accounts** are saved in the dictionary, so every later run replaces
   them too. **Approved SSNs** are never saved: they are replaced in these files, and
   a new **Scrub** lists them again.
-- **Denied numbers** stay denied while you scrub the same files again. A new
+- **Denied numbers** stay denied while you scrub the same files again. To take one
+  back after that, open **Denied** below the list and click **Undo**. A new
   **Scrub** forgets it and lists them again. Denied SSNs and accounts are still
   readable in the copies.
 - **No Approve button** means the number can't be added as it stands, for

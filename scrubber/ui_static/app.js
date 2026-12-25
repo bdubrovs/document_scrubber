@@ -269,10 +269,10 @@ function showResults(result) {
 const SUSPECT_GROUPS = [["likely", "Likely accounts"], ["possible_ssn", "Possible SSNs"], ["unsure", "Unsure"]];
 
 // What a row says once it is decided.
-const DECIDED = { account: "Will be added as an account", ssn: "Will be hidden as an SSN", denied: "Denied" };
+const DECIDED = { account: "Will be added as an account", ssn: "Will be hidden as an SSN", denied: "Denied, stays readable" };
 
 // Whether this click comes right after another one in the list. The first
-// click of a double click puts Undo, or the next row, under the pointer; the
+// click of a double click puts Undo, or another button, under the pointer; the
 // second must not press it. The same goes for a key that is held down.
 function tooSoon() {
   const now = performance.now();
@@ -297,12 +297,13 @@ function suspectTable() {
   return table;
 }
 
-// Draw the list: one table per group, and the denied numbers folded away below.
+// Draw the list: one table per group. A number denied now stays in its row with
+// Undo beside it; those denied before the last Scrub again are folded away below.
 // Each row is built once and later only moved, so what was opened stays open.
 // The server sends only the first items of a very long group, so say how many
 // more there are.
 function renderSuspects(result) {
-  const rows = [];  // {item, decision, row, cell, group} for every number shown
+  const rows = [];  // {item, group, decision, folded, row, cell} for every number shown
   if (!result.denied.length && !SUSPECT_GROUPS.some(([key]) => result.suspects[key].total)) return;
   const oneFile = result.files.length === 1;
   const box = el("div", null, "suspects");
@@ -341,7 +342,7 @@ function renderSuspects(result) {
   // Put a row where its decision says, with the buttons that fit.
   function place(entry) {
     const { item, group, decision, row, cell } = entry;
-    const table = decision === "denied" ? deniedTable : group.table;
+    const table = entry.folded ? deniedTable : group.table;
     const next = rows.find((r) => r !== entry && r.row.parentNode === table && r.item.pick > item.pick);
     table.insertBefore(row, next ? next.row : null);
     cell.replaceChildren();
@@ -364,30 +365,29 @@ function renderSuspects(result) {
     add("Deny", `Deny ${about}`, "denied");
   }
 
-  // Carry out a click, say what it did, and move the focus to the next step.
+  // Carry out a click, say what it did, and keep the focus in the row: on Undo,
+  // or on its first button after an Undo. Undo also takes a row out of the fold.
   function decide(entry, choice) {
-    // Before the row moves: the next one in its group that is still open.
-    const next = rows.find((r) => r.group === entry.group && !r.decision && r.item.pick > entry.item.pick);
     entry.decision = choice;
+    entry.folded = false;
     place(entry);
     update();
     problem.hidden = true;
     status.textContent = `${entry.item.number}: ${choice ? DECIDED[choice].toLowerCase().replace("ssn", "SSN") : "undecided"}.`;
-    if (choice !== "denied") entry.cell.querySelector("button").focus();
-    else if (next) next.cell.querySelector("button").focus();
-    else deniedTitle.focus();
+    entry.cell.querySelector("button").focus();
   }
 
   // Bring the headings, the denied line and the main button up to date.
   function update() {
     const count = (choice) => rows.filter((r) => r.decision === choice).length;
     for (const group of groups) {
-      const open = group.total - rows.filter((r) => r.group === group && r.decision === "denied").length;
-      group.heading.textContent = `${group.title} (${open})`;
-      group.part.hidden = open === 0;
+      const listed = group.total - rows.filter((r) => r.group === group && r.folded).length;
+      group.heading.textContent = `${group.title} (${listed})`;
+      group.part.hidden = listed === 0;
     }
-    denied.hidden = count("denied") === 0;
-    deniedTitle.textContent = `Denied (${count("denied")}): still readable in the copies`;
+    const folded = rows.filter((r) => r.folded).length;
+    denied.hidden = folded === 0;
+    deniedTitle.textContent = `Denied (${folded}): still readable in the copies`;
     const parts = [];
     if (count("account")) parts.push(`add ${plural(count("account"), "account")}`);
     if (count("ssn")) parts.push(`hide ${plural(count("ssn"), "SSN")}`);
@@ -429,7 +429,8 @@ function suspectRow(item, group, oneFile, decision) {
   const last = el("td");
   last.append(cell);
   row.append(el("td", item.number, "num"), el("td", type), where, last);
-  return { item, group, decision, row, cell };
+  // folded: it came denied from the server, so it sits in the folded list.
+  return { item, group, decision, folded: decision === "denied", row, cell };
 }
 
 // Send the same files again with every decision, and show the new results.
