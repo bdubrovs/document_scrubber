@@ -6,6 +6,12 @@
   file with that ID, ask for a run with the ID -> show the results: a warning
   and one list of suspected numbers still readable, then each file.
 
+  In that list the person approves, changes or denies each number. Nothing is
+  sent until Scrub again: it uploads the same files as a new batch, then sends
+  the decisions as positions in the list (never numbers) with the run's ID.
+  The answer replaces the results. Decisions that aren't sent are only on the
+  page and can be undone.
+
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
   fields changed on the page are sent, so an edit made to the file in a text
@@ -24,6 +30,8 @@ let chosen = [];      // File objects the user picked
 let running = false;
 let loading = 0;      // settings requests still waiting for their answer
 let limits = null;    // the server's upload limits, from /api/settings
+let lastFiles = [];   // the files of the results shown, to scrub them again
+let lastDecision = -Infinity;  // when a button in the list was last clicked, see tooSoon()
 
 // ---------------------------------------------------------------- helpers
 function el(tag, text, className) {
@@ -130,9 +138,31 @@ function setUpDrop() {
 }
 
 // -------------------------------------------------------------------- run
+// Start a batch and upload these files into it; returns the batch's ID.
+async function sendFiles(files, progress) {
+  const { batch } = await api("/api/clear", { method: "POST" });
+  for (let i = 0; i < files.length; i++) {
+    progress.textContent = `Sending file ${i + 1} of ${files.length}…`;
+    try {
+      await api(`/api/upload?name=${encodeURIComponent(files[i].name)}&batch=${encodeURIComponent(batch)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: files[i],
+      });
+    } catch (error) {
+      // A TypeError: the browser couldn't read the file or reach the server.
+      if (!(error instanceof TypeError)) throw error;
+      throw new Error(`Couldn't send ${files[i].name}. It may have been changed, moved or deleted since ` +
+        "you chose it, or the scrubber was stopped. Choose the file again.");
+    }
+  }
+  return batch;
+}
+
 async function scrub() {
   if (running || loading > 0 || chosen.length === 0) return;
   clearResults();
+  lastFiles = [];
   const problem = limitProblem(chosen);
   if (problem) {
     $("results-section").hidden = false;
@@ -144,15 +174,7 @@ async function scrub() {
   renderChosen();
   const progress = $("progress");
   try {
-    const { batch } = await api("/api/clear", { method: "POST" });
-    for (let i = 0; i < chosen.length; i++) {
-      progress.textContent = `Sending file ${i + 1} of ${chosen.length}…`;
-      await api(`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/octet-stream" },
-        body: chosen[i],
-      });
-    }
+    const batch = await sendFiles(chosen, progress);
     progress.textContent = "Scrubbing…";
     // No mode is chosen while the settings file has a mistake: send none, and
     // the server uses the file's own, or names the mistake.
@@ -168,7 +190,10 @@ async function scrub() {
       body: JSON.stringify(options),
     });
     showResults(result);
-    if (!result.error) chosen = [];  // keep the files if nothing was done
+    if (!result.error) {  // keep the files chosen if nothing was done
+      lastFiles = chosen;
+      chosen = [];
+    }
     progress.textContent = result.error ? "" : "Done.";
   } catch (error) {
     $("results-section").hidden = false;
@@ -188,7 +213,7 @@ function clearResults() {
   $("results-section").hidden = true;
   $("run-error").hidden = true;
   $("readable").hidden = true;
-  for (const id of ["suspects", "results", "summary"]) $(id).replaceChildren();
+  for (const id of ["confirmed", "suspects", "results", "summary"]) $(id).replaceChildren();
   $("progress").textContent = "";
 }
 
@@ -218,40 +243,227 @@ function showResults(result) {
   summary.replaceChildren(el("span", parts.join(" · ") + ". "));
   summary.append(el("span", `Saved in ${result.output_folder}.`));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
-  renderSuspects(result.suspects);
+  if (result.confirmed) showConfirmed(result.confirmed);
+  renderSuspects(result);
 }
 
 // The groups of suspected numbers, in the order they are shown.
 const SUSPECT_GROUPS = [["likely", "Likely accounts"], ["possible_ssn", "Possible SSNs"], ["unsure", "Unsure"]];
 
-// Draw one table per group that has numbers. suspects: {group: {total, items}};
-// the server sends only the first items of a very long group, so say how many
+// What a row says once it is decided.
+const DECIDED = { account: "Will be added as an account", ssn: "Will be hidden as an SSN", denied: "Denied" };
+
+// Whether this click comes right after another one in the list. The first
+// click of a double click puts Undo, or the next row, under the pointer; the
+// second must not press it. The same goes for a key that is held down.
+function tooSoon() {
+  const now = performance.now();
+  const soon = now - lastDecision < 400;
+  lastDecision = now;
+  return soon;
+}
+
+function button(text, label, onClick, className) {
+  const node = el("button", text, className);
+  node.type = "button";
+  if (label) node.setAttribute("aria-label", label);
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+function suspectTable() {
+  const table = el("table");
+  const header = el("tr");
+  ["Number", "Looks like", "Where", "Decision"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+  return table;
+}
+
+// Draw the list: one table per group, and the denied numbers folded away below.
+// Each row is built once and later only moved, so what was opened stays open.
+// The server sends only the first items of a very long group, so say how many
 // more there are.
-function renderSuspects(suspects) {
-  const groups = SUSPECT_GROUPS.filter(([key]) => suspects[key].total > 0);
-  if (!groups.length) return;
+function renderSuspects(result) {
+  const rows = [];  // {item, decision, row, cell, group} for every number shown
+  if (!result.denied.length && !SUSPECT_GROUPS.some(([key]) => result.suspects[key].total)) return;
+  const oneFile = result.files.length === 1;
   const box = el("div", null, "suspects");
-  box.append(el("h3", "Suspected account numbers: not replaced"),
-             el("p", "If any is an account number, add it to the dictionary and scrub again. " +
-                     "Never add an SSN to the dictionary: it isn't an account."));
-  for (const [key, title] of groups) {
-    const { total, items } = suspects[key];
-    box.append(el("h4", `${title} (${total})`));
-    const table = el("table");
-    const header = el("tr");
-    ["Number", "Why", "Where"].forEach((h) => header.append(el("th", h)));
-    table.append(header);
-    for (const item of items) {
-      let where = item.places.map((p) => `${p.file}: ${p.where}`).join("; ");
-      if (item.more_places) where += ` (+${plural(item.more_places, "more place")})`;
-      const row = el("tr");
-      row.append(el("td", item.number, "num"), el("td", item.why), el("td", where));
-      table.append(row);
-    }
-    box.append(table);
-    if (total > items.length) box.append(el("p", `…and ${total - items.length} more, also still readable`));
+  box.append(el("h3", "Suspected numbers: not replaced"), el("p", "Nothing changes until you click Scrub again."));
+
+  const groups = SUSPECT_GROUPS.map(([key, title]) => {
+    const { total, items } = result.suspects[key];
+    const group = { key, title, total, part: el("div"), heading: el("h4"), table: suspectTable() };
+    group.part.append(group.heading, group.table);
+    if (total > items.length) group.part.append(el("p", `…and ${total - items.length} more, also still readable`));
+    box.append(group.part);
+    items.forEach((item) => rows.push(suspectRow(item, group, oneFile, null)));
+    return group;
+  });
+  const denied = el("details", null, "denied");
+  const deniedTitle = el("summary");
+  const deniedTable = suspectTable();
+  denied.append(deniedTitle, deniedTable);
+  for (const item of result.denied) {
+    const group = groups.find((g) => g.key === item.group);
+    group.total++;  // the server counts only the others
+    rows.push(suspectRow(item, group, oneFile, "denied"));
   }
+  rows.sort((a, b) => a.item.pick - b.item.pick);
+
+  const again = button("", null, () => confirmDecisions(result.run, rows, box, again, status, problem, update), "primary");
+  const status = el("span");
+  status.setAttribute("role", "status");
+  const problem = el("p", null, "error");
+  problem.setAttribute("role", "alert");
+  problem.hidden = true;
+  const actions = el("div", null, "actions");
+  actions.append(again, status);
+  box.append(denied, actions, problem);
+
+  // Put a row where its decision says, with the buttons that fit.
+  function place(entry) {
+    const { item, group, decision, row, cell } = entry;
+    const table = decision === "denied" ? deniedTable : group.table;
+    const next = rows.find((r) => r !== entry && r.row.parentNode === table && r.item.pick > item.pick);
+    table.insertBefore(row, next ? next.row : null);
+    cell.replaceChildren();
+    const about = `${item.number}, ${placeText(item.places[0], oneFile)}`;
+    const add = (text, label, choice) =>
+      cell.append(button(text, label, () => { if (!running && !tooSoon()) decide(entry, choice); }));
+    if (decision) {
+      cell.append(el("span", DECIDED[decision]));
+      add("Undo", `Undo ${about}`, null);
+      return;
+    }
+    const names = { account: "an account", ssn: "an SSN" };
+    const suggested = group.key === "possible_ssn" ? "ssn" : "account";
+    const other = suggested === "ssn" ? "account" : "ssn";
+    if (item[suggested]) add("Approve", `Approve ${about}, as ${names[suggested]}`, suggested);
+    if (item[other]) {
+      const text = other === "ssn" ? "Change to SSN" : "Change to account";
+      add(text, `${text}: ${about}`, other);
+    }
+    add("Deny", `Deny ${about}`, "denied");
+  }
+
+  // Carry out a click, say what it did, and move the focus to the next step.
+  function decide(entry, choice) {
+    // Before the row moves: the next one in its group that is still open.
+    const next = rows.find((r) => r.group === entry.group && !r.decision && r.item.pick > entry.item.pick);
+    entry.decision = choice;
+    place(entry);
+    update();
+    problem.hidden = true;
+    status.textContent = `${entry.item.number}: ${choice ? DECIDED[choice].toLowerCase().replace("ssn", "SSN") : "undecided"}.`;
+    if (choice !== "denied") entry.cell.querySelector("button").focus();
+    else if (next) next.cell.querySelector("button").focus();
+    else deniedTitle.focus();
+  }
+
+  // Bring the headings, the denied line and the main button up to date.
+  function update() {
+    const count = (choice) => rows.filter((r) => r.decision === choice).length;
+    for (const group of groups) {
+      const open = group.total - rows.filter((r) => r.group === group && r.decision === "denied").length;
+      group.heading.textContent = `${group.title} (${open})`;
+      group.part.hidden = open === 0;
+    }
+    denied.hidden = count("denied") === 0;
+    deniedTitle.textContent = `Denied (${count("denied")}): still readable in the copies`;
+    const parts = [];
+    if (count("account")) parts.push(`add ${plural(count("account"), "account")}`);
+    if (count("ssn")) parts.push(`hide ${plural(count("ssn"), "SSN")}`);
+    again.textContent = parts.length ? `Scrub again: ${parts.join(", ")}` : "Scrub again";
+    // Denying alone changes no copy, so there is nothing to scrub again for.
+    again.disabled = running || !parts.length;
+  }
+
+  rows.forEach(place);
+  update();
   $("suspects").append(box);
+}
+
+// The file is only named when there are several.
+function placeText(place, oneFile) {
+  return oneFile ? place.where : `${place.file}: ${place.where}`;
+}
+
+// One row of the list: the masked number, its type and one place. Why it is
+// listed and its other places are folded away.
+function suspectRow(item, group, oneFile, decision) {
+  const row = el("tr");
+  const where = el("td");
+  const more = el("details");
+  const others = item.places.length - 1 + item.more_places;
+  more.append(el("summary", placeText(item.places[0], oneFile) + (others ? ` (+${others})` : "")),
+              el("p", `Why: ${item.why}.`));
+  item.places.slice(1).forEach((p) => more.append(el("p", placeText(p, oneFile))));
+  if (item.more_places) more.append(el("p", `…and ${plural(item.more_places, "more place")}`));
+  if (!item[group.key === "possible_ssn" ? "ssn" : "account"]) {
+    more.append(el("p", "This can't be approved as it stands. If it is an account, type it into the dictionary in Excel."));
+  }
+  where.append(more);
+  if (item.twin) {
+    where.append(el("p", "Another number here looks the same. To tell them apart, tick “Show original numbers” and scrub again."));
+  }
+  const type = { likely: "account", possible_ssn: "SSN", unsure: "account?" }[group.key];
+  const cell = el("div", null, "decision");
+  const last = el("td");
+  last.append(cell);
+  row.append(el("td", item.number, "num"), el("td", type), where, last);
+  return { item, group, decision, row, cell };
+}
+
+// Send the same files again with every decision, and show the new results.
+// If anything goes wrong the decisions stay, so the click can be repeated.
+async function confirmDecisions(run, rows, box, again, status, problem, update) {
+  if (running || !lastFiles.length) return;
+  running = true;
+  renderChosen();
+  problem.hidden = true;
+  box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  const picks = (choice) => rows.filter((r) => r.decision === choice).map((r) => r.item.pick);
+  let result = null;
+  try {
+    const batch = await sendFiles(lastFiles, status);
+    status.textContent = "Scrubbing…";
+    result = await api("/api/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ batch, run, accounts: picks("account"), ssns: picks("ssn"), denied: picks("denied") }),
+    });
+  } catch (error) {
+    status.textContent = "";
+    problem.textContent = error.message;
+    problem.hidden = false;
+  } finally {
+    running = false;
+    renderChosen();
+  }
+  if (result) {
+    showResults(result);
+    $("confirmed").focus();
+  } else {
+    box.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    update();
+    again.focus();
+  }
+}
+
+// Say what Scrub again did.
+function showConfirmed(confirmed) {
+  const box = $("confirmed");
+  if (confirmed.accounts.length) {
+    box.append(el("p", `Added to the dictionary: ${confirmed.accounts.map((a) => `${a.number} is ${a.id}`).join(", ")}.` +
+      (confirmed.backup ? ` Backup of the dictionary as it was: ${confirmed.backup}.` : "")));
+  }
+  if (confirmed.ssns) {
+    box.append(el("p", `${plural(confirmed.ssns, "SSN")} replaced. ${confirmed.ssns === 1 ? "It isn't" : "They aren't"} ` +
+      "saved, so the next Scrub lists " + (confirmed.ssns === 1 ? "it" : "them") + " again."));
+  }
+  for (const name of confirmed.old_copies) {
+    box.append(el("p", `An earlier copy may still show a number you approved: ${name}. Delete it from the output folder.`));
+  }
 }
 
 // run: the run's ID; download links name it, so they stop working (404)
@@ -372,7 +584,7 @@ const FIELDS = [
               ["keyword", "Same as the one above (older name)"]],
     help: "They are listed, not replaced. Ones already in the dictionary are always replaced." },
   { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before the scrubber changes it", kind: "yesno",
-    help: "No run changes the dictionary now, so this has no effect." },
+    help: "Used when you add accounts on the Scrub tab." },
   { group: "SSNs" },
   { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
     help: "Must not contain digits." },
