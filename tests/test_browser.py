@@ -440,6 +440,10 @@ def test_decide_on_the_page(corpus, server, tab):
     press("321", "Undo")
     assert focused(tab) == "Approve *****321, row 2, column A (Note), as an account"
     assert again.is_disabled()
+    # Beside the button there is nothing to see; screen readers hear the click.
+    spoken = tab.locator(".suspects .actions [role=status]")
+    assert spoken.text_content() == "*****321: undecided."
+    assert spoken.bounding_box()["width"] <= 1 and spoken.bounding_box()["height"] <= 1
     press("321", "Approve")
     press("890", "Change to SSN")
     assert "Will be hidden as an SSN" in row_of(tab, "890").inner_text()
@@ -510,6 +514,7 @@ def test_approve_an_unsure_number(corpus, server, tab):
     before = read_dictionary(corpus.root / "accounts.xlsx")
     assert tab.locator("h4", has_text="Unsure (1)").is_visible()
     assert names_in(row_of(tab, "766")) == ["Approve", "Deny"]
+    assert row_of(tab, "766").locator("td").nth(1).inner_text() == "account"
     row_of(tab, "766").locator("button", has_text="Approve").click()
     assert "Will be added as an account" in row_of(tab, "766").inner_text()
     again = tab.locator(".suspects button.primary")
@@ -635,6 +640,26 @@ def test_double_click_scrubs_once(corpus, server, tab):
     tab.locator("#confirmed p").first.wait_for(timeout=60_000)
     assert len(read_dictionary(corpus.root / "accounts.xlsx")) == len(before) + 1
     assert sum(a.split("?")[0].endswith("/api/confirm") for a in tab.addresses) == 1
+
+
+# Scenario: Scrub again takes a while, and then fails.
+# Protects: the button itself says that it is working, and afterwards offers
+# the same decisions again.
+# A failure means a slow scrub looks as if the click did nothing, or the
+# button keeps saying "Scrubbing" although nothing is running.
+def test_the_button_shows_the_progress(corpus, server, tab):
+    show_list(corpus, tab)
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    held = []
+    tab.route("**/api/confirm*", lambda route: held.append(route))
+    again = tab.locator(".suspects button.primary")
+    again.click()
+    while not held:
+        tab.wait_for_timeout(20)
+    assert again.inner_text() == "Scrubbing…" and again.is_disabled()
+    held.pop().fulfill(status=500, json={"error": "made-up problem"})
+    tab.locator(".suspects p.error", has_text="made-up problem").wait_for()
+    assert again.inner_text() == "Scrub again: add 1 account" and again.is_enabled()
 
 
 # Scenario: the dictionary is open in Excel when Scrub again is clicked; it

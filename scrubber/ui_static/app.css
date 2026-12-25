@@ -144,6 +144,11 @@ details summary { cursor: pointer; color: var(--accent); }
 .decision button { padding: 2px 10px; font-size: 0.95em; }
 .decision span { margin-right: 4px; }
 .denied { margin-top: 12px; }
+/* Spoken by screen readers, not shown */
+.read-aloud {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap;
+}
 .denied table { color: var(--muted); }
 
 /* What the last "Scrub again" did. */

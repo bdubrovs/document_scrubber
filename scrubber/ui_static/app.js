@@ -330,7 +330,8 @@ function renderSuspects(result) {
   rows.sort((a, b) => a.item.pick - b.item.pick);
 
   const again = button("", null, () => confirmDecisions(result.run, rows, box, again, status, problem, update), "primary");
-  const status = el("span");
+  // Only for screen readers: on the screen each row shows its own decision.
+  const status = el("span", null, "read-aloud");
   status.setAttribute("role", "status");
   const problem = el("p", null, "error");
   problem.setAttribute("role", "alert");
@@ -424,7 +425,7 @@ function suspectRow(item, group, oneFile, decision) {
   if (item.twin) {
     where.append(el("p", "Another number here looks the same. To tell them apart, tick “Show original numbers” and scrub again."));
   }
-  const type = { likely: "account", possible_ssn: "SSN", unsure: "account?" }[group.key];
+  const type = { likely: "account", possible_ssn: "SSN", unsure: "account" }[group.key];
   const cell = el("div", null, "decision");
   const last = el("td");
   last.append(cell);
@@ -449,8 +450,9 @@ async function confirmDecisions(run, rows, box, again, status, problem, update) 
   const picks = (choice) => rows.filter((r) => r.decision === choice).map((r) => r.item.pick);
   let result = null;
   try {
-    const batch = await sendFiles(lastFiles, status);
-    status.textContent = "Scrubbing…";
+    status.textContent = "Scrubbing again…";
+    const batch = await sendFiles(lastFiles, again);  // the button shows the progress
+    again.textContent = "Scrubbing…";
     result = await api("/api/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
