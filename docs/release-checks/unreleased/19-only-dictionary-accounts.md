@@ -1,19 +1,19 @@
 ---
 pr: 19
 title: Replace only accounts in the dictionary, list the others
-commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087]
+commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087, 73a57f3, 47b4ed2, b9b97c5, 98555dd, 2cf2bd4, a7954da, 2999255, c0c8818, a606fbb, c0003cf, da707b8, 2efb199]
 areas: [scrubber/run.py, scrubber/scrub.py, scrubber/suspects.py, scrubber/report.py, scrubber/dictionary.py, scrubber/detectors.py, scrubber/safety.py, scrubber/cli.py, scrubber/ui.py, scrubber/ui_static, scrubber/handlers/office_zip.py, scrubber/handlers/word_handler.py, scrubber/handlers/excel_handler.py, scrubber/handlers/pdf_handler.py, README.md, settings.example.ini, accounts.template.xlsx]
 resolves: []
 ---
 
-Built on PR 18 (`platform/pdf-column-headings`), which must merge into `dev` first.
-
 ## Verified before merge to dev
-- Automated, on 9026087: 1,405 tests pass on macOS with Python 3.12, 99% coverage. The 4 browser tests pass in Chrome.
+- Automated, on 2efb199: 1,437 tests pass on macOS with Python 3.12, 99% coverage. The 5 browser tests pass in Chrome.
 - **Nothing lost:** 12 made-up sets of files, with every account already in the dictionary, were scrubbed by the version before this rule and by this one. All 132 outputs had the same content.
 - **Accounts that aren't listed:** in 25 made-up sets of files, every one stayed readable, was listed as likely, and was on no screen in full. Every SSN and dictionary account was gone.
-- **Dictionary accounts beside other numbers:** in 55,000 random text and mode combinations, on a155e28, every dictionary account standing as whole groups was replaced or listed, amounts and codes included, except in one text (`$1,250.004433 2211`). Nothing but SSNs and dictionary accounts was replaced.
-- **Whole files:** 1,260 random Word, Excel and PDF files on a155e28 and 900 others on 9026087, with accounts by themselves and inside longer numbers and amounts, split over runs and in tracked changes, were scrubbed. One was refused, for a tracked insertion touching an account (see the known limits). No dictionary account was silent, and a second scrub replaced nothing.
+- **Dictionary accounts and SSNs beside other things:** 120,000 random text and mode combinations, on 2efb199, were compared with 73a57f3, with every kind of dash, slashes, dates, phones, amounts, words and longer numbers. Everything newly replaced was a valid SSN or a dictionary account, by itself or in a table cell of its own. None of either was silent.
+- **Whole files:** 1,000 random Word, Excel, PDF and CSV files on 2efb199. One Word file was refused, for a tracked insertion touching an account (see the known limits). Nothing was silent, and scrubbing the other 999 again replaced nothing.
+- **Names and headings:** 120 random sets of numbers used as file names, sheet names and headings, on 2999255. None showed in full on the screen, in the report or in the page's data.
+- **The page:** choosing a file and clicking Scrub at once, 200 times in Chrome on da707b8, most with slowed answers, never failed. The page before that commit failed 71 times out of 200.
 - **Dictionary:** its bytes are the same after a run, in both modes, also when a file fails. No backup or lock file appears.
 - **Approving:** two accounts copied from the Excel list, one with letters, were replaced everywhere in the next run. Scrubbing those copies again changed nothing.
 
@@ -42,6 +42,14 @@ Built on PR 18 (`platform/pdf-column-headings`), which must merge into `dev` fir
   **What:** this isn't released to `main` before approving on the page (feature 2) is in.
   **How:** check that the pull request for feature 2 is merged into `dev`.
   **Expected:** it is.
+- [ ] **RC-19-07** · verify: manual · areas: csv, ssn heading
+  **What:** SSNs that lost their leading zeros are replaced.
+  **How:** in Excel, type made-up SSNs that start with 0 and 00 as plain numbers under the heading "SSN". Save as CSV and scrub it.
+  **Expected:** every one is replaced. Nothing under "SSN" is offered an account ID.
+- [ ] **RC-19-08** · verify: manual · areas: page, downloads
+  **What:** downloads get the right name in Safari.
+  **How:** in Safari, scrub a file with an accent in its name on the page and click its download link.
+  **Expected:** the file is saved under its own name, not as "0", and the page stays open.
 
 ## Known limits
 - Older checks that expect a new account to be replaced or added to the dictionary no longer apply as written. The files for PR 1, 4, 5, 7, 9, 17 and 18 say which, and what to expect instead.
@@ -49,11 +57,13 @@ Built on PR 18 (`platform/pdf-column-headings`), which must merge into `dev` fir
 - A dictionary account with thousands separators (`44,332,211`), or run straight into an amount (`$1,250.004433 2211`), is neither replaced nor listed.
 - A new account with an underscore inside (`Account 8765_4321`) is not listed.
 - A Word file is refused when a whole SSN or account is followed by more digits, or by a tracked insertion, with no space between.
+- A file is refused when the same digits are replaced as an SSN in one place and stand in another without an SSN label. For an SSN that lost its zeros this can be 7 or 8 digits.
+- With an ordinary hyphen between a new number and a word (`Account 87654321-paid`), the word is listed as part of the number, with a suggested ID.
 - In a PDF table, a suspected new account can be missing from the list when it is run together with letters before it and shares digits with a listed longer number.
 - In a PDF table, a dictionary account run straight into the next cell can be listed instead of replaced.
 - **Open finding:** an ID that contains a dictionary account number (`CUST-44332211` for 44332211) isn't pointed out, and files where that account is replaced are refused.
 - In a PDF table, the first cell below the headings can be listed as a likely account because the last heading, "Account Number", comes right before it in the page's text. It is never replaced.
-- A second scrub can change two things: in `last3` mode, a masked account followed by 2 and then 4 digits (`*****211 77 4111`) reads as an SSN; and a short dictionary account (`12345`) after a replaced SSN can come within reach of an account word.
+- A second scrub can change three things: the second number in `SSN: 123-45-6789 234567890` is replaced; in `last3` mode, a masked account followed by 2 and then 4 digits (`*****211 77 4111`) reads as an SSN; and a short dictionary account (`12345`) after a replaced SSN can come within reach of an account word.
 - If the program is killed while it writes the Excel list, openpyxl's own temporary files can stay behind in the system's temp folder.
 - When a scrubbed copy is scrubbed again, an account with letters right after a replacement (`ACCT4, CD7654321`) is no longer listed. Scrub the originals.
-- Account numbers with letters and no label are not listed.
+- Account numbers with letters, or with a slash, and no label are not listed.

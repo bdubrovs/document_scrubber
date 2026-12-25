@@ -226,9 +226,10 @@ code, a reference), so there are extra rules:
   (`ab-1234567` and `AB 1234567` are `AB1234567`), but leading zeros do, and `AB1234567` is never
   the same account as `1234567`.
 - Any other can only be listed. It needs 6–17 letters and digits, at least 4 of
-  them digits; a longer one (an IBAN) is listed as unsure (so `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
+  them digits (so `SAVINGS2` or `COVID-19` never count), and is never an ID: one already in
   the dictionary (`ACC001`) or one shaped like a new one (`ACCT4`). Dates
-  such as `15-Jan-2024` or `2024-01-15T10:30` never count either. Then the `[accounts] with_letters` setting decides:
+  such as `15-Jan-2024` or `2024-01-15T10:30` never count either. A longer one (an IBAN)
+  is listed as unsure. Then the `[accounts] with_letters` setting decides:
 
 | `with_letters` | In a column headed "Account Number", "Acct No" or "Account #" | After a word like "account" |
 |---|---|---|
