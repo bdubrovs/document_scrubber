@@ -1382,7 +1382,8 @@ def test_confirm_with_dictionary_open_in_excel(listed):
 
 # Scenario: the accounts are saved, but then the scrub stops with an error or
 # breaks with a message that quotes a number.
-# Protects: the page is told that the accounts are saved, without the number;
+# Protects: the page is told that the accounts are saved and what the backup is
+# called, without the number;
 # sending the same request again finishes the job, without a second row.
 # A failure means the person believes nothing was added, or can't go on.
 @pytest.mark.parametrize("outcome, status", [
@@ -1397,11 +1398,29 @@ def test_scrub_fails_after_saving(listed, monkeypatch, outcome, status):
     with monkeypatch.context() as patch:
         patch.setattr(ui, "run_scrub", broken)
         got, data = listed.confirm(accounts=[ACCOUNT])
-    assert got == status and data["error"].startswith("the accounts are in the dictionary, but ")
+    [backup] = listed.dictionary.parent.glob("*.backup-*")
+    assert got == status
+    assert data["error"].startswith(f"the accounts are in the dictionary (backup: {backup.name}), but ")
     assert "44556677" not in data["error"] and listed.app.uploads is None
     assert listed.confirm(accounts=[ACCOUNT])[0] == 200
     assert read_dictionary(listed.dictionary) == SAMPLE_ROWS + [("44556677", "ACCT4")]
     assert "44556677" not in copy_text(listed)
+
+
+# Scenario: the first request asks to add, as an account, digits that the
+# scrub replaced as an SSN elsewhere; the second approves two accounts at once.
+# Protects: the first adds nothing at all; the second gives each account its
+# own ID, in the list's order, and replaces both.
+# A failure means an SSN gets into the dictionary, or two accounts share or
+# swap their IDs.
+def test_two_accounts_at_once_but_never_an_ssn(listed):
+    status, data = listed.confirm(accounts=[ACCOUNT, SSN])
+    assert status == 400 and "234567890" not in data["error"]
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS
+    status, data = listed.confirm(accounts=[ACCOUNT, LONG])
+    assert status == 200 and [a["id"] for a in data["confirmed"]["accounts"]] == ["ACCT4", "ACCT5"]
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS + [("44556677", "ACCT4"), ("99887766", "ACCT5")]
+    assert "ACCT4,234567890" in copy_text(listed) and "ref ACCT5" in copy_text(listed)
 
 
 # Scenario: no file arrived, or the uploaded copies vanished before the save.

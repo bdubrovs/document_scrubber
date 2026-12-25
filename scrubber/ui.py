@@ -811,7 +811,11 @@ class Handler(BaseHTTPRequestHandler):
                 added = add_accounts(choice.accounts, settings) if choice.accounts else Added([], None)
             except DictionaryError as exc:
                 raise Refused(400, safe_error(exc)) from None
-            saved = "the accounts are in the dictionary, but " if added.ids else ""
+            backup = clean(added.backup.name) if added.backup else None
+            # Name the backup in an error too: repeating the click saves
+            # nothing new, so the next answer can't name it any more.
+            saved = "" if not added.ids else (
+                "the accounts are in the dictionary" + (f" (backup: {backup})" if backup else "") + ", but ")
             # The earlier SSNs too, or this scrub writes them back into the copies.
             ssns = last.ssns | choice.ssns
             try:
@@ -828,7 +832,7 @@ class Handler(BaseHTTPRequestHandler):
                 "accounts": [{"number": shown_number(number, last.show_originals), "id": new_id}
                              for number, new_id in added.ids],
                 "ssns": len(choice.ssns),
-                "backup": clean(added.backup.name) if added.backup else None,
+                "backup": backup,
                 "old_copies": [clean(hide_numbers(path.name, keys))
                                for path in old_copies(app.outputs, result.outputs)]}
             return 200, self._finish(result, settings, ssns, choice.denied, confirmed)

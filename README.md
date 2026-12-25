@@ -139,8 +139,7 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
   the next run or page start once it is 5 minutes stale. If the page starts
   sooner, it names the folder and leaves it for the next time.
 - The list of suspected numbers, the SSNs you approve and the numbers you deny
-  are kept only in the program's memory, until the next **Scrub** or until it
-  stops. The page gets masked numbers (unless you show originals) and sends back
+  are kept only in memory, until the next **Scrub** or until the program stops. The page gets masked numbers (unless you show originals) and sends back
   only which rows you chose. Only accounts you approve are saved, in your dictionary.
 - **Scrub again** sends the same files from your browser once more, since the
   uploaded copies are already deleted.
