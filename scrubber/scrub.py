@@ -70,7 +70,7 @@ from scrubber.detectors import (
     find_beside_lettered,
     find_formatted_ssns,
     find_inside,
-    find_labelled_codes,
+    find_labelled_rest,
     find_lettered_accounts,
     find_review_numbers,
     find_ssn_column_rest,
@@ -197,13 +197,14 @@ class TextScrubber:
 
     def _collect(self, text: str, findings: List[Finding], listed: List[Finding],
                  location: str, column_header: str, unlabelled: bool,
-                 columns: Sequence[ColumnCell] = (), written: str = "") -> None:
+                 columns: Sequence[ColumnCell] = (), written: str = "",
+                 cell_starts: Sequence[int] = ()) -> None:
         """Add the suspected numbers in text that are not being replaced.
 
         findings    what was found in text: replaced, or in listed too
         listed      suspected numbers already found by their context
         unlabelled  also look for long numbers that have no label
-        columns     as for plan()
+        columns, cell_starts  as for plan()
         written     as for _find
         """
         s = self.settings
@@ -226,13 +227,6 @@ class TextScrubber:
         longer = self._outside_ids(written or normalised, longer)
         if longer:
             suspected = _joined(suspected, longer)
-        if not excluded:
-            suspected += self._outside_ids(written or normalised, find_labelled_codes(
-                normalised, covered=findings + suspected,
-                digits_labelled=lambda f: self._has_label(normalised, f, column_header, columns),
-                letters_labelled=lambda f: self._has_letters_label(
-                    normalised, f, column_header, columns),
-                min_digits=s.min_digits, max_digits=s.max_digits))
         if unlabelled and not excluded:
             taken = SpanLookup(suspected)
             for f in find_review_numbers(normalised, taken=findings,
@@ -247,6 +241,24 @@ class TextScrubber:
                     f = replace(f, reason="ssn_label")
                 if s.review_numbers or f.reason not in NO_LABEL:
                     suspected.append(f)
+        # The safety net: labelled numbers that nothing above took.
+        def ssn_label(number: Finding) -> bool:
+            """True if number follows an SSN word or is under an SSN heading."""
+            glued = _WORD_AT_START.match(number.text)
+            return (any(self._column_kinds(h)[0] for h in _headers(number, column_header, columns))
+                    or glued is not None and glued.group(0).lower() in s.ssn_keywords
+                    or keyword_before(normalised, number.start, s.ssn_keywords, SSN_KEYWORD_WINDOW,
+                                      s.exclude_keywords))
+
+        suspected += self._outside_ids(written or normalised, find_labelled_rest(
+            normalised, covered=findings + suspected,
+            listing=[f for f in findings + suspected if f.reason not in (*NO_LABEL, "nine_digits")],
+            ssn_label=ssn_label,
+            digits_label=lambda f: not excluded and self._has_label(normalised, f, column_header, columns),
+            letters_label=lambda f: not excluded and self._has_letters_label(
+                normalised, f, column_header, columns),
+            is_known=self._is_known, min_digits=s.min_digits, max_digits=s.max_digits,
+            breaks=[*cell_starts, *(at for c in columns for at in (c.start, c.end + 1))]))
         # Last, because it needs to know every number replaced or listed.
         if s.with_letters in ("review", "keyword") and not excluded:
             suspected += [f for f in find_beside_lettered(
@@ -255,6 +267,8 @@ class TextScrubber:
                 if not self.dictionary.in_id(written or normalised, f.start, f.end)]
         for item in sorted(suspected, key=lambda f: f.start):
             number = text[item.start:item.end]
+            if item.reason in ("column", "label", "list") and _WITH_A_WORD.search(reading_form(number)):
+                item = replace(item, reason="unclear")  # "87654321-paid": no such account
             self._add_sighting(Sighting(number, location, item.reason))
             if item.reason == "contains":
                 self.left_inside.add(number)
@@ -266,8 +280,7 @@ class TextScrubber:
                    columns: Sequence[ColumnCell]) -> bool:
         """True if number follows an account word or is under an account heading."""
         s = self.settings
-        headers = [column_header] + [c.header for c in columns
-                                     if c.start <= number.start and number.end <= c.end]
+        headers = _headers(number, column_header, columns)
         return any(self._column_kinds(header)[1] for header in headers) or keyword_before(
             text, number.start, s.account_keywords, ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
 
@@ -277,8 +290,7 @@ class TextScrubber:
         s = self.settings
         if s.with_letters == "off":
             return False
-        headers = [column_header] + [c.header for c in columns
-                                     if c.start <= number.start and number.end <= c.end]
+        headers = _headers(number, column_header, columns)
         return any(is_account_number_header(header, s.account_keywords, s.exclude_keywords)
                    for header in headers) or s.with_letters != "column" and keyword_before(
             text, number.start, s.account_keywords, ACCOUNT_KEYWORD_WINDOW, s.exclude_keywords)
@@ -636,7 +648,7 @@ class TextScrubber:
             findings, listed = self._add_columns(text, findings, listed, columns)
         replaced, suspected = _split(findings)
         self._collect(text, findings, suspected + listed, location, column_header, unlabelled,
-                      columns)
+                      columns, cell_starts=cell_starts)
         return self._plan_replacements(replaced, location)
 
     def _plan_replacements(self, replaced: List[Finding],
@@ -748,6 +760,20 @@ _NAME_JOINERS = re.compile(r"_|(?<!\d)-|-(?!\d)")
 
 # Letters and digits joined by single dashes: ab-7654321.
 _DASHED_NAME_RUN = re.compile(r"[^\W_]+(?:-[^\W_]+)+")
+
+
+# The letters a number starts with: "SSN" in "SSN123.45.6789".
+_WORD_AT_START = re.compile(r"[^\W\d_]+")
+
+# A word joined to a number: "87654321-paid", "paid-87654321", "87654321paid". The
+# letters of an account are 3 or fewer (as in _name_codes), or come first.
+_WITH_A_WORD = re.compile(r"(?:-|\d)[^\W\d_]{4,}$|^[^\W\d_]{4,}-")
+
+
+def _headers(number: Finding, column_header: str, columns: Sequence[ColumnCell]) -> List[str]:
+    """The headings above number: its column's, and those of the PDF cells it is in."""
+    return [column_header] + [c.header for c in columns
+                              if c.start <= number.start and number.end <= c.end]
 
 
 def _split(findings: List[Finding]) -> Tuple[List[Finding], List[Finding]]:

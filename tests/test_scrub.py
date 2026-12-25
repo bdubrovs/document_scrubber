@@ -10,6 +10,8 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from scrubber.dictionary import AccountDictionary
@@ -495,14 +497,16 @@ def test_known_account_beside_an_underscore(scrub_text, mode):
 
 # Scenario: numbers that are not in the dictionary beside underscores.
 # Protects: they are listed and never replaced, each by itself: an
-# underscore neither makes one number of two nor continues a list.
+# underscore neither makes one number of two nor continues a list. Two short
+# parts after an account word are listed together, with no ID.
 # A failure means a made-up number is offered for the dictionary.
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("text, listed", [
     ("Account_87654321", [("87654321", "label")]),
     ("Account 87654321_99887766", [("87654321", "label"), ("99887766", "unlabelled")]),
     ("order_87654321", [("87654321", "unlabelled")]),
-    ("Account 8765_4321", []),
+    ("Account 8765_4321", [("8765_4321", "unclear")]),
+    ("batch 8765_4321", []),
     ("batch_212345678", [("212345678", "nine_digits")]),
 ])
 def test_new_number_beside_an_underscore(scrub_text, mode, text, listed):
@@ -765,13 +769,13 @@ def test_ssn_column(scrub_text, make_settings, tmp_path):
 def test_labelled_codes_are_listed(scrub_text, make_settings, tmp_path):
     iban = "DE89370400440532013000"
     for text, header, listed in (
-            ("Account 87654321/01", "", [("87654321/01", "slash")]),
-            ("87654321/01", "Account Number", [("87654321/01", "slash")]),
-            ("Account 87654321/closed", "", [("87654321", "slash")]),
-            ("Account/87654321", "", [("87654321", "slash")]),
-            ("Account CD7654321/2", "", [("CD7654321/2", "slash")]),
+            ("Account 87654321/01", "", [("87654321/01", "unclear")]),
+            ("87654321/01", "Account Number", [("87654321/01", "unclear")]),
+            ("Account 87654321/closed", "", [("87654321", "unclear")]),
+            ("Account/87654321", "", [("87654321", "unclear")]),
+            ("Account CD7654321/2", "", [("CD7654321/2", "unclear")]),
             ("Accounts: 87654321/01, 87654322/02 and 87654323/03", "",
-             [("87654321/01", "slash"), ("87654322/02", "slash"), ("87654323/03", "slash")]),
+             [("87654321/01", "unclear"), ("87654322/02", "unclear"), ("87654323/03", "unclear")]),
             ("Account 44332211/01", "", [("44332211/01", "contains")]),
             (f"Account {iban}", "", [(iban, "too_long")]),
             (iban, "Account Number", [(iban, "too_long")]),
@@ -790,6 +794,85 @@ def test_labelled_codes_are_listed(scrub_text, make_settings, tmp_path):
                                     ("Account CUSTOMER_00001700123, C/170012", "", 0)):
             scrubber.scrub(text, "x", header)
             assert len(scrubber.take_suspects()) == count, (policy, text)
+
+
+# What can stand beside a number or between its groups. Not "," between groups
+# of three (a thousands separator), nor what ends a sentence or a list entry.
+_SIGNS = ["-", "\u2013", "\u2014", "\u2212", "_", "/", "\\", ".", ":", "(", ")", "[", "]", "#", "*", "|",
+          "'", "+", "=", "~", "%", "\u2022", "\u200b", "\u2009", "\u00a0", " ", "  ", " - ", " / ", " . ", ") ", " ("]
+
+
+# Scenario: an account word or "SSN", then a number with any sign beside it or
+# between its groups; the account new or in the dictionary.
+# Protects: it is replaced or listed, all of it as one entry; a new account is
+# never replaced; listed forms the tool can't be sure of have no ID; a second
+# scrub changes nothing.
+# A failure means a labelled number stays readable and nobody is told.
+@pytest.mark.parametrize("sign", _SIGNS)
+def test_no_labelled_number_is_silent(scrub_text, sign):
+    for label, number, cuts in (("Account ", "87654321", (4,)), ("Account ", "87654321", (2, 5)),
+                                ("Account ", "44332211", (3, 6)), ("SSN: ", "123456789", (3, 5)),
+                                ("SSN ", "912345678", (3, 6)), ("SSN ", "123456789", (5,))):
+        edges = [0, *cuts, len(number)]
+        spread = sign.join(number[a:b] for a, b in zip(edges, edges[1:]))
+        for text in (label + spread, f"{label}{spread} closed", f"{label}{sign}{number}",
+                     f"{label}{number}{sign}", f"{label}{number}{sign}x", f"{label}{number}{sign}01"):
+            new, listed = scrub_text("dictionary", text)
+            if number in re.sub(r"\D", "", new):
+                assert number != "44332211" or len(listed) == 1, text
+                assert any(number in re.sub(r"\D", "", found) for found, _ in listed), text
+            else:
+                assert number != "87654321" and listed == [], text
+            assert scrub_text("dictionary", new)[0] == new, text
+
+
+# Scenario: dates, times, phones, ZIP codes and amounts in many layouts after an
+# account word or "SSN", under such headings, and after an exclude word.
+# Protects: the safety net leaves them out.
+# A failure means the list fills with things that are no account, so the real
+# ones are missed.
+@pytest.mark.parametrize("value", [
+    "01/15/2024", "1/5/24", "15.01.2024", "15. 01. 2024", "2024.01.15", "01 15 2024", "12/2024", "2024/2025",
+    "15/Jan/2024", "01/01/2024-01/31/2024", "01/01/2024 - 01/31/2024", "01/01-01/31/2024",
+    "01/15/2024 10:30:45", "2024-01-15T10:30:45Z", "10:30:45", "555.123.4567", "(555) 123-4567",
+    "(555)-123-4567", "+1 555 123 4567", "1,234,567.89", "$1234567", "$ 1234567.89", "1234567.89 \u20ac",
+    "1234.56", "12.3456%", "*****211", "****-**211"])
+def test_net_leaves_the_rest(scrub_text, value):
+    for label in ("Account ", "Account opened ", "SSN "):
+        assert scrub_text("dictionary", f"{label}{value}") == (f"{label}{value}", [])
+    assert scrub_text("dictionary", value, "Account Type")[0] == value
+
+
+# Scenario: the same odd layouts with no label, after an exclude word, across
+# two cells of a PDF table row, and two numbers joined by a comma.
+# Protects: only labelled numbers are listed by the net, within one cell, and two
+# long numbers are two entries.
+# A failure means made-up numbers on the list, or two accounts read as one.
+def test_net_limits(scrub_text, make_settings, tmp_path):
+    for text in ("see 8765_4321", "Account phone 8765.4321", "SSN date 1234.56789", "Account 12, 345, 678",
+                 "Account 12. 345678"):
+        assert "unclear" not in str(scrub_text("dictionary", text)[1]) or text.endswith("345678"), text
+    assert scrub_text("dictionary", "Account 87654321,99887766")[1] == [
+        ("87654321", "unclear"), ("99887766", "unclear")]
+    assert scrub_text("dictionary", "Accounts 87654321/1, 99887766/2 and 1/5/2024")[1] == [
+        ("87654321/1", "unclear"), ("99887766/2", "unclear")]
+    assert scrub_text("dictionary", "Account 44,332,211")[1] == [("44,332,211", "contains")]
+    path = write_dictionary(tmp_path / "cell.xlsx", [("44332211", "ACCT1")])
+    scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
+    scrubber.plan("Account 123 456 789", "page 1", cell_starts=[12, 16])
+    assert scrubber.take_suspects() == []
+
+
+# Scenario: an account number with a word joined to it, and codes whose letters
+# may be part of the account.
+# Protects: the first is listed as unclear, so it has no suggested ID.
+# A failure means "87654321paid" is offered for the dictionary.
+def test_number_joined_to_a_word(scrub_text):
+    for text in ("87654321-paid", "87654321paid", "paid-87654321"):
+        for header, before in (("", "Account "), ("Account Number", "")):
+            assert scrub_text("dictionary", before + text, header)[1] == [(text, "unclear")]
+    for text in ("87654321-USD", "CD-7654321", "SAVE87654321"):
+        assert scrub_text("dictionary", f"Account {text}")[1] == [(text, "label")]
 
 
 # Scenario: 7 or 8 digits, and 9, under headings that name the SSN, and under

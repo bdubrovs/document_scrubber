@@ -55,7 +55,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set
 import openpyxl
 from openpyxl.cell import WriteOnlyCell
 
-from scrubber.detectors import account_key, normalize_separators
+from scrubber.detectors import account_key
 from scrubber.handlers import FileResult
 from scrubber.scrub import Replacement, mask_account, mask_ssn
 from scrubber.suspects import GROUPS, MAX_PLACES, REASON_TEXT, Sighting, Suspect, in_group
@@ -69,11 +69,12 @@ GROUP_TYPE = {"likely": "suspected account", "possible_ssn": "possible SSN", "un
 # A piece of a number: letters and digits with nothing between them.
 _PIECE = re.compile(r"[^\W_]+")
 _DIGITS = re.compile(r"\d+")
-# What may join two pieces of one number, in a name or in a text.
-_JOINERS = frozenset("-_/\\ ")
 # Most pieces one number is read across: the longest account number allowed
 # (settings max_digits) with something between all of its digits.
 _MAX_PIECES = 30
+
+# Most characters between two groups of one listed number.
+_MAX_GAP = 5
 # Shorter text is never masked: a mask shows 3 characters anyway, and "row 12"
 # must stay when the account number 0000012 is listed.
 _SHORTEST_HIDDEN = 4
@@ -143,10 +144,10 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
     """Mask every number in text whose account_key is in keys.
 
     Matches the way accounts are compared everywhere, not letter for letter:
-    other leading zeros, dashes, spaces and capitals are the same number. In
-    names "_", "/" and "\\" stand between numbers too, and "." or "," between two
-    digits ("44332211.2026" is listed as one number). So the text is read as
-    pieces, and pieces with a single joiner between them are tried together,
+    other leading zeros, dashes, spaces and capitals are the same number, and
+    almost any sign can stand between its groups ("44332211.2026" and
+    "123) 45 6789" are listed as one number each). So the text is read as pieces,
+    and neighbours are tried together,
     the longest match first ("x-ab-1234567" holds AB1234567). Only whole
     pieces match, but a digits-only number also matches a whole run of digits
     glued to letters ("Stmt87654321"). A listed number is never masked inside
@@ -154,18 +155,13 @@ def hide_numbers(text: str, keys: Set[str]) -> str:
     """
     if not keys:
         return text
-    # The same length as text, so positions fit both.
     pieces = [m.span() for m in _PIECE.finditer(text)]
-    joiners = normalize_separators(text)
     out, done, first = [], 0, 0
     while first < len(pieces):
         start, matched = pieces[first][0], 0
         for last in range(first, min(len(pieces), first + _MAX_PIECES)):
             if last > first:
-                gap = joiners[pieces[last - 1][1]:pieces[last][0]]
-                in_number = gap in (".", ",") and joiners[pieces[last - 1][1] - 1].isdecimal() \
-                    and joiners[pieces[last][0]].isdecimal()
-                if len(gap) != 1 or not (gap in _JOINERS or in_number):
+                if pieces[last][0] - pieces[last - 1][1] > _MAX_GAP:
                     break  # these two pieces can't be one number
             whole = text[start:pieces[last][1]]
             if (sum(ch.isalnum() for ch in whole) >= _SHORTEST_HIDDEN

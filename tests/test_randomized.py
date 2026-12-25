@@ -156,20 +156,26 @@ def _random_form(rng):
                          "ab-7654321", "AB 7654321", _digits(rng, 8), "CD" + _digits(rng, 7),
                          _digits(rng, 20), "212-34-5678", _valid_ssn_digits(rng)])
     other = rng.choice(["2026", "50", "1", "55667788", "closed", "USD", "Stmt", "x"])
-    joiner = rng.choice([".", ",", "-", "\u2013", "\u2014", "_", " ", "", "$", "/", ", ", " - "])
+    joiner = rng.choice([".", ",", "-", "\u2013", "\u2014", "_", " ", "", "$", "/", ", ", " - ",
+                         ":", "(", ") ", "#", "|", "\u200b", " / "])
+    labels = ["", "", "Account ", "SSN ", "Statement "]
+    if number.isdigit() and rng.random() < .3:  # the same between its groups; found only with a label
+        labels = ["Account "]
+        joiner = joiner.replace("$", "-")  # a currency sign makes it amounts
+        number = joiner.join([number[:3], number[3:5], number[5:]])
     form = rng.choice([number, number + joiner + other, other + joiner + number,
                        other + joiner + number + joiner + other, "$" + number + ".50"])
-    return rng.choice(["", "", "Account ", "SSN ", "Statement "]) + form
+    return rng.choice(labels) + form
 
 
 def _shows(number, text):
     """True if text holds the whole number, in any way of writing it.
 
-    With a letter before its own letters it is another code (CAB7654321).
+    With a letter before or after it, one with letters is another code (CAB7654321).
     """
     digits = r"[^\w\n]?".join(map(re.escape, number.lstrip("0")))
     edge = r"[^\W_]" if number[0].isalpha() else r"\d"
-    return re.search(rf"(?<!{edge}){digits}(?!\d)", text, re.IGNORECASE) is not None
+    return re.search(rf"(?<!{edge}){digits}(?!{edge})", text, re.IGNORECASE) is not None
 
 
 # Scenario: numbers written in random ways, each as a file name, a sheet name and
@@ -184,9 +190,9 @@ def test_no_full_number_in_any_report(make_settings, tmp_path, seed):
     for index in range(30):
         form = _random_form(rng)
         row = f'"{form}",SSN\n{_digits(rng, 8)},{_digits(rng, 7)}\n'
-        (tmp_path / "in" / f"{form.replace('/', '-')} n{index}.csv").write_text(row, encoding="utf-8")
+        (tmp_path / "in" / f"{re.sub(r'[/:|]', '-', form)} n{index}.csv").write_text(row, encoding="utf-8")
         workbook = openpyxl.Workbook()
-        workbook.active.title = re.sub(r"[/]", "-", form)[:31]
+        workbook.active.title = re.sub(r"[/:]", "-", form)[:31]
         workbook.active.append([form, "Note"])
         workbook.active.append([_digits(rng, 8), "x"])
         workbook.save(tmp_path / "in" / f"book {index}.xlsx")

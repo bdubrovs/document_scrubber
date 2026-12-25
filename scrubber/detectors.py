@@ -60,9 +60,11 @@ KEY RULES
       label, joined by dashes, glued to letters or written as an amount, the
       whole may be something else, so find_inside() returns it, to be listed.
     * Under an SSN heading nothing is left without a word: 7 or 8 digits that
-      lost their zeros are SSNs (find_bare_ssns), the rest is listed
-      (find_ssn_column_rest). Labelled accounts with a slash, or with letters
-      and too long, are listed as well (find_labelled_codes).
+      lost their zeros are SSNs if the heading names nothing else
+      (names_ssn_column), the rest is listed (find_ssn_column_rest).
+    * find_labelled_rest() is the safety net: a labelled number that nothing
+      else took is listed, whatever its layout, unless it is a date, a phone or
+      an amount. A new layout belongs there, not in another special case.
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
@@ -78,7 +80,7 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable, List, Optional, Sequence, Tuple
 
 # How far back (in characters) an SSN keyword may be from the number.
@@ -128,7 +130,8 @@ class Finding:
                   list         following another account in a list
                   after_letters  as one of the three above, but a few letters
                                before it may be part of it
-                  slash        labelled, but joined to something by a "/" (review)
+                  unclear      labelled, but what stands around it or between its
+                               groups leaves open where it starts or ends (review)
                   look_alike   phone/ZIP shape in an account column (review)
                   ssn_inside   an SSN's shape inside a longer number (review)
                   ssn_label    labelled as an SSN, but not written like one (review)
@@ -769,6 +772,15 @@ def is_account_number_header(header: str, keywords: Iterable[str],
 _NAMES_NUMBER = (r"(?:[^a-z0-9]*$"
                  r"|[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr|id)(?![a-z0-9])))")
 
+# US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567, (555)-123-4567,
+# +1 555 123 4567. Never listed when unlabelled. Trade-off: an account number
+# written in the same 3-3-4 layout is not listed either; with a label
+# ("Account 555-123-4567") it is, since labelled numbers are always found
+# whatever their layout.
+PHONE_SHAPE = re.compile(
+    r"(?<![^\W_]|-)(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?"
+    rf"(?:[-.{_LOOSE_DASH}] ?)?|\d{{3}}[ .\-])\d{{3}}[ .\-]\d{{4}}(?![^\W_]|-)")
+
 # ZIP+4: 12345-6789.
 _ZIP_PLUS_4 = re.compile(r"\d{5}-\d{4}")
 
@@ -1219,64 +1231,160 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
     return found
 
 
-# A date written with slashes: 01/15/2024, 2024/01/15, 01/2024, 2024/2025.
-_SLASH_DATE = re.compile(
-    rf"\d{{1,2}}/\d{{1,2}}/(?:\d{{4}}|\d{{2}})|\d{{4}}/\d{{1,2}}/\d{{1,2}}|\d{{1,2}}/{_YEAR}"
-    rf"|{_YEAR}/(?:\d{{1,2}}|{_YEAR})|\d{{1,2}}/{_MONTH_NAME}/\d{{2,4}}", re.IGNORECASE)
+# Dates in every common layout, for telling them from numbers in odd layouts.
+_M, _D = r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_AND_DAY = rf"(?:{_M}/{_D}|{_D}/{_M})"
+_DATE = "|".join(
+    [rf"{_YEAR}{gap}{_M}{gap}{_D}|(?:{_M}{gap}{_D}|{_D}{gap}{_M}){gap}(?:{_YEAR}|\d{{2}})"
+     for gap in ("/", r"\.", r"\. ", "-")]
+    + [rf"{_M}/{_YEAR}|{_YEAR}/(?:{_M}|{_YEAR})|{_D}/{_MONTH_NAME}/(?:{_YEAR}|\d{{2}})"])
+_TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d{1,6})?)?Z?"
+# One date, with a time after it, or a range: 1/1/2024-1/31/2024, 01/01-01/31/2024.
+_ANY_DATE = re.compile(
+    rf"(?:{_DATE}|{_MONTH_AND_DAY}) ?- ?(?:{_DATE}|{_MONTH_AND_DAY})"
+    rf"|(?:{_DATE})(?:[T ]{_TIME})?", re.IGNORECASE)
 # Fewest digits of an SSN that lost its leading zeros.
 _SHORTEST_SSN = 7
 
 
 def _is_date(value: str) -> bool:
-    """True for a date in any layout, or a range of slash dates (1/1/2024-1/31/2024)."""
-    return bool(DASHED_DATE.fullmatch(value) or LETTERED_DATE.fullmatch(value)
-                or all(_SLASH_DATE.fullmatch(part) for part in value.split("-")))
+    """True for a date in any layout, or a range of dates (1/1/2024-1/31/2024)."""
+    return bool(LETTERED_DATE.fullmatch(value) or _ANY_DATE.fullmatch(value))
 
 
-def find_labelled_codes(text: str, *, covered: Iterable[Finding],
-                        digits_labelled: Callable[[Finding], bool],
-                        letters_labelled: Callable[[Finding], bool],
-                        min_digits: int, max_digits: int) -> List[Finding]:
-    """Labelled account numbers in a form the other functions pass over.
+# Signs that join two parts of a number when they stand between two digits.
+# With "-", "/" and "\\", letters may be part of it too.
+_ZERO_WIDTH = "\u00ad\u200b-\u200d\u2060\ufeff"
+_JOINED_RUN = re.compile(
+    rf"[^\W_]+(?:(?:[-/\\]|(?<=\d)[.,:'\u2019\u00b7_{_ZERO_WIDTH}](?=\d))[^\W_]+)*")
+# Groups of digits, a few letters before the first at most, with a blank or
+# almost any other sign between them:
+# "912 34 5678", "(123) 45 6789", "1234 / 5678". Not what separates two entries
+# of a list or two sentences: ", ", ";", "&", ". ".
+_BLANK = r"[^\S\n\r\t\v\f]"
+_SIGN = r"[^\w\s,;&.:$€£¥\0]"
+_SPREAD_RUN = re.compile(
+    rf"(?<![^\W_])(?:[^\W\d_]{{1,3}})?\d+(?:(?:{_BLANK}?{_SIGN}{_BLANK}?{_SIGN}?{_BLANK}?|{_BLANK}{{1,2}}|{_BLANK}[.:]{_BLANK}|[.,:_])\d+)+(?![^\W_])")
+# What a number in an odd layout is left alone for. Nothing may be joined to it.
+_APART, _ENDED = r"(?<![^\W_])(?<!\d[-./\\:,'])", r"(?![^\W_]|[-./\\:,']\d)"
+_THOUSANDS = re.compile(_APART + r"\d{1,3}(?:,\d{3})+(?:\.\d+)?" + _ENDED)
+_PLAIN_THINGS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"{_APART}(?:{_ANY_DATE.pattern}){_ENDED}",
+    rf"{_APART}{_TIME}{_ENDED}",
+    # Only blanks between: "01 15 2024", "15 2024".
+    rf"{_APART}(?<!\d )(?:{_YEAR} {_M} {_D}|(?:{_M} {_D}|{_D} {_M}|{_D}) {_YEAR}){_ENDED}(?! \d)",
+    rf"(?<!\d[./\\:,])(?:{PHONE_SHAPE.pattern}){_ENDED}",
+    rf"{_APART}{_ZIP_PLUS_4.pattern}{_ENDED}(?! \d)",
+    r"[$€£¥] ?\d[\d.,]*(?![\d.,]|[-/\\]\d)|(?<![\d.,])\d[\d.,]* ?[$€£¥](?! ?\d)",
+    r"(?<![^\W_])(?<!\*)(?<!\*[ \-])\*(?:[*\- ]*\*)?[^\W_]{1,3}(?![^\W_])"))  # a masked account: ***789
+# 1234.56 and 0.4375: a small decimal, not an account.
+_SMALL_DECIMAL = re.compile(r"(\d+)[.,]\d{1,2}|\d{1,3}\.\d+")
 
-    text     the (normalised) text that was scrubbed
-    covered  everything already replaced or listed in it
-    digits_labelled / letters_labelled  whether a number without or with
-             letters has an account label: a word before it or a heading above
 
-    Two forms, each also when it follows another number in a list:
-      * joined to something by a slash: "87654321/01". Not a date;
-      * letters and digits, more than max_digits: an IBAN.
-    Findings are of kind "review", reason "slash" or "too_long".
+def find_labelled_rest(text: str, *, covered: Iterable[Finding], listing: Iterable[Finding],
+                       ssn_label: Callable[[Finding], bool],
+                       digits_label: Callable[[Finding], bool],
+                       letters_label: Callable[[Finding], bool],
+                       is_known: Callable[[str], bool], min_digits: int, max_digits: int,
+                       breaks: Iterable[int] = ()) -> List[Finding]:
+    """The safety net: every labelled number that is neither replaced nor listed.
+
+    text       the (normalised) text that was scrubbed
+    covered    everything already replaced or listed in it
+    listing    those of them that a list of accounts can go on from
+    ssn_label / digits_label / letters_label  whether a number is labelled as an
+               SSN, or as an account without or with letters: by a word before
+               it or a heading above
+    breaks     where table cells start or end: no number is read across one
+
+    The other functions know a number by its layout. This one takes whatever
+    stands beside it or between its groups ("87654321/", "123.45.6789",
+    "8765_4321"), as long as it is labelled or goes on a list. Left out are
+    dates, times, phones, ZIP codes, amounts (with a currency sign or thousands
+    separators, unless the dictionary has the number) and small decimals.
+
+    Returns findings of kind "review", never to be replaced. The reason is
+    "ssn_label", "contains" for a dictionary account, "too_long", or "unclear"
+    when nobody can say where the number starts and ends.
     """
-    taken = SpanLookup(covered)
+    covered = list(covered)
+    rest = blank_out(text, covered)
+    plain = [Finding(*m.span(), "other", "") for pattern in _PLAIN_THINGS for m in pattern.finditer(rest)]
+    plain += [Finding(*m.span(), "other", "") for m in _THOUSANDS.finditer(rest)
+              if not is_known(m.group(0).split(".")[0])]
+    rest = blank_out(rest, plain)
+    taken = SpanLookup(listing)
     found: List[Finding] = []
-    for match in _WRITTEN_VALUE.finditer(text):
-        start, end, raw = match.start(), match.end(), match.group(0)
-        slash = "/" in raw
-        if not slash and len(raw) <= max_digits:
+
+    def judge(start: int, end: int, last: int) -> bool:
+        """List text[start:end] if it is labelled. last: where the one before it ends."""
+        raw = text[start:end]
+        digits, letters = len(digits_only(raw)), has_letters(raw)
+        plain_layout = re.fullmatch(r"[^\W_]+(?:-[^\W_]+)*", raw)
+        too_long = plain_layout and len(account_chars(raw)) > max_digits
+        if digits < min_digits and not (too_long and digits >= LETTERED_MIN_DIGITS) or _is_date(raw):
+            return False
+        item = Finding(start, end, "review", raw, reason="ssn_label")
+        # The digits that count: 1234.56 is an amount, not six digits.
+        decimal = _SMALL_DECIMAL.fullmatch(raw)
+        size = len(decimal.group(1) or "") if decimal else digits
+        if not (size >= _SHORTEST_SSN and ssn_label(item)):
+            if decimal and size < min_digits:
+                return False
+            before = max(taken.last_end(start) or -1, last)
+            between = text[before:start] if 0 <= before and start - before <= ACCOUNT_KEYWORD_WINDOW else ""
+            in_list = between.strip() and LIST_CONNECTOR.fullmatch(between)
+            if not (in_list or (letters_label if letters else digits_label)(item)):
+                return False
+            item = replace(item, reason="contains" if is_known(raw)
+                           else "too_long" if too_long else "unclear")
+        found.append(item)
+        return True
+
+    last = -1
+    for match in _JOINED_RUN.finditer(rest):
+        if not any(ch.isdigit() for ch in match.group(0)):
             continue
-        # Words at its ends are no part of it: "Account/87654321/closed".
-        while slash and "/" in raw and not any(ch.isdigit() for ch in raw.split("/", 1)[0]):
-            raw = raw.split("/", 1)[1]
-        while slash and "/" in raw and not any(ch.isdigit() for ch in raw.rsplit("/", 1)[1]):
-            raw = raw.rsplit("/", 1)[0]
-        start = text.index(raw, start, end)
-        end = start + len(raw)
-        digit_count = len(digits_only(raw))
-        letters = has_letters(raw)
-        long_code = (letters and digit_count >= LETTERED_MIN_DIGITS
-                     and len(account_chars(raw)) > max_digits and not re.search(r"[.,]", raw))
-        if (not (long_code or slash and digit_count >= min_digits)
-                or _is_date(raw) or taken.overlaps(start, end)):
-            continue
-        item = Finding(start, end, "review", raw, reason="slash" if slash else "too_long")
-        before = max(taken.last_end(start) or -1, found[-1].end if found else -1)
-        between = text[before:start] if 0 <= start - before <= ACCOUNT_KEYWORD_WINDOW and before >= 0 else ""
-        in_list = between.strip() and LIST_CONNECTOR.fullmatch(between)
-        if in_list or (letters_labelled if letters else digits_labelled)(item):
-            found.append(item)
+        for start, end in _sensible_parts(rest, match.start(), match.end(), min_digits):
+            if judge(start, end, last):
+                last = end
+                continue
+            if has_letters(rest[start:end]):  # letters may not count; plain digits do
+                for piece in re.finditer(r"(?<![^\W_])\d+(?![^\W_])", rest[start:end]):
+                    if judge(start + piece.start(), start + piece.end(), last):
+                        last = start + piece.end()
+    # Then what blanks and brackets hold apart, inside one table cell.
+    rest = blank_out(rest, found)
+    for at in breaks:
+        if 0 < at < len(rest) and rest[at - 1].isspace():
+            rest = rest[:at - 1] + "\0" + rest[at:]
+    last = -1
+    for match in _SPREAD_RUN.finditer(rest):
+        if judge(match.start(), match.end(), last):
+            last = match.end()
     return found
+
+
+def _sensible_parts(text: str, start: int, end: int, min_digits: int) -> List[Tuple[int, int]]:
+    """Cut one _JOINED_RUN into what is one number each.
+
+    Words at its ends are no part of it ("Account/87654321/closed"), except
+    when joined by a dash ("AB-7654321/01"). Two long numbers with something
+    other than a dash between them are two ("87654321,87654322").
+    """
+    parts: List[List[Tuple[int, int]]] = [[]]
+    for piece in re.finditer(r"[^\W_]+(?:-[^\W_]+)*", text[start:end]):
+        span = (start + piece.start(), start + piece.end())
+        before = parts[-1][-1:]
+        if before and all(sum(ch.isdigit() for ch in text[a:b]) >= min_digits for a, b in (before[0], span)):
+            parts.append([])
+        parts[-1].append(span)
+    out = []
+    for part in parts:
+        numbers = [span for span in part if any(ch.isdigit() for ch in text[slice(*span)])]
+        if numbers:
+            out.append((numbers[0][0], numbers[-1][1]))
+    return out
 
 
 def find_ssn_column_rest(text: str) -> List[Finding]:
@@ -1346,14 +1454,6 @@ def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],
 # ---------------------------------------------------------------------------
 # Numbers with no label
 # ---------------------------------------------------------------------------
-
-# US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567,
-# +1 555 123 4567. Never listed when unlabelled. Trade-off: an account number
-# written in the same 3-3-4 layout is not listed either; with a label
-# ("Account 555-123-4567") it is, since labelled numbers are always found
-# whatever their layout.
-PHONE_SHAPE = re.compile(
-    r"(?<![^\W_]|-)(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![^\W_]|-)")
 
 # ISO dates such as 2024-01-15, and dashed dates with the year last
 # (01-15-2024). Never listed when unlabelled.

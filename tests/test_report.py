@@ -166,6 +166,9 @@ def test_summary_plurals():
     ("Statement 87654321.2026.csv", "Statement ********.*026.csv"),
     ("(87654321,2026)", "(********,*026)"),
     ("87654321, 87654321.", "*****321, *****321."),
+    # Listed with a sign between its groups.
+    ("Ref 8765) 4321", "Ref ****) *321"),
+    ("8765 / 4321 x 8765\u200b4321", "**** / *321 x ****\u200b*321"),
 ])
 def test_hide_numbers(text, expected):
     assert hide_numbers(text, {
