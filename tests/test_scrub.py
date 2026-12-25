@@ -20,6 +20,8 @@ from scrubber.scrub import ColumnCell, TextScrubber, mask_account, mask_ssn
 from scrubber.suspects import NO_ID_REASONS
 from tests.conftest import approve, write_dictionary
 
+CONFIRMED = frozenset({"078051120"})
+
 
 @pytest.fixture
 def scrubber(make_settings, dictionary_path):
@@ -980,3 +982,60 @@ def test_short_ssn_needs_its_own_heading(scrub_text):
             assert scrub_text("dictionary", value, header) == (value, [(value, "ssn_label")]), (header, value)
         assert scrub_text("dictionary", "212345678", header)[0] == "XXX-XX-XXXX", header
         assert scrub_text("dictionary", "44332211", header)[0] == "ACCT1", header
+
+
+# Scenario: a confirmed SSN is replaced wherever its digits appear, including
+# when labelled (which would also trigger bare-SSN detection without confirmed).
+# The number is replaced exactly once, not twice, so the output is never
+# XXX-XX-XXXXXX.
+# Protects: a person's approval reaches every layout and every mode.
+# A failure means the confirmed SSN stays readable, or is replaced twice.
+def test_confirmed_ssn_is_replaced_once(make_settings, dictionary_path):
+    replacement = "XXX-XX-XXXX"
+
+    def make(mode):
+        return TextScrubber(
+            make_settings(mode=mode),
+            AccountDictionary.load(dictionary_path),
+            confirmed_ssns=CONFIRMED,
+        )
+
+    # Plain label: bare-SSN detection would also find it; confirmed must win.
+    for mode in ("dictionary", "last3"):
+        scrubber = make(mode)
+        out, records = scrubber.scrub("SSN 078051120", "p1")
+        assert out == f"SSN {replacement}", f"mode={mode}"
+        assert len(records) == 1 and records[0].kind == "ssn", f"mode={mode}: {records}"
+
+    # Under "SSN / Phone": names_ssn is False, so bare detection skips it.
+    # Confirmed must still find and replace it.
+    for mode in ("dictionary", "last3"):
+        scrubber = make(mode)
+        out, records = scrubber.scrub("078051120", "p1", column_header="SSN / Phone")
+        assert out == replacement, f"mode={mode} (SSN/Phone heading)"
+        assert records[0].kind == "ssn"
+
+    # plan() with a column cell heading.
+    for mode in ("dictionary", "last3"):
+        scrubber = make(mode)
+        text = "078051120"
+        cell = ColumnCell(0, len(text), "SSN / Phone")
+        scrubber.start_suspects()
+        records = [rec for *_, rec in scrubber.plan(text, "p1", columns=[cell])]
+        # Exactly one SSN replacement.
+        assert len(records) == 1 and records[0].kind == "ssn", f"mode={mode}: {records}"
+
+
+# Scenario: scrubbing already-scrubbed output (with confirmed SSNs active)
+# changes nothing: idempotence is preserved.
+# Protects: running the tool twice doesn't add noise or fail the safety check.
+# A failure means the tool modifies its own replacements on a second run.
+def test_confirmed_ssn_twice_changes_nothing(make_settings, dictionary_path):
+    scrubber = TextScrubber(
+        make_settings(), AccountDictionary.load(dictionary_path),
+        confirmed_ssns=CONFIRMED,
+    )
+    once, _ = scrubber.scrub("SSN 078051120", "p1")
+    assert once == "SSN XXX-XX-XXXX"
+    twice, records = scrubber.scrub(once, "p1")
+    assert twice == once and records == []

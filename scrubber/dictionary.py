@@ -12,13 +12,15 @@ DATA FLOW
     Adding accounts, only after a person explicitly approved them:
       -> id_for(): known number -> its ID; new number -> next ACCT ID
          (ACCT4), remembered in memory only
-      -> save(): backup copy, then new rows appended and the file replaced
-         in one step
+      -> save(): safety checks, reload verification, backup copy, then new
+         rows appended and the file replaced in one step
 
 KEY RULES
     * No run adds rows: a number that only looks like an account is listed for
-      a person to judge (suspects.py). So nothing a run does calls id_for() or
-      save(), and the file, its folder and its lock file are left alone.
+      a person to judge (suspects.py). confirm.py is the only module that calls
+      id_for() or save(), and only after a person explicitly approved accounts
+      on the page.  A plain run leaves the file, its folder and its lock
+      file completely alone.
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
@@ -53,6 +55,15 @@ KEY RULES
       deleting it could let two runs lock different files.
     * Excel's lock file (~$accounts.xlsx) means the workbook is open; we stop
       instead of fighting Excel for the file.
+    * save() refuses before writing if the file is read-only, or if it
+      holds macros, charts, pictures, pivot tables or embedded files that
+      openpyxl would silently drop on resave.  The temp file is created with
+      mode 0600 and then copymode copies the owner's permissions before the
+      atomic replace, so the saved file keeps whatever mode the owner set.
+    * save() reloads the saved temp file and compares every account mapping:
+      if anything is different (a formula in the Account Number or Account ID
+      column is the most common cause), it refuses before touching the
+      original.  The backup is made only after that check passes.
 """
 
 from __future__ import annotations
@@ -62,6 +73,7 @@ import os
 import re
 import shutil
 import sys
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -79,6 +91,18 @@ ID_PREFIX = "ACCT"
 
 # An ACCT ID in any case and zero padding: "ACCT0012" -> "0012".
 _ACCT_ID = re.compile(rf"^{ID_PREFIX}(\d+)$", re.IGNORECASE)
+
+# Zip members that openpyxl drops silently when it resaves a workbook.
+# Any member whose name starts with one of these prefixes triggers a refusal.
+# Cell comments use xl/drawings/commentsDrawing..., so they are NOT matched.
+_LOST_ON_SAVE = (
+    "xl/vbaProject.bin",
+    "xl/media/",
+    "xl/charts/",
+    "xl/drawings/drawing",
+    "xl/pivotTables/",
+    "xl/embeddings/",
+)
 
 
 def has_note(number_text: str) -> bool:
@@ -353,12 +377,15 @@ class AccountDictionary:
 
         Does nothing (returns None) when no new rows were made. Raises
         DictionaryLockedError if Excel opened the file since it was loaded.
+        Raises DictionaryError if the file is read-only, holds content that
+        openpyxl would drop on resave, or cannot round-trip its mappings.
         """
         if not self._new_rows:
             return None
         if lock_file_for(self.path).exists():
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({self.path.name}); close it and run again")
+        _refuse_unsafe_save(self.path)
         with save_lock(self.path):
             return self._save_locked(backup)
 
@@ -368,8 +395,6 @@ class AccountDictionary:
             raise DictionaryError(
                 f"{self.path.name} was changed while the run was going (maybe by another "
                 f"run); nothing was added to it. Run again")
-
-        backup_path = self._backup() if backup else None
 
         workbook = openpyxl.load_workbook(self.path)
         sheet = workbook.worksheets[0]
@@ -386,10 +411,36 @@ class AccountDictionary:
             cell.number_format = "@"  # text format keeps leading zeros
             sheet.cell(row=row, column=self._id_col, value=new_id)
 
-        # Write a temp file next to the real one, then swap it in at once.
+        # Write a private temp file next to the real one.  It is created at
+        # mode 0600 so that it is never readable by other users, even briefly.
         temp = self.path.with_name(f".{self.path.stem}.saving-{os.getpid()}{self.path.suffix}")
         try:
+            temp.unlink(missing_ok=True)
+            os.close(os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             workbook.save(temp)
+
+            # Reload the temp file to verify that every account mapping
+            # survived the round-trip.  If a cell in the number or ID column
+            # holds a formula, openpyxl strips its cached value on save and
+            # the reload reads None, causing a mismatch or a DictionaryError.
+            try:
+                reloaded = AccountDictionary.load(temp)
+            except DictionaryError:
+                reloaded = None
+            if reloaded is None or reloaded._ids_by_key != self._ids_by_key:
+                raise DictionaryError(
+                    f"{self.path.name} can't be saved safely from here (a formula in its "
+                    f"Account Number or Account ID column is one cause); add the accounts "
+                    f"in Excel. Nothing was added")
+
+            # Copy permissions from the owner's file so the replacement keeps
+            # whatever mode the owner had set (e.g. 0600 for a private file).
+            shutil.copymode(self.path, temp)
+
+            # Make the backup only after all checks pass, so a refused save
+            # leaves no backup behind.
+            backup_path = self._backup() if backup else None
+
             os.replace(temp, self.path)
         finally:
             if temp.exists():
@@ -490,6 +541,29 @@ def _file_stamp(path: Path) -> Tuple[int, int]:
     """(size, modified time in ns) of a file, to tell whether it changed."""
     info = Path(path).stat()
     return info.st_size, info.st_mtime_ns
+
+
+def _refuse_unsafe_save(path: Path) -> None:
+    """Raise DictionaryError before writing if the file can't be saved safely.
+
+    Two situations are caught here, before any temp file is created:
+    - The file is not writable by the current process (read-only file or
+      a folder the user can't write to).
+    - The file holds zip members that openpyxl drops silently on resave:
+      macros (xl/vbaProject.bin), charts (xl/charts/), pictures
+      (xl/media/), drawing objects (xl/drawings/drawing...), pivot tables
+      (xl/pivotTables/) and embedded files (xl/embeddings/).  Cell
+      comments live in xl/drawings/commentsDrawing..., which does NOT
+      match, so they are preserved.
+    """
+    if not os.access(path, os.W_OK):
+        raise DictionaryError(f"{path.name} is read-only; nothing was added to it")
+    with zipfile.ZipFile(path) as zf:
+        for name in zf.namelist():
+            if any(name.startswith(prefix) for prefix in _LOST_ON_SAVE):
+                raise DictionaryError(
+                    f"{path.name} holds macros, pictures or charts that would be lost; "
+                    f"add the accounts in Excel. Nothing was added")
 
 
 def _last_used_row(sheet, *columns: int) -> int:

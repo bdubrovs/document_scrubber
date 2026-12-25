@@ -28,10 +28,10 @@ KEY RULES
       a wrong guess would be repeated in every later file.
     * find() still returns such numbers: tables.py needs them to tell a number
       from a column label.
-    * Priority when two rules want the same digits: a formatted SSN first,
-      then a number already in the dictionary, then a plain keyword-marked
-      SSN, then a longer number holding a dictionary account, then a suspected
-      account number.
+    * Priority when two rules want the same digits: a confirmed SSN first,
+      then a formatted SSN, then a number already in the dictionary, then a
+      plain keyword-marked SSN, then a longer number holding a dictionary
+      account, then a suspected account number.
     * A PDF page is read as one text, and its table cells are then looked at
       once more on their own, with the heading printed above them. A cell can
       add a finding or say what kind it is, but never undoes a known account.
@@ -52,7 +52,7 @@ import bisect
 import re
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Dict, Iterator, List, Sequence, Set, Tuple
+from typing import AbstractSet, Dict, FrozenSet, Iterator, List, Sequence, Set, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_KEYWORD_WINDOW,
@@ -68,6 +68,7 @@ from scrubber.detectors import (
     find_accounts,
     find_bare_ssns,
     find_beside_lettered,
+    find_confirmed_ssns,
     find_formatted_ssns,
     find_inside,
     find_labelled_rest,
@@ -155,11 +156,20 @@ class TextScrubber:
                 accounts to replace. It is only read, never added to.
     """
 
-    def __init__(self, settings: Settings, dictionary: AccountDictionary):
+    def __init__(self, settings: Settings, dictionary: AccountDictionary,
+                 confirmed_ssns: AbstractSet[str] = frozenset()):
+        """Create a scrubber.
+
+        confirmed_ssns  9-digit strings the user approved as SSNs; they are
+                        replaced wherever their digits appear, in any layout,
+                        before the other rules run.  Only in memory; never
+                        written to the dictionary file.
+        """
         if dictionary is None:
             raise ValueError("both modes need a loaded AccountDictionary")
         self.settings = settings
         self.dictionary = dictionary
+        self.confirmed_ssns: FrozenSet[str] = frozenset(confirmed_ssns)
         self._kinds: Dict[str, Tuple[bool, bool]] = {}  # see _column_kinds
         self._within = ""  # put before every place, see within()
         self.start_suspects()
@@ -481,8 +491,11 @@ class TextScrubber:
         text = reading_form(text)
         column_is_ssn, column_is_account = self._column_kinds(column_header)
 
-        # 1. Formatted SSNs win over everything.
-        formatted = find_formatted_ssns(text)
+        # 1. Confirmed SSNs win over everything; formatted SSNs that don't
+        #    overlap them come next.
+        confirmed = find_confirmed_ssns(text, self.confirmed_ssns)
+        formatted = confirmed + [f for f in find_formatted_ssns(text)
+                                 if not _overlaps_any(f, confirmed)]
         # 2. Account numbers (known ones anywhere; new ones by context).
         accounts = find_accounts(
             text, keywords=s.account_keywords, exclude=s.exclude_keywords,
@@ -507,10 +520,12 @@ class TextScrubber:
         accounts = [a for a in accounts if not _overlaps_any(a, lettered)]
         accounts = sorted(accounts + lettered, key=lambda f: f.start)
         known = [a for a in accounts if a.known]
-        # 3. Plain SSNs, unless the dictionary already claimed those digits.
+        # 3. Plain SSNs, unless the dictionary or a confirmed SSN already
+        #    claimed those digits.  Without excluding confirmed, a labelled
+        #    plain SSN would be replaced twice, giving XXX-XX-XXXXXX.
         bare = [f for f in find_bare_ssns(text, s.ssn_keywords, column_is_ssn,
                                              self.names_ssn(column_header))
-                if not _overlaps_any(f, known)]
+                if not _overlaps_any(f, known + confirmed)]
         # 4. Dictionary accounts that are only part of something longer.
         inside = find_inside(blank_out(text, formatted + known + bare),
                              self._is_known, s.min_digits)

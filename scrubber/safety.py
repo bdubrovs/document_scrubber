@@ -12,7 +12,7 @@ WHERE IT SITS
 from __future__ import annotations
 
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import AbstractSet, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_CANDIDATE,
@@ -20,6 +20,7 @@ from scrubber.detectors import (
     account_chars,
     account_key,
     digits_only,
+    find_confirmed_ssns,
     find_formatted_ssns,
     find_spaced_known,
     has_letters,
@@ -138,10 +139,14 @@ def blanker(numbers: Iterable[str]) -> Callable[[str], str]:
 
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
                     min_digits: int, without: Optional[Iterable[str]] = None,
-                    without_ssns: Optional[Iterable[str]] = None) -> Optional[str]:
+                    without_ssns: Optional[Iterable[str]] = None,
+                    confirmed_ssns: AbstractSet[str] = frozenset()) -> Optional[str]:
     """Return why the strings are unsafe, or None if they are clean.
 
     Unsafe means one of:
+      * a confirmed SSN's digits can still be found in any single string
+        (checked string by string, never the joined text, so digits split
+        across two strings are not a miss);
       * a replaced value can still be found as a whole number. Only values
         with at least min_digits digits (and every SSN) are checked: a short
         known account number ("12345") is only replaced in account context,
@@ -155,8 +160,16 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
              account number inside one is not a miss; anywhere else it still is
     without_ssns  the same for SSNs: only the longer numbers listed because
              they look like they hold one are blanked out
+    confirmed_ssns  9-digit strings the user approved; each is checked in
+             every string individually (a confirmed SSN is never the joined text)
     The reason never contains the value itself.
     """
+    strings = list(strings)
+    # Check confirmed SSNs first, string by string.  Digits split across two
+    # separate strings are not one number, so we never join them here.
+    for s in strings:
+        if find_confirmed_ssns(reading_form(s), confirmed_ssns):
+            return "an SSN you confirmed is still readable"
     raw = "\n".join(strings)
     raw_ssns = raw if without_ssns is None else "\n".join(without_ssns)
     raw_without = raw if without is None else "\n".join(without)

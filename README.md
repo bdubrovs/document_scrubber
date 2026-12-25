@@ -9,8 +9,9 @@ an output folder.
 - Account numbers **in your Excel dictionary** become their ID (`ACCT1`). You
   can choose to keep only their last 3 digits (`*****789`) instead.
 - **Any other account number stays readable.** The scrubber lists the ones it
-  suspects, warns you, and writes them to an Excel list. You decide which are
-  accounts, copy those into the dictionary and run again.
+  suspects and warns you. You decide: on the page with **Approve**, **Change** and
+  **Deny** buttons, or by copying rows from an Excel list into the dictionary. Then
+  the files are scrubbed again. Suspected SSNs can be approved on the page too.
 - Every change is listed on screen, with the original numbers masked
   in the command line's report and in full on the page in your browser.
 - Use it from the command line, or from a simple page in your browser
@@ -114,8 +115,7 @@ Your browser opens a page where you can:
      warnings and a **Download scrubbed copy** link.
 
    One file by itself shows without tabs. A number that was replaced several
-   times is one row, with how often and where; past five places, click
-   **more places** for the rest. With numbers masked, rows marked
+   times is one row, with how often and every place. With numbers masked, rows marked
    **look-alike** are different numbers whose visible digits are the same.
 
    The scrubbed copies are also saved in the output
@@ -123,7 +123,9 @@ Your browser opens a page where you can:
    **in full**, so you can recognise them. To mask them, for example when
    someone can see your screen, untick **Show original numbers in the results**
    before you scrub. The page doesn't write the Excel list.
-5. When you're done, press Ctrl+C in the terminal window you started it
+5. Decide about the suspected numbers with the buttons in each row, then click
+   **Scrub again** (see [On the page](#on-the-page)).
+6. When you're done, press Ctrl+C in the terminal window you started it
    from. Closing the browser tab doesn't stop it.
 
 Options: `--settings FILE` uses another settings file; `--no-browser` only
@@ -147,6 +149,11 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
   (closing the window, a power cut) stops being refreshed and is deleted by
   the next run or page start once it is 5 minutes stale. If the page starts
   sooner, it names the folder and leaves it for the next time.
+- The list of suspected numbers, the SSNs you approve and the numbers you deny
+  are kept only in memory, until the next **Scrub** or until the program stops. The
+  page sends back only which rows you chose, never the numbers. Only accounts you approve are saved, in your dictionary.
+- **Scrub again** sends the same files from your browser once more, since the
+  uploaded copies are already deleted.
 - Download links belong to the latest run: after a newer run (say in
   another tab), older links stop working instead of giving another run's
   file.
@@ -180,6 +187,9 @@ Download them first, then scrub the downloaded file:
   "Account or SSN" or "SSN Verified Date" they are listed instead.
 - An SSN joined to more digits or letters (`123-45-6789-01`, `ID-123-45-6789`)
   may be something else: it is left as it is and listed as a possible SSN.
+- A possible SSN that you approve on the page: in all of that run's files, however its
+  9 digits are grouped (`234567890`, `234 56 7890`, `234.56.7890`), but not
+  as part of a longer number.
 - Numbers that can't be real SSNs (starting 000, 666 or 9, or with an all-zero
   group) are left alone. Under an SSN heading, or right after a word like "SSN",
   a number of 7 or more digits that isn't replaced is listed as a possible SSN,
@@ -357,8 +367,10 @@ This creates the `data/` folder if needed and never overwrites a dictionary
 that is already there (`-n`).
 
 - **A run never changes the dictionary.** It only reads it, in both modes. You
-  add the accounts, by hand or from the
-  [list of suspected ones](#suspected-account-numbers).
+  add the accounts: by hand, from the
+  [Excel list](#with-the-excel-list), or by approving them
+  [on the page](#on-the-page). Only **Scrub again** on the page writes to it, and
+  only the accounts you approved, as new rows at the bottom.
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
@@ -385,7 +397,7 @@ that is already there (`-n`).
 - **Close the dictionary in Excel** before running; the tool stops if Excel
   has it open.
 - **Two runs at once** (two terminals, or the command line and the page) are
-  safe, since neither changes the dictionary. Two command-line runs write the
+  safe: runs only read the dictionary, and **Scrub again** locks it while it adds rows. Two command-line runs write the
   same Excel list, though: the last one to finish wins.
 - If the file has a problem (missing columns, one number with two IDs, one ID
   for two numbers, a row with only a number or only an ID, a note next to a
@@ -422,7 +434,7 @@ which setting to fix.
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
 | | `min_digits` / `max_digits` | `6` / `17` | Length range for suspected account numbers. A labelled number that is shorter is not listed |
 | | `with_letters` | `review` | Which suspected account numbers with letters are listed: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
-| | `backup_dictionary` | `yes` | Back up before the scrubber adds rows. No run adds any now, so it has no effect |
+| | `backup_dictionary` | `yes` | Save a dated copy of the dictionary before **Scrub again** on the page adds accounts to it |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the command line's report. The page has its own checkbox |
@@ -474,14 +486,15 @@ with the reason and where it is:
 | Group | Reasons shown | What it means |
 |---|---|---|
 | **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP; labelled as an account, but it is not clear where the number starts or ends | Probably an account. Gives the warning and exit code `3` |
-| **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
+| **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. If it is one, approve it on the page; don't add it to the dictionary |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
 - The page shows numbers in full unless you untick the checkbox. The command line
   masks them (last 3 digits) on screen and in the `--report` file, also where
   they are part of a file name, unless you use `--show-originals`.
-- The screen shows the first 50 of each group and 3 places for each number; the
-  page 1,000 and 5. A line or a total always says how many more there are.
+- The screen shows the first 50 of each group and 3 places for each number. The page
+  shows the first 1,000 of each group, and every place of a number when you click its
+  place. A line or a total always says how many more there are.
 - In the `--report` file each number and file is a row of type `suspected
   account`, `possible SSN` or `long number`. Likely accounts and possible SSNs
   are all there; after 1,000 unsure ones a row says how many are left out.
@@ -503,7 +516,38 @@ with the reason and where it is:
   `min_digits` (6), numbers with letters and no label, and anything in pictures
   or in files that failed or were skipped.
 
-**The Excel list.** The command line also writes `accounts.suspected.xlsx` next to
+### On the page
+
+Each row shows the number (masked if you unticked the checkbox), its type and one place. Click the
+place to see why it is listed and everywhere else it is. Then click:
+
+| Button | What **Scrub again** will do |
+|---|---|
+| **Approve** | Treat it as what it looks like: add the account to the dictionary, or replace the SSN |
+| **Change to SSN** / **Change to account** | Treat it as the other one. **Change to SSN** is there for every plain number of 7 to 9 digits (an SSN stored as a number loses its leading zeros) |
+| **Deny** | Nothing: it stays readable, and moves to **Denied** below the list |
+
+Nothing changes until you click **Scrub again**. Until then the row stays where it is,
+and **Undo** beside it takes the decision back, also after **Deny**. **Scrub again** scrubs the same files again and says which IDs the accounts got.
+
+- **Approved accounts** are saved in the dictionary, so every later run replaces
+  them too. **Approved SSNs** are never saved: they are replaced in these files, and
+  a new **Scrub** lists them again.
+- **Denied numbers** stay denied while you scrub the same files again. To take one
+  back after that, open **Denied** below the list and click **Undo**. A new
+  **Scrub** forgets it and lists them again. Denied SSNs and accounts are still
+  readable in the copies.
+- **No Approve button** means the number can't be added as it stands, for
+  example because a word is joined to it or it is part of a longer number. If it is an
+  account, type the right number into the dictionary in Excel.
+- If the dictionary is open in Excel, or a file was changed or moved since you chose it,
+  nothing is added and your decisions stay on the page.
+- If a number was in a **file name**, the new copy has a new name. The page names the
+  earlier copy, which still shows the number: delete it from the output folder.
+
+### With the Excel list
+
+The command line also writes `accounts.suspected.xlsx` next to
 the dictionary (named after it). It holds the **full numbers**, so keep it
 private and don't share it with the scrubbed files. On macOS and Linux only you
 can open it. Each command-line run replaces it, and one that finds nothing
@@ -512,7 +556,7 @@ as it is, so delete it yourself when you no longer need it.
 The scrubber never scrubs any file whose name ends in `.suspected.xlsx`, whichever
 dictionary it belongs to, and refuses to put another file in the place of the current one.
 
-**To approve accounts:**
+To approve accounts:
 
 1. Open `accounts.suspected.xlsx` and find the rows that really are accounts.
 2. Copy their **Account Number** and **Account ID** cells (columns A and B) to the
@@ -524,9 +568,8 @@ dictionary it belongs to, and refuses to put another file in the place of the cu
    copy: the new one has a new name, and the old name still holds the number.
 
 The IDs are suggestions for the dictionary as it was during that run. Once you
-have added other rows to it, run again for a fresh list before you copy more.
-Numbers you don't add are listed again after every run; the scrubber doesn't
-remember that you rejected them.
+have added other rows to it, by hand or on the page, run again for a fresh list before
+you copy more. Numbers you don't add are listed again after every run.
 
 If a kind of label is missing, add it (for example `member id`) to
 `keywords` in `settings.ini`; numbers after it are then listed as likely.
@@ -576,12 +619,12 @@ below 90%.
 of files of every type, with the network blocked inside those processes too
 (`tests/offline_guard/`). It checks every part of every output for leftover
 numbers, that look-alikes (phones, dates, amounts) survive, that unlisted
-accounts are listed and left alone, ID consistency across files and runs, two runs at once, large files, broken files, and a
+accounts are listed and left alone until approved, ID consistency across files and runs, two runs at once, large files, broken files, and a
 whole session on the page.
 
 `tests/test_browser.py` uses the page in real browsers: choosing files,
-moving between the results' tabs, downloading, changing settings from the
-keyboard, stopping it with Ctrl+C. It is
+moving between the results' tabs, approving and denying suspected numbers,
+downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
 skipped unless you name the browsers. To run it in the Chrome you already have
 (`msedge` works too; `firefox` and `webkit` need
 `python -m playwright install firefox webkit` first):
@@ -609,7 +652,8 @@ scrubber/
   run.py          one scrub run, shared by cli.py and ui.py
   settings.py     reads and checks settings.ini
   detectors.py    finds SSNs and account numbers in text
-  dictionary.py   the Excel account dictionary (read, look up; runs never add or save)
+  confirm.py      checks what was approved or denied on the page, adds the accounts
+  dictionary.py   the Excel account dictionary (read, look up; only confirm.py adds and saves)
   tables.py       finds the header row of a table
   scrub.py        decides each replacement and applies it to text
   suspects.py     merges suspected account numbers of all files into one list

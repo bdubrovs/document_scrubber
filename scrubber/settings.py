@@ -72,7 +72,7 @@ class Settings:
     exclude_keywords: tuple      # words that mean "this number is not an account"
     min_digits: int              # shortest suspected account number
     max_digits: int              # longest suspected account number
-    backup_dictionary: bool      # back up the dictionary when rows are added (no run does)
+    backup_dictionary: bool      # back it up before confirm.py adds approved accounts
     ssn_replacement: str         # text that replaces every SSN
     ssn_keywords: tuple          # words that mark a 9-digit number as an SSN
     show_originals: bool         # print full original numbers in the report

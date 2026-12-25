@@ -1,7 +1,7 @@
 """
 WHAT IS UNDER TEST
     SSN detection in scrubber/detectors.py: find_ssns, is_valid_ssn,
-    digits_only and keyword_before.
+    digits_only, keyword_before, find_confirmed_ssns and ssn_to_confirm.
 
 HOW IT WORKS
     Pure functions on strings; no files. Every number is made up.
@@ -11,7 +11,13 @@ from __future__ import annotations
 
 import pytest
 
-from scrubber.detectors import digits_only, find_ssns, is_valid_ssn
+from scrubber.detectors import (
+    digits_only,
+    find_confirmed_ssns,
+    find_ssns,
+    is_valid_ssn,
+    ssn_to_confirm,
+)
 
 KEYWORDS = ("ssn", "social security", "ss#", "ss no")
 
@@ -140,3 +146,96 @@ def test_digits_only_normalises():
     assert digits_only("０７８-05-1120") == "078051120"
     assert digits_only("12²3") == "123"
     assert find_ssns("０７８-０５-１１２０", KEYWORDS)[0].text == "０７８-０５-１１２０"
+
+
+# --- find_confirmed_ssns ---
+
+# Scenario: a confirmed SSN written in many different layouts.
+# Protects: the scrubber replaces the number however it appears in the
+# document, so no layout slips through after a person approved it.
+# A failure means an approved SSN is left readable in some file types.
+@pytest.mark.parametrize("text, confirmed, expected_text", [
+    # Plain 9 digits.
+    ("234567890", "234567890", "234567890"),
+    # Dashed layout.
+    ("234-56-7890", "234567890", "234-56-7890"),
+    # Spaced layout.
+    ("234 56 7890", "234567890", "234 56 7890"),
+    # Dot-separated layout.
+    ("234.56.7890", "234567890", "234.56.7890"),
+    # Mixed break: five digits then dash then four.
+    ("23456-7890", "234567890", "23456-7890"),
+    # Non-breaking hyphen (U+2011) is normalised to a plain dash first.
+    ("234\u201156\u20117890", "234567890", "234\u201156\u20117890"),
+    # Digit by digit with spaces.
+    ("2 3 4 5 6 7 8 9 0", "234567890", "2 3 4 5 6 7 8 9 0"),
+    # SSN followed by an extra group: match stops at 9 digits.
+    ("234567890-01", "234567890", "234567890"),
+    # SSN inside a code (letters before it are not digits so they don't block).
+    ("ID-234-56-7890", "234567890", "234-56-7890"),
+    # SSN with letters glued on (the digits are found inside the token).
+    ("AB234567890", "234567890", "234567890"),
+    # 8-digit version of an SSN with a leading zero (zfill makes it 9).
+    ("78051120", "078051120", "78051120"),
+])
+def test_confirmed_ssn_forms(text, confirmed, expected_text):
+    findings = find_confirmed_ssns(text, {confirmed})
+    assert findings, f"expected a match in {text!r} for confirmed {confirmed!r}"
+    assert findings[0].text == expected_text
+    assert findings[0].kind == "ssn"
+
+
+# Scenario: texts that must NOT be matched with the given confirmed set.
+# Protects: a confirmed SSN does not replace digits that happen to share a
+# few of its characters but are a different number.
+# A failure means unrelated numbers are destroyed.
+@pytest.mark.parametrize("text, confirmed", [
+    # 10 digits: too long even with the confirmed number inside.
+    ("1234567890", "234567890"),
+    # Different 9 digits: not in the confirmed set.
+    ("2345678901", "234567890"),
+    # A phone number: 10 digits in all, so never the 9 confirmed ones.
+    ("234-567-8901", "234567890"),
+    # Digits split across a line break: gaps never cross line boundaries.
+    ("23456\n7890", "234567890"),
+    # Empty confirmed set: nothing is ever matched.
+    ("234567890", ""),
+])
+def test_confirmed_ssn_leaves_others(text, confirmed):
+    confirmed_set = {confirmed} if confirmed else set()
+    assert find_confirmed_ssns(text, confirmed_set) == []
+
+
+# --- ssn_to_confirm ---
+
+# Scenario: ssn_to_confirm infers the right 9-digit value from a sighting.
+# Protects: the confirm choice offered to the user is the one the scrubber
+# will actually replace, in every layout a sighting can have.
+# A failure means the user confirms something the scrubber won't find, or
+# a code with letters is offered as an SSN without a label.
+@pytest.mark.parametrize("written, labelled, expected", [
+    # Valid 9 digits (no label needed).
+    ("123456789", False, "123456789"),
+    ("123456789", True, "123456789"),
+    # Invalid SSN area (9xx) without a label: rejected.
+    ("912345678", False, ""),
+    # Invalid SSN but labelled: accepted (the label means a person said so).
+    ("912345678", True, "912345678"),
+    # 7 digits labelled: pad to 9 (leading zeros were lost).
+    ("1234567", True, "001234567"),
+    # 8 digits labelled: pad to 9.
+    ("12345678", True, "012345678"),
+    # SSN inside a longer number with letters, labelled: extracted.
+    ("ID-234-56-7890", True, "234567890"),
+    # One SSN with more digits after it: the SSN alone is offered.
+    ("234-56-7890-01", False, "234567890"),
+    ("234567890-01", True, "234567890"),
+    # Two distinct SSNs inside the text: ambiguous, return "".
+    ("123-45-6789 234-56-7890", True, ""),
+    # 10 digits: no SSN shape matches, return "".
+    ("1234567890", True, ""),
+    # Letters and no label: reject (may be a code, not a lost-zero SSN).
+    ("AB234567890", False, ""),
+])
+def test_ssn_to_confirm(written, labelled, expected):
+    assert ssn_to_confirm(written, labelled) == expected

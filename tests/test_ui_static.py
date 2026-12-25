@@ -72,8 +72,9 @@ def test_script_requests_use_secret():
     assert 'headers = Object.assign({ "X-Scrubber-Token": token }' in js
     assert js.count("fetch(") == 1  # every request goes through api()
     assert re.findall(r'api\("(/api/[a-z/]+)', js) == ["/api/settings", "/api/clear", "/api/run",
-                                                        "/api/settings/edit", "/api/settings/save"]
-    assert "`/api/upload?name=${encodeURIComponent(chosen[i].name)}&batch=${encodeURIComponent(batch)}`" in js
+                                                        "/api/confirm", "/api/settings/edit",
+                                                        "/api/settings/save"]
+    assert "`/api/upload?name=${encodeURIComponent(files[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
 
@@ -93,13 +94,13 @@ def test_settings_tab_sends_only_changes():
 # that fills them.
 # Protects: the warning is an alert, hidden while empty; an earlier run's
 # warning and list are cleared before anything else is shown; the list has a
-# table with number, reason and place, and counts what it leaves out.
+# table with number, type, place and decision, and counts what it leaves out.
 # A failure means the page doesn't show what is still readable, or shows an
 # earlier run's.
 def test_page_shows_suspects():
     html, js = text("index.html"), text("app.js")
     order = [html.index(part) for part in (
-        'id="run-error"', '<p id="readable" class="error" role="alert" hidden></p>',
+        'id="run-error"', '<div id="confirmed" role="status"', '<p id="readable" class="error" role="alert" hidden></p>',
         'id="result-view"', 'id="files-overview"', 'id="suspects"', 'id="results"')]
     assert order == sorted(order)
     # The warning is above the tab container so it stays visible on every tab.
@@ -108,14 +109,29 @@ def test_page_shows_suspects():
     # Everything old goes first: when a run starts, before anything can fail,
     # and when its results arrive.
     clear = js[js.index("function clearResults"):js.index("function showResults")]
-    assert '$("readable").hidden = true;' in clear and '["files-overview", "suspects", "results", "summary", "result-tabs"]' in clear
+    assert '$("readable").hidden = true;' in clear
+    assert '["confirmed", "files-overview", "suspects", "results", "summary", "result-tabs"]' in clear
     run = js[js.index("async function scrub()"):js.index("function clearResults")]
     assert run.index("clearResults();") < run.index("limitProblem(chosen)")
     assert show.index("clearResults();") < show.index("if (result.error)")
     assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
-    assert '["Number", "Why", "Where"]' in show and "more, also still readable" in show
-    assert "Never add an SSN to the dictionary" in show
+    assert '["Number", "Type", "Where", "Decision"]' in show and "more, also still readable" in show
+    assert "Nothing changes until you click Scrub again." in show
     assert ".review" not in text("app.css") and "file.review" not in js
+
+
+# Scenario: where the script gets a row's first decision, and what it sends.
+# Protects: a row starts undecided unless the server says it was denied; only
+# positions are sent, and only after the files.
+# A failure means a number is approved that nobody clicked, or a number
+# leaves the page.
+def test_page_decides_nothing_by_itself():
+    js = text("app.js")
+    assert re.findall(r"suspectRow\(item, group, oneFile, (.*?)\)\)", js) == ["null", '"denied"']
+    assert js.count("entry.decision = ") == 1  # only in decide(), which a click calls
+    confirm = js[js.index("async function confirmDecisions"):js.index("function showConfirmed")]
+    assert confirm.index("sendFiles(lastFiles") < confirm.index('"/api/confirm"')
+    assert ".map((r) => r.item.pick)" in confirm and "item.number" not in confirm
 
 
 # Scenario: the download link the script makes.
@@ -141,9 +157,9 @@ def test_no_quit_on_page(name):
 # Scenario: the script groups replacements by the row number the server assigned.
 # Protects: the page shows one table row per distinct number, using the server's
 # row number rather than the visible digits (which can be the same for two
-# different numbers); look-alike labels and the "more places" detail are present.
+# different numbers); look-alike labels are present, and no place is left out.
 # A failure means repeated replacements appear as separate rows, two different
-# numbers are merged, or the detail expansion is missing.
+# numbers are merged, or only some of a number's places are shown.
 def test_page_groups_by_the_servers_row():
     js = text("app.js")
     render = js[js.index("function renderReplacements"):js.index("function renderFile")]
@@ -151,7 +167,7 @@ def test_page_groups_by_the_servers_row():
     assert '["Original", "Replaced with", "Type", "Times", "Where"]' in render
     assert "Look-alikes are different numbers" in render
     places = js[js.index("function placesCell"):js.index("function renderReplacements")]
-    assert '"more place"' in places
+    assert "all.join" in places and "slice" not in places
 
 
 # Scenario: the script's part that draws the Overview's table of files.

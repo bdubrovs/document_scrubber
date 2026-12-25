@@ -73,6 +73,10 @@ KEY RULES
       too, since nobody would hear of it otherwise.
     * A PDF page can hold thousands of numbers, so the two functions above
       never compare each one with all the others (see SpanLookup).
+    * find_confirmed_ssns() finds the digits of an SSN a person approved,
+      in every layout: dashed, spaced, dotted, digit-by-digit, with leading
+      zeros lost. ssn_to_confirm() infers which 9-digit value a sighting
+      represents, so the page can offer the right confirm choice.
 """
 
 from __future__ import annotations
@@ -81,7 +85,7 @@ import bisect
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
+from typing import AbstractSet, Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -362,6 +366,75 @@ def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = Fal
             continue
         if column_is_ssn or keyword_before(text, match.start(), keywords, SSN_KEYWORD_WINDOW):
             findings.append(Finding(match.start(), match.end(), "ssn", match.group(0)))
+    return findings
+
+
+# Characters allowed between digit groups when matching a confirmed SSN.
+# Up to 5 non-word non-newline characters or underscores: covers dashes,
+# spaces, dots and similar separators but never letters, digits or line breaks.
+_SSN_GAP = re.compile(r"(?:[^\w\n\r\v\f\0]|_){0,5}")
+
+# Every maximal run of decimal digits in a text.
+_DIGIT_GROUP = re.compile(r"\d+")
+
+
+def find_confirmed_ssns(text: str, confirmed: AbstractSet[str]) -> List[Finding]:
+    """Find the digits of a confirmed SSN wherever they are written in text.
+
+    confirmed  9-digit ASCII digit strings the user approved; each is
+               matched against every group-of-digits sequence in text.
+
+    Two digit groups are joined when the characters between them fully match
+    _SSN_GAP (up to 5 non-word non-newline non-digit chars or underscores).
+    Among all extensions of a given start, the longest one whose digits
+    zero-padded to 9 are in confirmed is kept, provided it has at least
+    _SHORTEST_SSN digits.
+
+    No digit touches a match from outside, because _DIGIT_GROUP matches
+    maximal runs. Letters and dashes may touch it ("ID-234-56-7890"), but
+    letters and line breaks never join two groups.
+    Returns findings in text order with no overlaps.
+    """
+    if not confirmed:
+        return []
+
+    groups = list(_DIGIT_GROUP.finditer(text))
+    n = len(groups)
+    findings = []
+    skip_before = 0  # skip groups already covered by a previous match
+
+    for i in range(n):
+        if groups[i].start() < skip_before:
+            continue
+        total = digits_only(groups[i].group())
+        if len(total) > 9:
+            continue  # single group already exceeds 9 digits
+        j = i
+        best = None  # (start, end) of the longest matching extension
+
+        while True:
+            if len(total) >= _SHORTEST_SSN:
+                padded = total.zfill(9)
+                if padded in confirmed:
+                    # Update best; later j means more groups = longer match.
+                    best = (groups[i].start(), groups[j].end())
+            # Try extending to the next group.
+            if j + 1 >= n:
+                break
+            gap_text = text[groups[j].end():groups[j + 1].start()]
+            if not _SSN_GAP.fullmatch(gap_text):
+                break
+            next_d = digits_only(groups[j + 1].group())
+            if len(total) + len(next_d) > 9:
+                break
+            total += next_d
+            j += 1
+
+        if best is not None:
+            start, end = best
+            findings.append(Finding(start, end, "ssn", text[start:end]))
+            skip_before = end
+
     return findings
 
 
@@ -1229,6 +1302,55 @@ def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = Fa
         found.append(Finding(whole_start, whole_end, "review", text[whole_start:whole_end],
                              reason="ssn_inside"))
     return found
+
+
+def ssn_to_confirm(written: str, labelled: bool) -> str:
+    """The 9-digit string to use if this sighting is approved as an SSN, or "".
+
+    written   the sighting's original text (as found in the document)
+    labelled  True when the sighting's reason is ssn_elsewhere, ssn_inside
+              or ssn_label (the user already has context that it is an SSN)
+
+    Steps:
+      1. Letters in written and not labelled → "" (AB234567890 may be a code).
+      2. Work on reading_form(written) and its digits_only.
+      3. Exactly 9 digits, and labelled or is_valid_ssn → those digits.
+      4. Labelled with 7 or 8 digits → zfill(9) (leading zeros were lost).
+      5. Otherwise look for _SSN_SHAPE and _NINE_IN_A_ROW patterns in the
+         reading form; if exactly one distinct valid value is found, use it.
+      6. Final check: find_confirmed_ssns must find the value in the reading
+         form; otherwise the scrubber would not replace it. Returns "" if not.
+    """
+    # Step 1: reject letter-containing values that are not labelled.
+    if has_letters(written) and not labelled:
+        return ""
+    # Step 2: work on the reading form.
+    text = reading_form(written)
+    d = digits_only(text)
+    # Step 3: exactly 9 digits (labelled always accepted; unlabelled need validity).
+    if len(d) == 9 and (labelled or is_valid_ssn(d)):
+        value = d
+    # Step 4: labelled with 7 or 8 digits (a cell dropped its leading zeros).
+    elif labelled and len(d) in (7, 8):
+        value = d.zfill(9)
+    # Step 5: look for a single valid SSN inside the written text.
+    else:
+        matches: set = set()
+        for m in _SSN_SHAPE.finditer(text):
+            d_m = digits_only(m.group())
+            if is_valid_ssn(d_m):
+                matches.add(d_m)
+        for m in _NINE_IN_A_ROW.finditer(text):
+            d_m = digits_only(m.group())
+            if is_valid_ssn(d_m):
+                matches.add(d_m)
+        if len(matches) != 1:
+            return ""
+        value = next(iter(matches))
+    # Step 6: verify the scrubber can find the value in the written text.
+    if not find_confirmed_ssns(text, {value}):
+        return ""
+    return value
 
 
 # Dates in every common layout, for telling them from numbers in odd layouts.
