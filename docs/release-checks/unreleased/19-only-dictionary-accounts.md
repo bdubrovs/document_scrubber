@@ -1,19 +1,20 @@
 ---
 pr: 19
 title: Replace only accounts in the dictionary, list the others
-commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087, 73a57f3, 47b4ed2, b9b97c5, 98555dd, 2cf2bd4, a7954da, 2999255, c0c8818, a606fbb, c0003cf, da707b8, 2efb199, b21fc63, 826801c, caa3d82, a6a6467, 8145c72, c4737c4]
+commits: [fb94f51, 9a09617, 71a5e43, e3d013d, 727d5c4, 918bb8d, 9e42426, 5d116ec, 5750206, 3bdadbf, 65d28e5, 3d63077, 87f57fc, a31a747, df5a5b1, 56bd557, d1d0bb3, 841bcfd, 623e8ba, ec93253, a35fc78, 23f56df, 58b5fad, e213535, 32dfd5a, 68d7d07, 30d87c7, 2ed190a, 378f806, bc09afc, 254eee2, a155e28, 9026087, 73a57f3, 47b4ed2, b9b97c5, 98555dd, 2cf2bd4, a7954da, 2999255, c0c8818, a606fbb, c0003cf, da707b8, 2efb199, b21fc63, 826801c, caa3d82, a6a6467, 8145c72, c4737c4, d61f7d4, 4ebca62, d4437e7]
 areas: [scrubber/run.py, scrubber/scrub.py, scrubber/suspects.py, scrubber/report.py, scrubber/dictionary.py, scrubber/detectors.py, scrubber/safety.py, scrubber/cli.py, scrubber/ui.py, scrubber/ui_static, scrubber/handlers/office_zip.py, scrubber/handlers/word_handler.py, scrubber/handlers/excel_handler.py, scrubber/handlers/pdf_handler.py, README.md, settings.example.ini, accounts.template.xlsx]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated, on 8145c72: 1,507 tests pass on macOS with Python 3.12, 99% coverage. The 7 browser tests pass in Chrome.
+- Automated, on d4437e7: 1,537 tests pass on macOS with Python 3.12, 99% coverage. The 7 browser tests pass in Chrome.
 - **Nothing lost:** 12 made-up sets of files, with every account already in the dictionary, were scrubbed by the version before this rule and by this one. All 132 outputs had the same content.
 - **Accounts that aren't listed:** in 25 made-up sets of files, every one stayed readable, was listed as likely, and was on no screen in full. Every SSN and dictionary account was gone.
 - **Dictionary accounts and SSNs beside other things:** 120,000 random text and mode combinations, on 2efb199, were compared with 73a57f3, with every kind of dash, slashes, dates, phones, amounts, words and longer numbers. Everything newly replaced was a valid SSN or a dictionary account, by itself or in a table cell of its own. None of either was silent.
 - **After the second review:** 60,000 more of those texts, 30,000 values under random headings and 30,000 ordinary texts and table cells, on a6a6467 and the texts again on 8145c72, were compared with b21fc63. Nothing was newly replaced. No longer replaced are only 7 or 8 digits under headings that name more than the SSN; they are listed. The ordinary texts gave 16% fewer entries on the list.
-- **Whole files:** 1,000 random Word, Excel, PDF and CSV files on 8145c72. None was refused, nothing was silent, and scrubbing them again replaced nothing.
-- **Names and headings:** 120 random sets of numbers used as file names, sheet names and headings, on a6a6467. None showed in full on the screen, in the report or in the page's data.
+- **After the third review, on d4437e7:** two labelled accounts and an SSN were cut in every way into 2 or 3 groups with ten signs, 1,280 texts. All but 19 are replaced or listed whole, the dictionary account by name; the 19 are new accounts under the known limits below. 50,000 random texts in two modes, 20,000 values under headings and 30,000 ordinary texts were compared with d61f7d4. Nothing was newly replaced or no longer replaced, and the ordinary texts gave the same number of entries. Only new numbers in an unusual layout after an SSN are no longer listed, as intended.
+- **Whole files:** 1,000 random Word, Excel, PDF and CSV files on d4437e7. None was refused, nothing was silent, and scrubbing them again replaced nothing.
+- **Names and headings:** 120 random sets of numbers used as file names, sheet names and headings, on d4437e7. None showed in full on the screen, in the report or in the page's data.
 - **The page:** choosing a file and clicking Scrub at once, 200 times in Chrome on da707b8, most with slowed answers, never failed. The page before that commit failed 71 times out of 200.
 - **Dictionary:** its bytes are the same after a run, in both modes, also when a file fails. No backup or lock file appears.
 - **Approving:** two accounts copied from the Excel list, one with letters, were replaced everywhere in the next run. Scrubbing those copies again changed nothing.
@@ -61,7 +62,10 @@ resolves: []
 - Older checks that expect a new account to be replaced or added to the dictionary no longer apply as written. The files for PR 1, 4, 5, 7, 9, 17 and 18 say which, and what to expect instead.
 - A dictionary account written as an amount (`$44332211`, `44332211.50`) or glued to letters (`Stmt44332211`) is listed, never replaced. A real amount with the same digits as an account is listed too.
 - A dictionary account with thousands separators (`44,332,211`) or another unusual sign between its groups (`4433/2211`) and no account word before it, or run straight into an amount (`$1,250.004433 2211`), is neither replaced nor listed.
-- A labelled number written like an amount (`SSN 123,456,789`, `Account $87654321`), a date or a phone is not listed.
+- A labelled number written like an amount (`Account 87,654,321`, `Account 876.54321`, `Account $87654321`), a date or a phone is not listed. With thousands separators or a decimal point, a dictionary account and 9 digits after an SSN word are.
+- A new account whose first group is long enough by itself is listed by that group only: `Account 876543 21` as `876543`, with a suggested ID. Check it before approving it.
+- Under a mixed heading such as "Account or SSN", a 9-digit account that isn't in the dictionary is replaced as an SSN.
+- A new number in an unusual layout after an SSN and a comma (`SSN 123-45-6789, 8765/4321`) is not listed, unless it has 9 digits or the list also holds accounts.
 - An amount of 6 or more digits before the decimal point, with no currency sign or thousands separator, is listed when an account word is before it.
 - On a PDF page only a heading that names the number itself counts, so numbers under "SSN / Phone" in a PDF table are listed as unsure or likely, not as possible SSNs.
 - A Word file is refused when a whole SSN or account is followed by more digits, or by a tracked insertion, with no space between.

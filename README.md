@@ -158,7 +158,10 @@ Download them first, then scrub the downloaded file:
   Word and PDFs use (non-breaking hyphens and spaces, en dashes) count too.
 - Written as 9 digits in a row (`123456789`): when a word like "SSN" or
   "Social Security" is just before it, or it's in a column whose heading has such
-  a word.
+  a word. So under "Account or SSN", a 9-digit account that isn't in your
+  dictionary is replaced as an SSN. In a PDF table a heading such as "SSN / Phone"
+  doesn't count: 9 digits below it are listed, and only replaced where the heading
+  comes right before them in the page's text.
 - 7 or 8 digits alone in a cell (`78051120` for `078051120`, since spreadsheets
   drop leading zeros): only under a heading that names the SSN and nothing else
   ("SSN", "SSN #", "Social Security Number", "Employee SSN"). Under "SSN / Phone",
@@ -221,10 +224,15 @@ Download them first, then scrub the downloaded file:
 - Last, **a safety net**: a number after an account word, under an account
   heading or in a list of accounts is listed whatever sign stands beside it or
   between its groups (`Account 87654321/01`, `Account 87654321.01`,
-  `Account 8765_4321`), with no suggested ID. Left out are dates, times, US phone
-  numbers, ZIP codes, amounts with a currency sign or thousands separators
-  (unless a dictionary account has the same digits) and small decimals
-  (`1234.56`). An amount of 6 or more digits before the decimal point and no such
+  `Account 8765_4321`), with no suggested ID. The same goes for a number after an
+  SSN word (`SSN 123 456789`). It is listed whole, and a dictionary account cut
+  into groups is named as one (`Account 44 332211`). One exception: a new account
+  whose first group is long enough by itself is listed by that group, with an ID
+  (`Account 876543 21` as `876543`), so check it before you approve it. Left out are
+  dates, times, US phone numbers, ZIP codes, amounts with a currency sign or
+  thousands separators and small decimals (`1234.56`, `123.456789`). With thousands
+  separators or a decimal point, a dictionary account is still listed, and so are
+  9 digits after an SSN word. An amount of 6 or more digits before the decimal point and no such
   sign (`Account fee 123456.78`) is listed.
 
 **Account numbers with letters** (`AB1234567`, `12-AB-34567`)
