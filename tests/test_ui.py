@@ -1267,8 +1267,16 @@ def test_stop_waits_for_the_answer(page, monkeypatch, reads):
     assert stopper.is_alive() == reads  # waiting, or given up
     go_on.set()
     stopper.join(timeout=10)
+    assert not stopper.is_alive()
+    # When stop() waited, the answer was sent before it returned. When it gave
+    # up, the answer goes out afterwards, and the browser can have it a moment
+    # before the server's thread counts it as sent, so wait for that.
+    if reads:
+        assert page.app.unsent == 0
+    with page.app.sending:
+        assert page.app.sending.wait_for(lambda: page.app.unsent == 0, timeout=10)
     asking.join(timeout=10)
-    assert not stopper.is_alive() and answers[0][0] == 200 and page.app.unsent == 0
+    assert answers[0][0] == 200
 
 
 # ---------------------------------------------------------------------------
