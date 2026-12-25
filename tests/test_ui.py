@@ -1496,3 +1496,85 @@ def test_confirm_in_last3_mode(page):
     assert page.confirm(accounts=[ACCOUNT])[0] == 200
     assert "*****677,234567890" in copy_text(page) and "ACCT" not in copy_text(page)
     assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
+
+
+# Scenario: a nine_digits suspect (can be account or SSN) is approved as an
+# account, not as an SSN.
+# Protects: nine_digits numbers can be added to the dictionary; approving one
+# as an account replaces it with its ID and does not trigger SSN replacement
+# (XXX-XX-XXXX stays out of the copy).
+# A failure means a plain 9-digit account number cannot be added to the
+# dictionary from the page, or is wrongly treated as an SSN.
+def test_nine_digits_approved_as_account(page):
+    # A plain 9-digit number in a neutral column: no formatted SSN version,
+    # so it stays nine_digits (can_be_account=True) rather than ssn_elsewhere.
+    files = {"note.csv": b"Ref\n234567890\n"}
+    data = scrub(page, files)
+    # Exactly one suspect: nine_digits, can be account or SSN.
+    items = data["suspects"]["possible_ssn"]["items"]
+    assert len(items) == 1 and items[0]["account"] is True and items[0]["ssn"] is True
+    pick = items[0]["pick"]
+    # Approve it as an account.
+    status, data2 = page.confirm(accounts=[pick], files=files)
+    assert status == 200
+    # It is added to the dictionary with the next ID.
+    assert ("234567890", "ACCT4") in read_dictionary(page.dictionary)
+    # Replaced by the ID in the copy, not by XXX-XX-XXXX.
+    text = (page.out / "note.csv").read_text()
+    assert "ACCT4" in text and "234567890" not in text and "XXX-XX-XXXX" not in text
+
+
+# Scenario: two nine_digits numbers are approved as SSNs in two successive
+# rounds of Scrub again.
+# Protects: the SSN approved in round one is kept replaced in round two's
+# copy; both numbers are gone from the final copy; the dictionary is never
+# changed.
+# A failure means the second Scrub again writes the first SSN back into the
+# copy, or the second SSN is missed because the first was already confirmed.
+def test_two_ssns_confirmed_across_rounds(page):
+    files = {"ab.csv": b"Note\n234567890\n345678901\n"}
+    # Both nine_digits numbers are listed as possible_ssn suspects.
+    data = scrub(page, files)
+    assert data["suspects"]["possible_ssn"]["total"] == 2
+    items = data["suspects"]["possible_ssn"]["items"]
+    # Approve the first SSN.
+    _, data1 = page.confirm(ssns=[items[0]["pick"]], files=files)
+    assert data1["confirmed"]["ssns"] == 1
+    # One SSN replaced, the other still readable.
+    text1 = copy_text(page, "ab.csv")
+    assert text1.count("XXX-XX-XXXX") == 1
+    # The second SSN is still a suspect in the new list.
+    remaining = data1["suspects"]["possible_ssn"]["items"]
+    assert len(remaining) == 1
+    # Approve the second SSN.
+    _, data2 = page.confirm(ssns=[remaining[0]["pick"]], files=files)
+    assert data2["confirmed"]["ssns"] == 1
+    # Both SSNs are now replaced; dictionary is unchanged.
+    text2 = copy_text(page, "ab.csv")
+    assert text2 == "Note\nXXX-XX-XXXX\nXXX-XX-XXXX\n"
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS
+
+
+# Scenario: a nine_digits SSN with a leading zero is confirmed as an SSN;
+# the eight-digit form in the same file (leading zero dropped, as Excel
+# stores numbers) is also replaced.
+# Protects: a person's one approval covers all layouts of the same digits,
+# so no form of the SSN stays readable after approval.
+# A failure means the eight-digit form "34567890" stays readable after the
+# nine-digit "034567890" is confirmed.
+def test_ssn_with_leading_zero_replaced_in_copy(page):
+    # Both forms of the same SSN: nine digits with leading zero, and eight digits.
+    files = {"short.csv": b"Note\n034567890\n34567890\n"}
+    data = scrub(page, files)
+    # One row for both: leading zeros don't count when numbers are merged.
+    assert sum(group["total"] for group in data["suspects"].values()) == 1
+    ssn_items = data["suspects"]["possible_ssn"]["items"]
+    assert len(ssn_items) == 1
+    # Confirm as SSN.
+    status, data2 = page.confirm(ssns=[ssn_items[0]["pick"]], files=files)
+    assert status == 200 and data2["confirmed"]["ssns"] == 1
+    # Both forms are gone from the copy.
+    text = copy_text(page, "short.csv")
+    assert "034567890" not in text and "34567890" not in text
+    assert text.count("XXX-XX-XXXX") == 2
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS

@@ -44,6 +44,19 @@ def test_choice_gives_the_numbers():
     assert not re.search(r"\d", repr(choice)) and not re.search(r"\d", repr(Added([("44556677", "X")], None)))
 
 
+# Scenario: a nine_digits suspect (can be account or SSN) is approved as an
+# account with no SSN selection and no denial.
+# Protects: nine_digits numbers can be added to the dictionary as accounts
+# even without a suggested ID; the validator doesn't reject this.
+# A failure means a plain 9-digit number cannot be added to the dictionary,
+# or is mistakenly rejected as "can't be an account".
+def test_choice_nine_digits_as_account():
+    # BOTH is nine_digits: can_be_account=True (via nine_digits) and ssn="234567890".
+    choice = read_choice(SUSPECTS, [BOTH], [], [])
+    assert choice.accounts == ["234567890"]
+    assert choice.ssns == frozenset() and choice.denied == frozenset()
+
+
 # Scenario: requests the page would never send, or that contradict themselves.
 # Protects: each is refused, with a message that holds no full number.
 # A failure means a wrong number reaches the dictionary, or a number shown as
