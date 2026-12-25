@@ -93,7 +93,7 @@ import webbrowser
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from scrubber.detectors import account_key, digits_only
 from scrubber.handlers import supported_extensions
@@ -359,14 +359,11 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
     "row" in each replacement entry is an int assigned by _row_numbers():
     entries with the same int belong in one row of the page's table.
 
-    "readable" is how many of this file's per-file suspects are also in the
-    run-wide suspects list (i.e. still readable in the scrubbed copy or its
-    name). Failed and skipped files have 0.
+    "readable" is how many different suspected numbers are still readable in
+    the file's scrubbed copy or its name. Failed and skipped files have no
+    copy, so theirs is 0.
     """
     shown = shown_text(result.reports, show_originals)
-    # Build the set of account keys that the run-wide suspects list contains,
-    # so each file's "readable" count can be computed by intersection.
-    listed: Set[str] = {s.key for s in result.suspects}
     files = []
     for index, report in enumerate(result.reports):
         entry = {"name": shown(report.name), "status": "ok", "message": "",
@@ -387,10 +384,9 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
             entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
                 entry["download"] = index
-            # Count how many of this file's per-file suspects are also in the
-            # run-wide list (meaning they are still readable in the scrubbed
-            # copy or its name).  Each distinct account key counts once.
-            entry["readable"] = len({account_key(s.original) for s in report.suspects} & listed)
+            # A number that is in the file more than once counts once, as it
+            # does in the run-wide list, which is made from these same ones.
+            entry["readable"] = len({account_key(s.original) for s in report.suspects})
         files.append(entry)
     suspects = {}
     for group in GROUPS:
