@@ -89,6 +89,43 @@ def test_settings_tab_sends_only_changes():
     assert 'if (name === "settings" && changedCount() === 0) loadEdit(true);' in js
 
 
+# Scenario: the page's places for the warning and the list, and the script
+# that fills them.
+# Protects: the warning is an alert, hidden while empty; an earlier run's
+# warning and list are cleared before anything else is shown; the list has a
+# table with number, reason and place, and counts what it leaves out.
+# A failure means the page doesn't show what is still readable, or shows an
+# earlier run's.
+def test_page_shows_suspects():
+    html, js = text("index.html"), text("app.js")
+    order = [html.index(part) for part in (
+        'id="run-error"', '<p id="readable" class="error" role="alert" hidden></p>',
+        '<div id="suspects"></div>', '<div id="results"></div>')]
+    assert order == sorted(order)
+    show = js[js.index("function showResults"):js.index("function renderFile")]
+    # Everything old goes first: when a run starts, before anything can fail,
+    # and when its results arrive.
+    clear = js[js.index("function clearResults"):js.index("function showResults")]
+    assert '$("readable").hidden = true;' in clear and '["suspects", "results", "summary"]' in clear
+    run = js[js.index("async function scrub()"):js.index("function clearResults")]
+    assert run.index("clearResults();") < run.index("limitProblem(chosen)")
+    assert show.index("clearResults();") < show.index("if (result.error)")
+    assert show.index('$("readable").hidden = !result.readable_note;') < show.index("if (result.error)")
+    assert '["Number", "Why", "Where"]' in show and "more, also still readable" in show
+    assert "Never add an SSN to the dictionary" in show
+    assert ".review" not in text("app.css") and "file.review" not in js
+
+
+# Scenario: the download link the script makes.
+# Protects: it gives no file name of its own, so the browser takes the real one
+# from the server.
+# A failure means a copy is saved under the masked name shown on the page.
+def test_download_named_by_the_server():
+    # Not even an empty name: the WebKit test build on Windows then took the end
+    # of the address, "0".
+    assert not re.search(r"\.download\s*=[^=]|setAttribute\(.download", text("app.js"))
+
+
 # Scenario: scan each page file for the removed Quit button and its script.
 # Protects: the page offers no control the server doesn't have; Ctrl+C in
 # the terminal is the way to stop.

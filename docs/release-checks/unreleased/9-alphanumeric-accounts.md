@@ -36,6 +36,8 @@ Built on PR 5 (merged) and PR 7 (`platform/acct-id-format`, new IDs are always `
 - Mixed lists (53df1c7): in `Accounts: AB1234567, 12345678`, the digits-only number is now replaced under every `with_letters` value. Not when an exclude word, a sentence break or only a space comes between them. 885 tests pass with 98.21% coverage.
 
 ## Check before merge to main
+**Changed by PR 19:** RC-9-03: only values in the dictionary are replaced; expect new ones with letters to stay readable and be listed as likely accounts. RC-9-02: the list is now called "Suspected account numbers".
+
 - [ ] **RC-9-01** · verify: manual · areas: dictionary, excel
   **What:** a real dictionary with lettered numbers matches statements that write them differently.
   **How:** add a row `AB-0012345` → `ACCT<n>` to a copy of the dictionary; scrub a statement that writes `ab0012345` in text and `AB 0012345` in a table.

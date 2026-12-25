@@ -19,15 +19,16 @@ DATA FLOW
        share). run_scrub() scrubs exactly the files of that batch into the
        output folder, then the copies are deleted. Your original files are
        never touched at all.
-    4. The page shows each file's replacements (masked unless "show
-       originals"), warnings, failures and numbers to review, and offers each
+    4. The page shows a warning and one list of the suspected numbers still
+       readable in the copies, then each file's replacements, warnings and
+       failures (numbers masked unless "show originals"), and offers each
        output for download (GET /api/download/<run ID>/<n>).
     5. The Settings tab reads every setting as written in the settings file
        (GET /api/settings/edit) and saves changes (POST /api/settings/save),
        checked by settings.save_settings() with the same rules as a run.
        Runs re-read the file, so a saved change applies to the next run.
     6. Ctrl+C in the terminal stops the server, after any run in progress
-       has finished, and removes uploads.
+       has finished and its answer is sent, and removes uploads.
 
 KEY RULES (security)
     * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
@@ -62,6 +63,10 @@ KEY RULES (security)
     * Request lines are not logged (they carry the secret), and unexpected
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
+    * Suspected numbers reach the page masked, like replaced ones. The key
+      they are matched by is the full number, so it is never sent. File
+      names, places and messages have them masked too (report.shown_text), so
+      a download is named by the server, not by the page.
 """
 
 from __future__ import annotations
@@ -81,10 +86,17 @@ import webbrowser
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from scrubber.handlers import supported_extensions
-from scrubber.report import clean, safe_error, shown_original, shown_review
+from scrubber.report import (
+    clean,
+    readable_note,
+    safe_error,
+    shown_number,
+    shown_original,
+    shown_text,
+)
 from scrubber.run import (
     EXIT_NOTHING_DONE,
     UPLOAD_PREFIX,
@@ -105,6 +117,7 @@ from scrubber.settings import (
     save_settings,
     setting_defaults,
 )
+from scrubber.suspects import GROUPS, REASON_TEXT, Suspect, in_group
 
 HOST = "127.0.0.1"
 MAX_FILE_BYTES = 200 * 1024 * 1024
@@ -112,8 +125,11 @@ MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
+PAGE_ROWS = 1000              # suspected numbers sent to the page per group
+PAGE_PLACES = 5               # places sent for one of them
 CHUNK = 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 60
+SEND_TIMEOUT_SECONDS = 10     # how long stop() waits for an answer being sent
 TOKEN_HEADER = "X-Scrubber-Token"
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -166,6 +182,8 @@ class App:
         self.port = port
         self.token = secrets.token_urlsafe(32)
         self.busy = threading.Lock()          # one run, upload or clear at a time
+        self.sending = threading.Condition()  # guards unsent
+        self.unsent = 0                       # answers of runs, uploads... not sent yet
         self.stopping = False                 # set by stop() (Ctrl+C); refuses new work
         self.batch: Optional[str] = None      # ID of the current set of uploads
         self.uploads: Optional[Path] = None   # folder holding the uploaded copies
@@ -266,6 +284,18 @@ def unique_name(name: str, taken: List[str]) -> str:
     return candidate
 
 
+def content_disposition(name: str) -> str:
+    """The header value that makes a browser save a download as name.
+
+    It names the file twice, as RFC 6266 advises: first in plain ASCII, with
+    "_" for every other character, for browsers that read only that form, then
+    in full, which other browsers prefer.
+    """
+    plain = "".join(ch if " " <= ch <= "~" else "_" for ch in name)
+    plain = plain.replace("\\", "\\\\").replace('"', '\\"')
+    return f"attachment; filename=\"{plain}\"; filename*=UTF-8''{urllib.parse.quote(name)}"
+
+
 def parse_length(value: Optional[str]) -> Optional[int]:
     """A Content-Length as a non-negative int, or None if missing or malformed."""
     if value is None or not value.isascii() or not value.isdigit():
@@ -273,33 +303,52 @@ def parse_length(value: Optional[str]) -> Optional[int]:
     return int(value)
 
 
+def _suspect_json(suspect: Suspect, show_originals: bool, shown: Callable[[str], str]) -> Dict:
+    """One suspected number for the page: masked, why it is listed, and where.
+
+    shown  what report.shown_text() gave for this run
+    """
+    places = suspect.places[:PAGE_PLACES]
+    return {"number": shown_number(suspect.number, show_originals),
+            "why": REASON_TEXT[suspect.reason],
+            "places": [{"file": shown(name), "where": shown(location)} for name, location in places],
+            "more_places": suspect.count - len(places)}
+
+
 def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                 run_id: Optional[str] = None) -> Dict:
-    """A run's results in the shape the page shows them (all text cleaned)."""
+    """A run's results in the shape the page shows them (all text cleaned).
+
+    "suspects" has every group, each with its total and at most PAGE_ROWS
+    items; the page says how many more there are.
+    """
+    shown = shown_text(result.reports, show_originals)
     files = []
     for index, report in enumerate(result.reports):
-        entry = {"name": clean(report.name), "status": "ok", "message": "",
-                 "replacements": [], "warnings": [], "review": [], "review_more": 0,
-                 "download": None}
+        entry = {"name": shown(report.name), "status": "ok", "message": "",
+                 "replacements": [], "warnings": [], "download": None}
         if report.error is not None:
-            entry.update(status="failed", message=safe_error(report.error))
+            entry.update(status="failed", message=shown(safe_error(report.error)))
         elif report.result.skipped:
-            entry.update(status="skipped", message=clean(report.result.skipped))
+            entry.update(status="skipped", message=shown(report.result.skipped))
         else:
             entry["replacements"] = [
-                {"location": clean(r.location), "kind": r.kind,
+                {"location": shown(r.location), "kind": r.kind,
                  "original": shown_original(r, show_originals),
-                 "replacement": clean(r.replacement), "new": r.new_id}
+                 "replacement": clean(r.replacement)}
                 for r in report.result.replacements]
-            entry["warnings"] = [clean(w) for w in report.result.warnings]
-            entry["review"] = [{"location": clean(i.location), "number": shown_review(i, show_originals)}
-                               for i in report.review]
-            entry["review_more"] = report.review_more
+            entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
                 entry["download"] = index
         files.append(entry)
+    suspects = {}
+    for group in GROUPS:
+        members = in_group(result.suspects, group)
+        suspects[group] = {"total": len(members),
+                           "items": [_suspect_json(s, show_originals, shown)
+                                     for s in members[:PAGE_ROWS]]}
     return {"exit_code": result.exit_code, "error": result.error, "files": files,
-            "dictionary_note": clean(result.dictionary_note),
+            "readable_note": readable_note(result.suspects), "suspects": suspects,
             "output_folder": clean(str(output_folder)), "show_originals": show_originals,
             "run": run_id}
 
@@ -377,6 +426,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.stopping:
             self.app.busy.release()
             raise Busy("the scrubber page is stopping")
+
+    def _locked(self, work: Callable[[], Tuple[int, Dict]]):
+        """Run work() under the busy lock, then send the (status, data) it returns.
+
+        The answer goes out after the lock is free: the page may send its next
+        request at once, and that must not be refused as "busy".
+        """
+        self._lock()
+        try:
+            with self.app.sending:
+                self.app.unsent += 1  # before the lock is free, so stop() sees it
+            try:
+                status, data = work()
+            finally:
+                self.app.busy.release()
+            self._json(status, data)
+        finally:
+            with self.app.sending:
+                self.app.unsent -= 1
+                self.app.sending.notify_all()
 
     def _check_batch(self, given: Optional[str]):
         """Raise Busy unless given is the current batch (another tab may have
@@ -468,15 +537,14 @@ class Handler(BaseHTTPRequestHandler):
         if problems:
             return self._json(400, {"error": "some settings need fixing; nothing was saved",
                                     "problems": {k: clean(v) for k, v in problems.items()}})
-        self._lock()
+        self._locked(lambda: self._save(values))
+
+    def _save(self, values: Dict) -> Tuple[int, Dict]:
+        """Save checked values (lock held); return the answer."""
         try:
-            try:
-                changed = save_settings(self.app.settings_path, values)
-            except SettingsError as exc:
-                return self._error(400, f"not saved: {clean(exc)}")
-        finally:
-            self.app.busy.release()
-        self._json(200, {"changed": changed})
+            return 200, {"changed": save_settings(self.app.settings_path, values)}
+        except SettingsError as exc:
+            return 400, {"error": f"not saved: {clean(exc)}"}
 
     def _read_json(self) -> Optional[Dict]:
         """The request's small JSON object body, or None after sending an error."""
@@ -499,12 +567,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _clear(self):
         """Start a new batch (throwing away earlier uploads); return its ID."""
-        self._lock()
-        try:
-            batch = self.app.new_batch()
-        finally:
-            self.app.busy.release()
-        self._json(200, {"batch": batch})
+        self._locked(lambda: (200, {"batch": self.app.new_batch()}))
 
     def _upload(self):
         """Store one uploaded file (raw body) in the current batch.
@@ -516,55 +579,55 @@ class Handler(BaseHTTPRequestHandler):
         longer be run as chosen. A stale batch ID (409) leaves the current
         batch alone: it belongs to another tab.
         """
-        app = self.app
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         name = clean_upload_name(query.get("name", [""])[0])
         length = parse_length(self.headers.get("Content-Length"))
         if length is None:
             return self._error(411, "send a valid Content-Length")
-        self._lock()
+        self._locked(lambda: self._store(name, length, query.get("batch", [""])[0]))
+
+    def _store(self, name: str, length: int, batch: str) -> Tuple[int, Dict]:
+        """Check and write one upload (lock held); return the answer."""
+        app = self.app
+        self._check_batch(batch)
+        refusal = None
+        if not name:
+            refusal = (400, "file name not allowed (empty, hidden, a lock file or too long)")
+        elif length > MAX_FILE_BYTES:
+            refusal = (413, "file too large (limit 200 MB)")
+        elif len(app.uploaded) >= MAX_FILES:
+            refusal = (413, f"too many files (limit {MAX_FILES})")
+        elif app.uploaded_bytes + length > MAX_RUN_BYTES:
+            refusal = (413, "files too large in total (limit 1 GB)")
+        if refusal:
+            app.clear_uploads()  # this batch can't be run as chosen: drop its copies
+            status, message = refusal
+            return status, {"error": f"{message}; nothing was kept, so fix that and click Scrub again"}
         try:
-            self._check_batch(query.get("batch", [""])[0])
-            refusal = None
-            if not name:
-                refusal = (400, "file name not allowed (empty, hidden, a lock file or too long)")
-            elif length > MAX_FILE_BYTES:
-                refusal = (413, "file too large (limit 200 MB)")
-            elif len(app.uploaded) >= MAX_FILES:
-                refusal = (413, f"too many files (limit {MAX_FILES})")
-            elif app.uploaded_bytes + length > MAX_RUN_BYTES:
-                refusal = (413, "files too large in total (limit 1 GB)")
-            if refusal:
-                app.clear_uploads()  # this batch can't be run as chosen: drop its copies
-                status, message = refusal
-                return self._error(status, f"{message}; nothing was kept, so fix that and click Scrub again")
-            try:
-                app.settings()  # refuse uploads while the settings are broken
-                folder = app.upload_folder()
-            except (SettingsError, OSError) as exc:
-                return self._error(500, f"can't store the file: {safe_error(exc)}")
-            stored = unique_name(name, app.uploaded)
-            target = folder / stored
-            try:
-                remaining = length
-                with open(target, "xb") as handle:  # "x": never replace a file
-                    while remaining:
-                        chunk = self.rfile.read(min(CHUNK, remaining))
-                        if not chunk:
-                            break
-                        handle.write(chunk)
-                        remaining -= len(chunk)
-            except BaseException:
-                app.clear_uploads()  # the batch can't be run now: drop all its copies
-                raise
-            if remaining:
-                app.clear_uploads()
-                return self._error(400, "upload ended early; click Scrub again")
-            app.uploaded.append(stored)
-            app.uploaded_bytes += length
-        finally:
-            app.busy.release()
-        self._json(200, {"name": stored, "size": length})
+            app.settings()  # refuse uploads while the settings are broken
+            folder = app.upload_folder()
+        except (SettingsError, OSError) as exc:
+            return 500, {"error": f"can't store the file: {safe_error(exc)}"}
+        stored = unique_name(name, app.uploaded)
+        target = folder / stored
+        try:
+            remaining = length
+            with open(target, "xb") as handle:  # "x": never replace a file
+                while remaining:
+                    chunk = self.rfile.read(min(CHUNK, remaining))
+                    if not chunk:
+                        break
+                    handle.write(chunk)
+                    remaining -= len(chunk)
+        except BaseException:
+            app.clear_uploads()  # the batch can't be run now: drop all its copies
+            raise
+        if remaining:
+            app.clear_uploads()
+            return 400, {"error": "upload ended early; click Scrub again"}
+        app.uploaded.append(stored)
+        app.uploaded_bytes += length
+        return 200, {"name": stored, "size": length}
 
     def _run(self):
         """Scrub the current batch with this run's options; return the results.
@@ -573,7 +636,6 @@ class Handler(BaseHTTPRequestHandler):
         true|false}. Exactly the batch's uploaded files are scrubbed, and
         the copies are deleted afterwards whatever happens.
         """
-        app = self.app
         options = self._read_json()
         if options is None:
             return
@@ -581,37 +643,39 @@ class Handler(BaseHTTPRequestHandler):
         show = options.get("show_originals")
         if mode not in (None, "dictionary", "last3") or not (show is None or isinstance(show, bool)):
             return self._error(400, "bad options")
-        self._lock()
+        self._locked(lambda: self._scrub_batch(options.get("batch"), mode, show))
+
+    def _scrub_batch(self, batch: Optional[str], mode: Optional[str],
+                     show: Optional[bool]) -> Tuple[int, Dict]:
+        """Scrub the batch with checked options (lock held); return the answer."""
+        app = self.app
+        self._check_batch(batch)
         try:
-            self._check_batch(options.get("batch"))
-            try:
-                settings = app.settings()
-            except SettingsError as exc:
-                return self._error(500, f"settings problem: {clean(exc)}")
-            changes = {k: v for k, v in (("mode", mode), ("show_originals", show)) if v is not None}
-            settings = replace(settings, **changes)
-            if not app.uploaded:
-                return self._error(400, "no files uploaded")
-            files = [app.uploads / name for name in app.uploaded]
-            try:
-                if not all(f.is_file() for f in files):
-                    return self._error(409, "the uploaded files are gone (another copy of the page "
-                                            "may have removed them); click Scrub again")
-                result = run_scrub(files, settings)
-            finally:
-                app.clear_uploads()  # the copies are never kept
-            app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
-            app.output_folder = settings.output_folder
-            app.run_id = secrets.token_hex(8)
-            self._json(200, result_json(result, settings.show_originals, settings.output_folder,
-                                        app.run_id))
+            settings = app.settings()
+        except SettingsError as exc:
+            return 500, {"error": f"settings problem: {clean(exc)}"}
+        changes = {k: v for k, v in (("mode", mode), ("show_originals", show)) if v is not None}
+        settings = replace(settings, **changes)
+        if not app.uploaded:
+            return 400, {"error": "no files uploaded"}
+        files = [app.uploads / name for name in app.uploaded]
+        try:
+            if not all(f.is_file() for f in files):
+                return 409, {"error": "the uploaded files are gone (another copy of the page "
+                                      "may have removed them); click Scrub again"}
+            result = run_scrub(files, settings)
         finally:
-            app.busy.release()
+            app.clear_uploads()  # the copies are never kept
+        app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
+        app.output_folder = settings.output_folder
+        app.run_id = secrets.token_hex(8)
+        return 200, result_json(result, settings.show_originals, settings.output_folder, app.run_id)
 
     def _download(self, rest: str):
         """Send an output of the latest run, as an attachment.
 
-        rest is "<run ID>/<n>"; a link from an older run gets 404.
+        rest is "<run ID>/<n>"; a link from an older run gets 404. With check=1
+        in the address, only says whether the file is there.
         """
         app = self.app
         run_id, _, which = rest.partition("/")
@@ -625,15 +689,17 @@ class Handler(BaseHTTPRequestHandler):
         root = full_path(app.output_folder)
         resolved = path.resolve()
         if root not in resolved.parents or not resolved.is_file():
-            return self._error(404, "not found")
-        quoted = urllib.parse.quote(path.name)
+            return self._error(404, "the file is no longer in the output folder")
+        # The page asks first (check=1), so an error never replaces its results.
+        if "check" in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query):
+            return self._json(200, {"ready": True})
         with open(resolved, "rb") as handle:
             size = os.fstat(handle.fileno()).st_size
             self._responded = True
             self.send_response(200)
             headers = {**SECURITY_HEADERS, "Content-Type": "application/octet-stream",
                        "Content-Length": str(size),
-                       "Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"}
+                       "Content-Disposition": content_disposition(path.name)}
             for name, value in headers.items():
                 self.send_header(name, value)
             self.end_headers()
@@ -666,7 +732,7 @@ def make_server(settings_path: Path, port: int = 0) -> LocalServer:
 
 
 def stop(server: LocalServer) -> None:
-    """Close the server, wait for any run in progress, then delete uploads."""
+    """Close the server, wait for any run in progress and its answer, delete uploads."""
     server.server_close()
     app = server.app
     if not app.busy.acquire(blocking=False):
@@ -677,6 +743,10 @@ def stop(server: LocalServer) -> None:
         app.clear_uploads()
     finally:
         app.busy.release()
+    # The program ends after this, so let the page get its run's results first.
+    # Not for ever: a browser that stopped reading must not keep us here.
+    with app.sending:
+        app.sending.wait_for(lambda: app.unsent == 0, timeout=SEND_TIMEOUT_SECONDS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

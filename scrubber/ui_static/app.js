@@ -3,7 +3,8 @@
 
   Flow: load settings -> user picks files -> Scrub: check sizes against the
   server's limits, start a batch (the server returns its ID), upload each
-  file with that ID, ask for a run with the ID -> show the results.
+  file with that ID, ask for a run with the ID -> show the results: a warning
+  and one list of suspected numbers still readable, then each file.
 
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
@@ -21,6 +22,7 @@ const token = document.querySelector('meta[name="token"]').content;
 const $ = (id) => document.getElementById(id);
 let chosen = [];      // File objects the user picked
 let running = false;
+let loading = 0;      // settings requests still waiting for their answer
 let limits = null;    // the server's upload limits, from /api/settings
 
 // ---------------------------------------------------------------- helpers
@@ -64,7 +66,11 @@ function limitProblem(files) {
 }
 
 // --------------------------------------------------------------- settings
+// Fill in the Scrub tab from the settings file. Scrub waits for the answer: a
+// run started before it would have no mode, or the one from before a save.
 async function loadSettings() {
+  loading++;
+  renderChosen();
   try {
     const s = await api("/api/settings");
     $("settings-error").hidden = true;
@@ -79,6 +85,9 @@ async function loadSettings() {
   } catch (error) {
     $("settings-error").textContent = `${error.message}. Fix it in the Settings tab.`;
     $("settings-error").hidden = false;
+  } finally {
+    loading--;
+    renderChosen();
   }
 }
 
@@ -105,7 +114,7 @@ function renderChosen() {
     item.append(remove);
     list.append(item);
   });
-  $("scrub").disabled = running || chosen.length === 0;
+  $("scrub").disabled = running || loading > 0 || chosen.length === 0;
 }
 
 function setUpDrop() {
@@ -122,8 +131,8 @@ function setUpDrop() {
 
 // -------------------------------------------------------------------- run
 async function scrub() {
-  if (running || chosen.length === 0) return;
-  $("run-error").hidden = true;
+  if (running || loading > 0 || chosen.length === 0) return;
+  clearResults();
   const problem = limitProblem(chosen);
   if (problem) {
     $("results-section").hidden = false;
@@ -145,9 +154,12 @@ async function scrub() {
       });
     }
     progress.textContent = "Scrubbing…";
+    // No mode is chosen while the settings file has a mistake: send none, and
+    // the server uses the file's own, or names the mistake.
+    const mode = document.querySelector('input[name="mode"]:checked');
     const options = {
       batch,
-      mode: document.querySelector('input[name="mode"]:checked').value,
+      mode: mode ? mode.value : null,
       show_originals: $("show").checked,
     };
     const result = await api("/api/run", {
@@ -170,33 +182,76 @@ async function scrub() {
 }
 
 // ---------------------------------------------------------------- results
+// Take away everything about an earlier run: its warning, list and results must
+// not stand beside a new run's progress or error.
+function clearResults() {
+  $("results-section").hidden = true;
+  $("run-error").hidden = true;
+  $("readable").hidden = true;
+  for (const id of ["suspects", "results", "summary"]) $(id).replaceChildren();
+  $("progress").textContent = "";
+}
+
 function showResults(result) {
+  clearResults();
   $("results-section").hidden = false;
   const box = $("results");
-  box.replaceChildren();
+  $("readable").textContent = result.readable_note;
+  $("readable").hidden = !result.readable_note;
   if (result.error) {
     $("run-error").textContent = result.error;
     $("run-error").hidden = false;
     $("summary").textContent = "Nothing was written.";
     return;
   }
-  let ssn = 0, accounts = 0, review = 0, failed = 0, skipped = 0;
+  let ssn = 0, accounts = 0, failed = 0, skipped = 0;
   for (const file of result.files) {
     for (const r of file.replacements) (r.kind === "ssn" ? ssn++ : accounts++);
-    review += file.review.length + file.review_more;
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
     box.append(renderFile(file, result.run));
   }
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
-  if (review) parts.push(`${plural(review, "long number")} to review`);
   if (skipped) parts.push(`${skipped} skipped`);
   if (failed) parts.push(`${failed} failed`);
   const summary = $("summary");
   summary.replaceChildren(el("span", parts.join(" · ") + ". "));
   summary.append(el("span", `Saved in ${result.output_folder}.`));
-  if (result.dictionary_note) summary.append(el("br"), el("span", result.dictionary_note));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
+  renderSuspects(result.suspects);
+}
+
+// The groups of suspected numbers, in the order they are shown.
+const SUSPECT_GROUPS = [["likely", "Likely accounts"], ["possible_ssn", "Possible SSNs"], ["unsure", "Unsure"]];
+
+// Draw one table per group that has numbers. suspects: {group: {total, items}};
+// the server sends only the first items of a very long group, so say how many
+// more there are.
+function renderSuspects(suspects) {
+  const groups = SUSPECT_GROUPS.filter(([key]) => suspects[key].total > 0);
+  if (!groups.length) return;
+  const box = el("div", null, "suspects");
+  box.append(el("h3", "Suspected account numbers: not replaced"),
+             el("p", "If any is an account number, add it to the dictionary and scrub again. " +
+                     "Never add an SSN to the dictionary: it isn't an account."));
+  for (const [key, title] of groups) {
+    const { total, items } = suspects[key];
+    box.append(el("h4", `${title} (${total})`));
+    const table = el("table");
+    const header = el("tr");
+    ["Number", "Why", "Where"].forEach((h) => header.append(el("th", h)));
+    table.append(header);
+    for (const item of items) {
+      let where = item.places.map((p) => `${p.file}: ${p.where}`).join("; ");
+      if (item.more_places) where += ` (+${plural(item.more_places, "more place")})`;
+      const row = el("tr");
+      row.append(el("td", item.number, "num"), el("td", item.why), el("td", where));
+      table.append(row);
+    }
+    box.append(table);
+    if (total > items.length) box.append(el("p", `…and ${total - items.length} more, also still readable`));
+  }
+  $("suspects").append(box);
 }
 
 // run: the run's ID; download links name it, so they stop working (404)
@@ -210,12 +265,19 @@ function renderFile(file, run) {
   if (file.download !== null) {
     const link = el("a", "Download scrubbed copy");
     link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
-    link.download = file.name;
+    // No "download" name here: file.name may be masked, and an empty one made
+    // the WebKit test build on Windows save the file as "0" (not seen in
+    // Safari itself). The server sends it as an attachment, with its real
+    // name, so the page stays open.
     const line = el("p");
+    const problem = el("p", null, "error");
+    problem.hidden = true;
+    problem.setAttribute("role", "alert");
+    link.addEventListener("click", (event) => checkDownload(event, link, problem));
     line.append(link);
-    section.append(line);
+    section.append(line, problem);
   }
-  if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing to scrub."));
+  if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
   if (file.replacements.length) {
     const table = el("table");
     const header = el("tr");
@@ -223,10 +285,8 @@ function renderFile(file, run) {
     table.append(header);
     for (const r of file.replacements) {
       const row = el("tr");
-      const replaced = el("td", r.replacement, "num");
-      if (r.new) replaced.append(" ", el("span", "new, added to dictionary", "new"));
       row.append(el("td", r.location), el("td", r.kind === "ssn" ? "SSN" : "account"),
-                 el("td", r.original, "num"), replaced);
+                 el("td", r.original, "num"), el("td", r.replacement, "num"));
       table.append(row);
     }
     section.append(table);
@@ -236,24 +296,26 @@ function renderFile(file, run) {
     file.warnings.forEach((w) => list.append(el("li", w)));
     section.append(list);
   }
-  if (file.review.length || file.review_more) {
-    const review = el("div", null, "review");
-    review.append(el("h4", "Numbers to review"),
-                  el("p", "Left unchanged. If any is an account number, add it to the dictionary (or add its label to the keywords in settings) and scrub again."));
-    const table = el("table");
-    const header = el("tr");
-    ["Where", "Number"].forEach((h) => header.append(el("th", h)));
-    table.append(header);
-    for (const item of file.review) {
-      const row = el("tr");
-      row.append(el("td", item.location), el("td", item.number, "num"));
-      table.append(row);
-    }
-    review.append(table);
-    if (file.review_more) review.append(el("p", `…and ${file.review_more} more.`));
-    section.append(review);
-  }
   return section;
+}
+
+// Ask the server whether the file is still there before the browser goes to
+// fetch it: an error answer would open in place of the results.
+async function checkDownload(event, link, problem) {
+  if (link.checked) {  // the second click, made below: let the browser download
+    link.checked = false;
+    return;
+  }
+  event.preventDefault();
+  problem.hidden = true;
+  try {
+    await api(`${link.getAttribute("href")}&check=1`);
+    link.checked = true;
+    link.click();
+  } catch (error) {
+    problem.textContent = `Can't download this file: ${error.message}.`;
+    problem.hidden = false;
+  }
 }
 
 // ------------------------------------------------------------------- tabs
@@ -293,23 +355,24 @@ const FIELDS = [
   { section: "paths", key: "output_folder", label: "Output folder", kind: "text",
     help: "Where scrubbed copies are saved. Originals are never changed." },
   { group: "Account numbers" },
-  { section: "accounts", key: "mode", label: "Replace account numbers with", kind: "choice",
+  { section: "accounts", key: "mode", label: "Replace accounts in the dictionary with", kind: "choice",
     options: [["dictionary", "IDs from the dictionary (ACCT1)"], ["last3", "Only their last 3 digits (*****789)"]],
     help: "The default for each run; you can still change it on the Scrub tab." },
   { section: "accounts", key: "keywords", label: "Account words", kind: "list",
     help: "Words that mark a nearby number as an account number, separated by commas." },
   { section: "accounts", key: "exclude_keywords", label: "Not-an-account words", kind: "list",
     help: "Words that mean a nearby number is not an account number. May be empty." },
-  { section: "accounts", key: "min_digits", label: "Shortest new account number", kind: "number", min: 4, max: 30,
+  { section: "accounts", key: "min_digits", label: "Shortest suspected account number", kind: "number", min: 4, max: 30,
     help: "Digits, 4 to 30. Numbers already in the dictionary are always found." },
-  { section: "accounts", key: "max_digits", label: "Longest new account number", kind: "number", min: 4, max: 30,
+  { section: "accounts", key: "max_digits", label: "Longest suspected account number", kind: "number", min: 4, max: 30,
     help: "Digits, 4 to 30; not less than the shortest." },
-  { section: "accounts", key: "with_letters", label: "New account numbers with letters (AB1234567)", kind: "choice",
-    options: [["off", "Never replace"], ["column", "Replace in account number columns"],
-              ["review", "Replace in account number columns; list others for review"],
-              ["keyword", "Replace in columns, after an account word and in lists"]],
-    help: "Ones already in the dictionary are always replaced." },
-  { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before adding new accounts", kind: "yesno" },
+  { section: "accounts", key: "with_letters", label: "Suspected account numbers with letters (AB1234567)", kind: "choice",
+    options: [["off", "Don't list"], ["column", "List in account number columns"],
+              ["review", "Also after an account word and in lists"],
+              ["keyword", "Same as the one above (older name)"]],
+    help: "They are listed, not replaced. Ones already in the dictionary are always replaced." },
+  { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before the scrubber changes it", kind: "yesno",
+    help: "No run changes the dictionary now, so this has no effect." },
   { group: "SSNs" },
   { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
     help: "Must not contain digits." },
@@ -318,7 +381,7 @@ const FIELDS = [
   { group: "Results" },
   { section: "report", key: "show_originals", label: "Show full original numbers in results", kind: "yesno",
     help: "Masked otherwise. The default for each run; you can still change it on the Scrub tab." },
-  { section: "report", key: "review_numbers", label: "List long numbers left unchanged, for review", kind: "yesno" },
+  { section: "report", key: "review_numbers", label: "Also list long numbers with no label", kind: "yesno" },
 ];
 const YES = ["yes", "true", "on", "1"];
 const NO = ["no", "false", "off", "0"];
@@ -471,6 +534,8 @@ async function loadEdit(keepEdits = false) {
 async function saveEdit(event) {
   event.preventDefault();
   if (!editSaved) return;
+  loading++;  // no run until the Scrub tab has the saved settings
+  renderChosen();
   $("edit-save").disabled = true;
   $("edit-status").textContent = "Saving…";
   try {
@@ -496,6 +561,9 @@ async function saveEdit(event) {
       $("edit-error").hidden = false;
     }
     editChanged();
+  } finally {
+    loading--;
+    renderChosen();
   }
 }
 

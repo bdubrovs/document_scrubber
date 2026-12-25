@@ -22,6 +22,8 @@ resolves: []
   - A second scrub of the output changed nothing and added no rows.
 
 ## Check before merge to main
+**Changed by PR 19:** RC-7-01 and RC-7-02: new accounts no longer get an ID in the file or a dictionary row; expect them to stay readable and be listed in `accounts.suspected.xlsx` with the suggested IDs `ACCT1` and `ACCT2`. The ID is used once you copy the row into the dictionary.
+
 - [ ] **RC-7-01** · verify: manual · areas: dictionary, excel
   **What:** a real dictionary with older IDs gets plain `ACCT<n>` IDs for new accounts.
   **How:** copy the real `accounts.xlsx` (it uses `ACC###` IDs) to a test folder. Scrub a file that holds one known account and two new labelled account numbers, using `--dictionary` with the copy and the real `settings.ini`.

@@ -40,9 +40,9 @@ from pathlib import Path
 
 import openpyxl
 from openpyxl.comments import Comment
+from openpyxl.compat import safe_string
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
-from scrubber.detectors import contains_keyword
 from scrubber.handlers import FileResult
 from scrubber.handlers.office_zip import check_zip_limits, verify_output
 from scrubber.scrub import TextScrubber
@@ -50,13 +50,19 @@ from scrubber.tables import header_rows
 
 
 def _number_text(value) -> str:
-    """12345 -> "12345"; 12345.0 -> "12345"; other floats -> "" (not ID-like)."""
+    """12345 -> "12345"; 12345.0 -> "12345"; other floats -> "" (not ID-like).
+
+    openpyxl saves 16 digits, so a very long decimal can turn into a whole
+    number in the copy; it is read as that number.
+    """
     if isinstance(value, bool):
         return ""
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
+    if isinstance(value, float) and re.fullmatch(r"-?\d+", safe_string(value)):
+        return safe_string(value)
     return ""
 
 
@@ -110,7 +116,7 @@ def scrub_xlsx(source: Path, target: Path, scrubber: TextScrubber) -> FileResult
     workbook.close()
     # Re-read every part of the saved file; delete it if anything is left
     # (for example in a pivot-table cache openpyxl carries over unread).
-    verify_output(target, result.replacements, scrubber.settings.min_digits)
+    verify_output(target, result.replacements, scrubber)
     return result
 
 
@@ -131,8 +137,13 @@ def _scrub_cell(cell, header: str, location: str, scrubber: TextScrubber, result
 
     digits = _number_text(value)
     if not digits:
+        if isinstance(value, float):
+            # A decimal is never replaced, but 44332211.5 is listed when
+            # 44332211 is in the dictionary. Read as openpyxl will save it, so
+            # the check of the saved file finds the same text.
+            scrubber.plan(safe_string(value), location)
         return  # dates, booleans, decimals: nothing to scrub
-    if header and contains_keyword(header, scrubber.settings.ssn_keywords) and len(digits) < 9:
+    if len(digits) in (7, 8) and scrubber.names_ssn(header):
         digits = digits.zfill(9)  # Excel dropped the SSN's leading zeros
     new_value, records = scrubber.scrub(digits, location, column_header=header)
     if records:

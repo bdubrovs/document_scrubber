@@ -110,9 +110,9 @@ def tab(browser, server):
 # download every result, then press Ctrl+C in the page's terminal with the
 # browser still open.
 # Protects: the whole job works in this browser; downloads are the saved
-# files and hold no planted number; the page shows masked numbers only, asks
-# nothing of any other address and has no Quit button; Ctrl+C stops it and
-# leaves no uploaded copies or work folders.
+# files and hold no planted number; the page says what is still readable,
+# shows masked numbers only, asks nothing of any other address and has no
+# Quit button; Ctrl+C stops it and leaves no uploaded copies or work folders.
 # A failure means the page doesn't work for people using this browser, or
 # leaves sensitive copies behind.
 def test_scrub_download_and_stop(corpus, server, tab):
@@ -128,6 +128,9 @@ def test_scrub_download_and_stop(corpus, server, tab):
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results .status.ok").count() == len(files)
+    # What is still readable is said in an alert and listed in a table.
+    assert "left unchanged" in tab.locator("#readable").inner_text()
+    assert tab.locator("#suspects td.num").count() > 0
     assert leaks(tab.content(), corpus.sensitive) == []
     assert "quit" not in tab.locator("body").inner_text().lower()
 
@@ -154,6 +157,108 @@ def test_scrub_download_and_stop(corpus, server, tab):
     assert "Scrubber page stopped." in "".join(iter(lambda: server.lines.get(timeout=5), None))
     assert not list((corpus.root / "tmp").glob("document-scrubber-uploads-*"))
     assert not list(corpus.out.glob(".scrubbing-*"))
+
+
+# Scenario: a run lists suspected numbers, then the next one can't even start
+# because the page's program doesn't answer.
+# Protects: the earlier warning, list and results are gone, only the error shows.
+# A failure means an old warning or list is taken for the new run's.
+def test_old_results_go_when_a_run_fails(corpus, server, tab):
+    source = corpus.root / "listed.csv"
+    source.write_text("Note\nAccount 87654321\n")
+    for _ in range(2):
+        tab.set_input_files("#picker", source)
+        tab.click("#scrub")
+        tab.locator("#suspects td.num").first.wait_for(timeout=60_000)
+        assert "likely account number" in tab.locator("#readable").inner_text()
+        tab.route("**/api/clear*", lambda route: route.abort())
+        tab.set_input_files("#picker", source)
+        tab.click("#scrub")
+        tab.locator("#run-error").wait_for()
+        assert tab.locator("#readable").is_hidden() and tab.locator("#suspects td").count() == 0
+        assert tab.locator("#results *").count() == 0 and tab.locator("#summary").inner_text() == ""
+        tab.unroute("**/api/clear*")
+        tab.locator("#chosen button").first.click()
+
+
+# Scenario: the settings take a while to arrive, when the page opens and again
+# after a save, and a file is chosen meanwhile.
+# Protects: Scrub can't be clicked until they are there; then the run works,
+# with the saved mode.
+# A failure means a quick click stops with a script error, or scrubs with the
+# mode from before the save.
+def test_scrub_waits_for_the_settings(corpus, server, tab):
+    source = corpus.root / "listed.csv"
+    source.write_text("Note\nAccount 87654321\nAccount 000012345\n")
+    waiting = []
+    tab.route("**/api/settings", lambda route: waiting.append(route))
+    tab.reload(wait_until="commit")
+    for mode in ("dictionary", "last3"):
+        while not waiting:
+            tab.wait_for_timeout(20)
+        tab.set_input_files("#picker", source)
+        assert tab.locator("#chosen li").count() == 1 and tab.locator("#scrub").is_disabled()
+        waiting.pop().continue_()
+        tab.click("#scrub")
+        tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+        assert tab.locator("#suspects td.num").count() == 1
+        assert ("******345" in (corpus.out / "listed.csv").read_text()) == (mode == "last3")
+        if mode == "dictionary":
+            tab.click("#tab-settings")
+            tab.select_option("#set-accounts-mode", "last3")
+            tab.click("#edit-save")
+            tab.locator("#edit-status", has_text="Saved 1 change.").wait_for()
+            tab.click("#tab-scrub")
+    tab.unroute("**/api/settings")
+
+
+# Scenario: Save is clicked, and the answers after it take a while.
+# Protects: from that click until the Scrub tab has the new settings, Scrub
+# can't be clicked.
+# A failure means a run right after a save still uses the old mode.
+def test_scrub_waits_from_the_click_on_save(corpus, server, tab):
+    tab.set_input_files("#picker", corpus.inputs / "clients.csv")
+    tab.locator("#scrub:enabled").wait_for()
+    tab.click("#tab-settings")
+    tab.select_option("#set-accounts-mode", "last3")
+    held = []
+    tab.route("**/api/settings*", lambda route: held.append(route))
+    tab.route("**/api/settings/*", lambda route: held.append(route))
+    tab.click("#edit-save")
+    for step in ("save", "edit", "settings"):
+        while not held:
+            tab.wait_for_timeout(20)
+        assert held[0].request.url.split("?")[0].endswith(step)
+        assert tab.locator("#scrub").is_disabled(), step
+        held.pop().continue_()
+    tab.click("#tab-scrub")
+    tab.locator("#scrub:enabled").wait_for()
+    assert tab.locator('input[name="mode"][value="last3"]').is_checked()
+    tab.unroute("**/api/settings*")
+    tab.unroute("**/api/settings/*")
+
+
+# Scenario: an output is moved away, then its download link is clicked; then it
+# is put back and the link clicked again.
+# Protects: the results stay on the page with a message beside the link, and the
+# download works again afterwards, twice.
+# A failure means an error page takes the place of the results.
+def test_failed_download_keeps_the_page(corpus, server, tab):
+    tab.set_input_files("#picker", corpus.inputs / "clients.csv")
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    output, away = corpus.out / "clients.csv", corpus.root / "away.csv"
+    output.replace(away)
+    link, problem = tab.locator("#results a"), tab.locator("#results .error")
+    link.click()
+    problem.filter(has_text="no longer in the output folder").wait_for()
+    assert tab.url == server.url and link.is_visible()
+    away.replace(output)
+    for _ in range(2):
+        with tab.expect_download() as waiting:
+            link.click()
+        assert waiting.value.suggested_filename == "clients.csv"
+        assert problem.is_hidden()
 
 
 # Scenario: open Settings with the arrow key, type a bad value and press

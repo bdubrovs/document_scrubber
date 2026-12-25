@@ -2,19 +2,23 @@
 The Excel account dictionary: Account Number -> Account ID.
 
 WHERE IT SITS
-    cli.py loads the dictionary once before any file is scrubbed and saves it
-    once after every file is done. scrub.py asks it for the ID of each
-    account number it finds.
+    run.py loads the dictionary once before any file is scrubbed. scrub.py asks
+    it which numbers are accounts and for their IDs. A run only ever reads it.
 
 DATA FLOW
     accounts.xlsx (first sheet, header row 1: "Account Number", "Account ID")
       -> load(): every row checked, numbers normalised, lookup table built
+      -> is_known() / known_id(): is this number listed, and its ID
+    Adding accounts, only after a person explicitly approved them:
       -> id_for(): known number -> its ID; new number -> next ACCT ID
          (ACCT4), remembered in memory only
       -> save(): backup copy, then new rows appended and the file replaced
          in one step
 
 KEY RULES
+    * No run adds rows: a number that only looks like an account is listed for
+      a person to judge (suspects.py). So nothing a run does calls id_for() or
+      save(), and the file, its folder and its lock file are left alone.
     * Matching ignores leading zeros, dashes and spaces: Excel often turns
       000012345 into 12345, and documents write 0000-12345. All are the same
       account. (So "12345" and "0012345" can never be two different accounts.)
@@ -36,15 +40,14 @@ KEY RULES
     * Problems in the file (missing columns, one number with two IDs, one ID
       for two numbers, half-filled rows) stop the run before anything is
       scrubbed. Error messages show only the last 3 digits of a number.
-    * The file is written once, at the end, through a temporary file and an
-      atomic rename, so a crash can never leave it half-written.
-    * Two runs at once (two terminals, or the command line and the page)
-      never both save: the save holds an operating-system lock on a small
-      file next to the dictionary (.accounts.xlsx.scrubber-lock), and a run
-      whose dictionary changed since it was read refuses to save. Without
-      the lock, two runs ending together both passed that check and the
-      later save silently dropped the earlier run's new rows, leaving two
-      sets of files that used the same IDs for different accounts. The
+    * The file is written through a temporary file and an atomic rename, so
+      a crash can never leave it half-written.
+    * Two programs adding rows at once never both save: the save holds an
+      operating-system lock on a small file next to the dictionary
+      (.accounts.xlsx.scrubber-lock), and refuses if the dictionary changed
+      since it was read. Without the lock, two saves ending together both
+      passed that check and the later one silently dropped the earlier one's
+      new rows, so the same IDs stood for different accounts. The
       lock is released by the operating system even if the program
       crashes, so it can never be left stuck. The lock file itself stays:
       deleting it could let two runs lock different files.
@@ -62,7 +65,7 @@ import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Set, Tuple
 
 import openpyxl
 
@@ -146,9 +149,9 @@ def lock_file_for(path: Path) -> Path:
 
 
 class AccountDictionary:
-    """Lookup table from account number to ID, plus new IDs made this run.
+    """Lookup table from account number to ID, plus IDs made since loading it.
 
-    Create one with AccountDictionary.load(path, ...). Not thread-safe; the
+    Create one with AccountDictionary.load(path). Not thread-safe; the
     scrubber is single-threaded.
     """
 
@@ -164,10 +167,16 @@ class AccountDictionary:
         # letters in every file; searching the table's values each time made
         # a run slower the bigger the dictionary was.
         self._ids = set(ids_by_key.values())
+        # IDs with enough digits to be taken for an account number, whole or in
+        # part, such as CUST_170012 (see in_id), and the length of the longest.
+        self._long_ids: Set[str] = set()
+        self._longest_id = 0
+        for account_id in self._ids:
+            self._note_long_id(account_id)
         self._next_number = next_number
-        self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) added this run
-        self._new_keys = set()                      # normalised numbers added this run
-        # Size and modified time, to notice edits made during the run.
+        self._new_rows: List[Tuple[str, str]] = []  # (number text, ID) not saved yet
+        self._new_keys = set()                      # normalised numbers added since loading
+        # Size and modified time, to notice edits made before save().
         # load() passes the stamp it took BEFORE reading, so an edit saved
         # while the file was being read is noticed too.
         self._stamp = stamp if stamp is not None else _file_stamp(path)
@@ -182,7 +191,9 @@ class AccountDictionary:
         """
         path = Path(path)
         if not path.is_file():
-            raise DictionaryError(f"dictionary not found: {path}")
+            raise DictionaryError(
+                f"dictionary not found: {path} (only accounts listed in it are replaced, whether "
+                f"by IDs or by their last 3 digits; copy accounts.template.xlsx to start one)")
         if lock_file_for(path).exists():
             raise DictionaryLockedError(
                 f"dictionary is open in Excel ({path.name}); close it and run again")
@@ -256,8 +267,17 @@ class AccountDictionary:
 
     # --------------------------------------------------------------- lookup
     def is_known(self, number: str) -> bool:
-        """True if this number is in the file or was added this run."""
+        """True if this number is in the file or was added with id_for()."""
         return bool(digits_only(number)) and normalize_account(number) in self._ids_by_key
+
+    def known_id(self, raw: str) -> str:
+        """The ID of a number for which is_known() is True. Never adds one.
+
+        Raises KeyError for any other number, without quoting it.
+        """
+        if not self.is_known(raw):
+            raise KeyError("number not in the dictionary")
+        return self._ids_by_key[normalize_account(raw)]
 
     def is_id(self, text: str) -> bool:
         """True if text is one of the file's IDs, or shaped like a new one.
@@ -269,13 +289,35 @@ class AccountDictionary:
         text = text.strip()
         return text in self._ids or looks_like_new_id(text)
 
-    def id_for(self, raw: str) -> Tuple[str, bool]:
-        """Return (ID, is_new) for an account number as found in a document.
+    def _note_long_id(self, account_id: str) -> None:
+        """Remember an ID that in_id must know, if it has enough digits."""
+        if len(digits_only(account_id)) >= 4:
+            self._long_ids.add(account_id)
+            self._longest_id = max(self._longest_id, len(account_id))
 
-        A new number gets the next ID; the same new number seen again (in
-        any file this run) gets the same ID. is_new is True for every
-        occurrence of a number first added during this run, so the report can
-        flag it wherever it appears.
+    def in_id(self, text: str, start: int, end: int) -> bool:
+        """True if text[start:end] is one of the file's IDs in text, or part of one.
+
+        A number is looked for by itself, so in the ID "CUST_170012" the end
+        would be read as an account number when a copy is scrubbed again. The
+        ID must stand whole: with no letter or digit touching it. Unlike is_id,
+        the shape alone is not enough: "Acct44332211" may be a real account.
+        """
+        if not self._long_ids:
+            return False
+        first, last = max(end - self._longest_id, 0), start + self._longest_id
+        ends = [b for b in range(end, min(last, len(text)) + 1)
+                if not (text[b - 1:b].isalnum() and text[b:b + 1].isalnum())]
+        return any(text[a:b] in self._long_ids
+                   for a in range(first, start + 1)
+                   if not (a and text[a - 1].isalnum() and text[a:a + 1].isalnum()) for b in ends)
+
+    def id_for(self, raw: str) -> Tuple[str, bool]:
+        """Return (ID, is_new) for an account number a person approved.
+
+        A new number gets the next ID; asked again, the same number keeps it.
+        is_new is True for a number added since the file was loaded. Never
+        call this for a number that was only found in a document.
         """
         key = normalize_account(raw)
         if key in self._ids_by_key:
@@ -285,6 +327,7 @@ class AccountDictionary:
         new_id = self._make_id()
         self._ids_by_key[key] = new_id
         self._ids.add(new_id)
+        self._note_long_id(new_id)
         self._new_keys.add(key)
         # Store the letters and digits as found, so leading zeros are kept.
         self._new_rows.append((account_chars(raw), new_id))
@@ -295,17 +338,21 @@ class AccountDictionary:
         self._next_number += 1
         return new_id
 
+    def next_ids(self, count: int) -> List[str]:
+        """The IDs the next count new accounts would get. Reserves nothing."""
+        return [f"{ID_PREFIX}{self._next_number + n}" for n in range(count)]
+
     @property
     def new_rows(self) -> List[Tuple[str, str]]:
-        """(number, ID) pairs added this run, in the order they were made."""
+        """(number, ID) pairs not saved yet, in the order they were made."""
         return list(self._new_rows)
 
     # ----------------------------------------------------------------- save
     def save(self, backup: bool = True) -> Optional[Path]:
-        """Append this run's new rows to the file. Returns the backup path.
+        """Append the new rows to the file. Returns the backup path.
 
         Does nothing (returns None) when no new rows were made. Raises
-        DictionaryLockedError if Excel opened the file during the run.
+        DictionaryLockedError if Excel opened the file since it was loaded.
         """
         if not self._new_rows:
             return None
@@ -375,7 +422,7 @@ def save_lock(path: Path) -> Iterator[None]:
 
     The lock belongs to the open lock file, so the operating system frees
     it when the file is closed, including when the program crashes. It
-    never waits: a run that finds the lock taken would find the dictionary
+    never waits: whoever finds the lock taken would find the dictionary
     changed anyway once the other save ends, so it stops straight away.
     """
     lock_path = save_lock_path(path)

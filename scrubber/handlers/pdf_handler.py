@@ -53,13 +53,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 import pymupdf
 
 from scrubber.handlers import FileResult
 from scrubber.handlers.pdf_columns import SpanIndex, page_layout
-from scrubber.safety import leftover_reason
+from scrubber.safety import blanker, leftover_reason
 from scrubber.scrub import Replacement, TextScrubber
 
 # Read all text, including any outside the visible page area (no clipping),
@@ -153,7 +153,8 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
     finally:
         document.close()
 
-    _verify(target, result.replacements, scrubber.settings.min_digits)
+    _verify(target, result.replacements, scrubber.settings.min_digits,
+            scrubber.left_inside, scrubber.left_ssns)
     return result
 
 
@@ -512,7 +513,8 @@ def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
 # Safety check
 # ---------------------------------------------------------------------------
 
-def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> None:
+def _verify(target: Path, replacements: List[Replacement], min_digits: int,
+            left_inside: Iterable[str] = (), left_ssns: Iterable[str] = ()) -> None:
     """Re-read the saved PDF; fail if anything sensitive is still readable.
 
     Reads page text, form fields, comments (text, author, subject), link
@@ -538,7 +540,14 @@ def _verify(target: Path, replacements: List[Replacement], min_digits: int) -> N
             strings += [link.get("uri") or "" for link in page.get_links()]
     finally:
         document.close()
-    reason = leftover_reason(strings, replacements, min_digits)
+
+    def blanked(numbers: Set[str]) -> Optional[List[str]]:
+        """The same texts without numbers left on purpose, None if there are none."""
+        blank = blanker(numbers)
+        return [blank(s) for s in strings] if numbers else None
+
+    reason = leftover_reason(strings, replacements, min_digits,
+                             blanked({*left_inside, *left_ssns}), blanked(set(left_ssns)))
     if reason:
         target.unlink()
         raise ValueError(f"safety check failed: {reason}; output not written")

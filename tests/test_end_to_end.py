@@ -14,7 +14,8 @@ HOW IT WORKS
       a table). It returns the ground truth:
       every planted SSN and account number (all must disappear) and every
       look-alike number (phones, dates, amounts, ZIP codes, order numbers;
-      all must survive untouched).
+      all must survive untouched). Its accounts are already in the
+      dictionary, as only those are replaced; one test takes them out again.
     * leaks() reads EVERYTHING in an output file, not just what a library
       shows: every part inside .docx/.xlsx zips, and for PDFs the page text,
       every internal stream and the raw bytes.
@@ -45,6 +46,7 @@ import sys
 import threading
 import urllib.parse
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 import docx
@@ -53,7 +55,16 @@ import pymupdf
 import pytest
 from docx.shared import Pt
 
-from tests.conftest import SAMPLE_ROWS, draw_table, read_dictionary, write_dictionary
+from scrubber.run import EXIT_STILL_READABLE, run_scrub
+from scrubber.scrub import mask_account
+from scrubber.settings import load_settings
+from tests.conftest import (
+    SAMPLE_ROWS,
+    approve_found,
+    draw_table,
+    read_dictionary,
+    write_dictionary,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = Path(__file__).resolve().parent / "offline_guard"
@@ -67,7 +78,7 @@ class Corpus:
 
     sensitive   every planted SSN / account number, as written in the files
     survivors   look-alike numbers that must come through unchanged
-    accounts    the new account numbers actually used (each must get one ID)
+    accounts    the account numbers used besides the sample dictionary's
     csv_rows    the CSV's data rows as written: (name, account, ssn, ...)
     """
 
@@ -103,7 +114,6 @@ def build_corpus(root: Path, seed: int = SEED) -> Corpus:
     rng = random.Random(seed)
     corpus = Corpus(root)
     corpus.inputs.mkdir(parents=True)
-    write_dictionary(root / "accounts.xlsx", SAMPLE_ROWS)
     (root / "settings.ini").write_text(
         "[paths]\ndictionary = accounts.xlsx\noutput_folder = out\n", encoding="utf-8")
 
@@ -229,7 +239,13 @@ def build_corpus(root: Path, seed: int = SEED) -> Corpus:
     name_ssn = _ssn(rng)
     (corpus.inputs / f"Ann {name_ssn}.csv").write_text("Name,SSN\nAnn,078-05-1120\n", encoding="utf-8")
     corpus.sensitive.update([name_ssn, "078-05-1120"])
+    write_dictionary(root / "accounts.xlsx", with_ids(corpus.accounts))
     return corpus
+
+
+def with_ids(accounts) -> list:
+    """The sample dictionary's rows, then one per account: ACCT4, ACCT5 ..."""
+    return SAMPLE_ROWS + [(number, f"ACCT{n}") for n, number in enumerate(sorted(accounts), 4)]
 
 
 # ----------------------------------------------------------------- checking
@@ -371,19 +387,16 @@ def test_cli_scrubs_everything_offline(corpus):
     assert "Summary: 5 scrubbed" in done.stdout
 
 
-# Scenario: the same new account numbers appear across all four file types.
-# Protects: each new number gets exactly one dictionary ID, used in every
-# file; existing rows stay as they were; a backup is made; IDs continue the
-# ACCT numbering without gaps.
+# Scenario: the same account numbers appear across all four file types.
+# Protects: each gets the ID its dictionary row says, in every file; the
+# dictionary isn't changed or backed up.
 # A failure means files from one run disagree about which client is which.
 def test_ids_are_consistent_across_files(corpus):
+    before = (corpus.root / "accounts.xlsx").read_bytes()
     assert run_cli(corpus, "in").returncode == 0
-    rows = read_dictionary(corpus.root / "accounts.xlsx")
-    assert rows[:3] == SAMPLE_ROWS
+    assert (corpus.root / "accounts.xlsx").read_bytes() == before
+    assert not list(corpus.root.glob("accounts.backup-*.xlsx"))
     ids = dictionary_ids(corpus.root / "accounts.xlsx")
-    assert sorted(str(n) for n, _ in rows[3:]) == sorted(corpus.accounts)
-    assert sorted((i for _, i in rows[3:]), key=lambda i: int(i[4:])) == [f"ACCT{n}" for n in range(4, len(rows) + 1)]
-    assert len(list(corpus.root.glob("accounts.backup-*.xlsx"))) == 1
 
     with open(corpus.out / "clients.csv", newline="", encoding="utf-8") as handle:
         scrubbed = list(csv.reader(handle))[1:]
@@ -399,10 +412,10 @@ def test_ids_are_consistent_across_files(corpus):
 
 
 # Scenario: a second run over the first run's files, and over fresh copies.
-# Protects: the output holds nothing left to find; a later run reuses the
-# IDs the first run added instead of adding duplicates.
-# A failure means repeated runs disagree or the dictionary grows duplicates.
-def test_second_run_reuses_ids_and_finds_nothing_new(corpus):
+# Protects: the output holds nothing left to find; a later run gives the same
+# output; the dictionary stays as it is.
+# A failure means repeated runs disagree, or change the dictionary.
+def test_second_run_finds_nothing_and_agrees(corpus):
     assert run_cli(corpus, "in").returncode == 0
     after_first = read_dictionary(corpus.root / "accounts.xlsx")
 
@@ -423,7 +436,7 @@ def test_second_run_reuses_ids_and_finds_nothing_new(corpus):
 
 
 # Scenario: the last-3-digits mode from the command line.
-# Protects: account numbers keep only their last 3 digits everywhere, SSNs
+# Protects: dictionary accounts keep only their last 3 digits everywhere, SSNs
 # are still replaced, and the dictionary is not touched.
 # A failure means the alternative mode leaks numbers or edits the dictionary.
 def test_last3_mode_end_to_end(corpus):
@@ -514,10 +527,11 @@ def _titled_tables(folder: Path) -> dict:
 # the header and different accounts, next to columns of look-alikes; a second
 # CSV has only a title mentioning accounts above a list of orders. The whole
 # program runs over them, then over its own output, in both account modes.
-# Protects: every account and SSN is replaced; nothing else changes; the
-# dictionary gains exactly the new accounts; a second scrub changes nothing.
-# A failure means bank exports leak accounts, or order numbers, dates and
-# phones are replaced and end up in the dictionary.
+# Protects: exactly the new accounts are listed as likely; with those
+# approved, every account and SSN is replaced and nothing else changes; a
+# second scrub changes nothing.
+# A failure means accounts in bank exports go unlisted, or the owner is
+# offered order numbers, dates and phones as accounts.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 def test_titled_files_end_to_end(tmp_path, mode):
     rng = random.Random(SEED + 2)
@@ -547,11 +561,14 @@ def test_titled_files_end_to_end(tmp_path, mode):
         f"{_digits(rng, 8)},2026-01-15,10.50\n" for _ in range(3))
     (corpus.inputs / "orders.csv").write_text(orders, encoding="utf-8")
     originals = _titled_tables(corpus.inputs)
+    rows = [row for name in sorted(data) for row in data[name]]
+    approved = approve_found([corpus.inputs], replace(load_settings(tmp_path / "settings.ini"), mode=mode))
+    assert sorted(approved) == sorted({row[1] for row in rows} - {"000012345"})
+    after_first = read_dictionary(tmp_path / "accounts.xlsx")
 
     done = run_cli(corpus, "in", "--mode", mode)
     assert done.returncode == 0, done.stdout + done.stderr
 
-    rows = [row for name in sorted(data) for row in data[name]]
     planted = {row[1] for row in rows} | {row[2] for row in rows}
     for name in data:
         text = everything_in(corpus.out / name)
@@ -568,12 +585,6 @@ def test_titled_files_end_to_end(tmp_path, mode):
         assert len(table_rows) == len(originals[name]) == 7
     assert (corpus.out / "orders.csv").read_text(encoding="utf-8") == orders
 
-    # New dictionary rows: the new accounts, and nothing but them.
-    after_first = read_dictionary(tmp_path / "accounts.xlsx")
-    expected = {row[1] for row in rows} - {"000012345"} if mode == "dictionary" else set()
-    added = [number for number, _ in after_first[len(SAMPLE_ROWS):]]
-    assert sorted(added) == sorted(expected)
-
     again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
     assert again.returncode == 0, again.stdout + again.stderr
     assert "-> " not in again.stdout
@@ -586,8 +597,8 @@ def test_titled_files_end_to_end(tmp_path, mode):
 # table, then a total, a row of words, or "Account closed", then two more
 # accounts. Further files have a second table after the empty row, whose
 # numbers are not accounts. All go through the whole program, twice, in both account modes.
-# Protects: accounts below such a row are replaced, with letters too; the
-# other tables' numbers are not; the dictionary gains exactly the accounts.
+# Protects: accounts below such a row are listed as likely, with letters too,
+# and replaced once approved; the other tables' numbers are neither.
 # A failure means accounts after a gap are missed without being listed.
 @pytest.mark.parametrize("mode", ["dictionary", "last3"])
 def test_gaps_in_titled_tables(tmp_path, mode):
@@ -629,6 +640,8 @@ def test_gaps_in_titled_tables(tmp_path, mode):
                     workbook.active.append([value or None for value in row])
                 workbook.save(corpus.inputs / f"{name}.xlsx")
 
+    approved = approve_found([corpus.inputs], replace(load_settings(tmp_path / "settings.ini"), mode=mode))
+    assert sorted(approved) == sorted(accounts)
     done = run_cli(corpus, "in", "--mode", mode)
     assert done.returncode == 0, done.stdout + done.stderr
     everything = "\n".join(everything_in(path) for path in corpus.out.iterdir())
@@ -636,8 +649,6 @@ def test_gaps_in_titled_tables(tmp_path, mode):
     assert not [value for value in orders if value not in everything]
     for formula_file in ("total.csv", "total.xlsx"):
         assert "SUM(C5:C5)" in everything_in(corpus.out / formula_file)
-    added = [number for number, _ in read_dictionary(tmp_path / "accounts.xlsx")[len(SAMPLE_ROWS):]]
-    assert sorted(added) == (sorted(accounts) if mode == "dictionary" else [])
 
     again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
     assert again.returncode == 0, again.stdout + again.stderr
@@ -647,14 +658,15 @@ def test_gaps_in_titled_tables(tmp_path, mode):
 
 
 # Scenario: a large CSV and workbook (thousands of rows), with two title rows
-# and an empty row above their headers.
+# and an empty row above their headers, and all 25,000 accounts in the
+# dictionary.
 # Protects: every row comes through, every planted number is replaced, and
 # the run finishes well within the CI time limit.
 # A failure means big files lose rows, leak values or are impractically slow.
 def test_large_files(tmp_path):
     rng = random.Random(SEED + 1)
     corpus = build_corpus(tmp_path, SEED + 1)
-    planted = set()
+    planted, accounts = set(), set(corpus.accounts)
     with open(corpus.inputs / "big.csv", "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
         writer.writerows([["First Example Bank"], ["Export of 2026-01-15"], []])
@@ -662,6 +674,7 @@ def test_large_files(tmp_path):
         for _ in range(20000):
             acct, ssn = _digits(rng, 10), _ssn(rng)
             planted.update([acct, ssn])
+            accounts.add(acct)
             writer.writerow([acct, ssn, f"({rng.randint(201, 989)}) 555-{rng.randint(1000, 9999)}"])
     workbook = openpyxl.Workbook()
     for row in (["First Example Bank"], ["Export of 2026-01-15"], [], ["Account", "SSN"]):
@@ -669,8 +682,10 @@ def test_large_files(tmp_path):
     for _ in range(5000):
         acct, ssn = _digits(rng, 11), _ssn(rng)
         planted.update([acct, ssn])
+        accounts.add(acct)
         workbook.active.append([acct, ssn])
     workbook.save(corpus.inputs / "big.xlsx")
+    write_dictionary(tmp_path / "accounts.xlsx", with_ids(accounts))
 
     done = run_cli(corpus, "in", "--quiet")
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr
@@ -681,11 +696,10 @@ def test_large_files(tmp_path):
 
 
 # Scenario: two people start a run at the same moment, against the same
-# dictionary, each with 3,000 new account numbers.
-# Protects: the dictionary never gives one ID to two numbers and never loses
-# a run's rows; a run either saves its rows and publishes its files, or
-# stops with exit code 2 and publishes nothing. Every ID in every published
-# file means, in the dictionary, the number it replaced.
+# dictionary, each with 3,000 of its account numbers.
+# Protects: runs only read the dictionary, so both finish and publish, and it
+# is unchanged. Every ID in every published file means, in the dictionary, the
+# number it replaced.
 # A failure means two runs' files disagree about who an ID belongs to.
 def test_two_runs_at_once_never_disagree(tmp_path):
     corpus = build_corpus(tmp_path)
@@ -696,29 +710,65 @@ def test_two_runs_at_once_never_disagree(tmp_path):
         numbers[name] = [str(base + i) for i in range(3000)]
         (folder / f"{name}.csv").write_text(
             "Account Number\n" + "\n".join(numbers[name]) + "\n", encoding="utf-8")
+    rows = with_ids(numbers["a"] + numbers["b"])
+    write_dictionary(tmp_path / "accounts.xlsx", rows)
+    before = (tmp_path / "accounts.xlsx").read_bytes()
     command = [sys.executable, "-m", "scrubber", "--settings", str(tmp_path / "settings.ini"), "--quiet"]
     runs = {name: subprocess.Popen(command + [str(tmp_path / name), "--out", str(tmp_path / f"out_{name}")],
                                    cwd=tmp_path, env=offline_env(tmp_path), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, encoding="utf-8")
             for name in ("a", "b")}
-    codes = {}
     for name, run in runs.items():
-        run.communicate(timeout=600)
-        codes[name] = run.returncode
+        output, _ = run.communicate(timeout=600)
+        assert run.returncode == 0, output
 
-    rows = read_dictionary(tmp_path / "accounts.xlsx")
-    ids = [ident for _, ident in rows]
-    assert len(ids) == len(set(ids)), "one ID given to two numbers"
-    meaning = {ident: str(number) for number, ident in rows}
-    assert any(code == 0 for code in codes.values())
-    for name, code in codes.items():
-        published = tmp_path / f"out_{name}" / f"{name}.csv"
-        if code == 0:
-            lines = published.read_text(encoding="utf-8").splitlines()[1:]
-            assert [meaning[i] for i in lines] == numbers[name]
-        else:
-            assert code == 2 and not published.exists()
-    assert rows[:3] == SAMPLE_ROWS
+    assert (tmp_path / "accounts.xlsx").read_bytes() == before
+    meaning = {ident: number for number, ident in rows}
+    for name in runs:
+        lines = (tmp_path / f"out_{name}" / f"{name}.csv").read_text(encoding="utf-8").splitlines()[1:]
+        assert [meaning[i] for i in lines] == numbers[name]
+
+
+# Scenario: the realistic folder again, with only the sample dictionary, so
+# most accounts in it are not listed there; then the outputs once more. In
+# both account modes.
+# Protects: the promise of the tool: every unlisted account stays readable in
+# the copies, is in the report as a likely one, masked, and in the Excel list
+# in full; every SSN and
+# dictionary account is gone; the exit code is 3; the dictionary isn't
+# touched; no full number is on screen; scrubbing twice changes nothing.
+# A failure means an account is left readable without a word, or a number
+# nobody approved is replaced.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_unlisted_accounts_are_listed_not_replaced(corpus, mode):
+    dictionary = write_dictionary(corpus.root / "accounts.xlsx", SAMPLE_ROWS)
+    before = dictionary.read_bytes()
+    done = run_cli(corpus, "in", "--report", "report.csv", "--mode", mode)
+    assert done.returncode == 3, done.stdout + done.stderr
+    assert "STILL READABLE" in done.stdout
+    assert leaks(done.stdout + done.stderr, corpus.sensitive) == []
+
+    replaced = corpus.sensitive - corpus.accounts
+    text = ""
+    for path in corpus.out.iterdir():
+        text += everything_in(path)
+        assert leaks(everything_in(path), replaced) == [], path.name
+    assert leaks(text, corpus.accounts) == sorted(corpus.accounts)
+
+    with open(corpus.root / "report.csv", newline="", encoding="utf-8-sig") as handle:
+        report = list(csv.reader(handle))
+    listed = {row[3] for row in report if row[2] == "suspected account"}
+    assert listed == {mask_account(number) for number in corpus.accounts}
+    assert dictionary.read_bytes() == before
+    assert sorted(p.name for p in corpus.root.glob("*accounts*")) == [
+        "accounts.suspected.xlsx", "accounts.xlsx"]  # no backup, no lock
+    excel = openpyxl.load_workbook(corpus.root / "accounts.suspected.xlsx")["Suspected"]
+    assert {row[0] for row in excel.values if row[3] == "suspected account"} == corpus.accounts
+
+    again = run_cli(corpus, "out", "--out", "out2", "--mode", mode)
+    assert again.returncode == 3 and "-> " not in again.stdout
+    for path in corpus.out.iterdir():
+        assert content_of(path) == content_of(corpus.root / "out2" / path.name), path.name
 
 
 # ------------------------------------------------------------- the page
@@ -845,7 +895,8 @@ def test_page_session_end_to_end(corpus, page):
     assert result["exit_code"] == 0
     assert [f["status"] for f in result["files"]] == ["ok"] * len(files)
     assert leaks(json.dumps(result), corpus.sensitive) == []
-    assert any(f["review"] for f in result["files"])  # order numbers listed for review
+    assert result["suspects"]["unsure"]["total"]  # the order numbers are listed
+    assert result["readable_note"]
 
     downloads = corpus.root / "downloaded"
     downloads.mkdir()
@@ -886,3 +937,87 @@ def test_page_refuses_outsiders(corpus, page):
     assert page.request("POST", "/api/clear", b"{}", origin=False)[0] == 403
     status, _ = page.request("POST", "/api/run", b"{}", token="")
     assert status == 403 and page.process.poll() is None
+
+
+# Scenario: an SSN column that lost its leading zeros, in a CSV, a workbook, a
+# Word table and a PDF table, with one number that can't be an SSN.
+# Protects: in every format the SSN is replaced and the other one is listed as a
+# possible SSN with no ID, and the run ends with exit code 3.
+# A failure means an SSN stays readable with nobody the wiser.
+def test_ssn_column_without_zeros_in_every_format(make_settings, tmp_path):
+    rows = [("Name", "SSN", "City"), ("Ann", "78051120", "Rome"), ("Bob", "12003456", "Oslo")]
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.csv").write_text("".join(",".join(row) + "\n" for row in rows))
+    workbook = openpyxl.Workbook()
+    for row in rows:
+        workbook.active.append([int(v) if v.isdigit() else v for v in row])
+    workbook.save(folder / "b.xlsx")
+    document = docx.Document()
+    table = document.add_table(rows=3, cols=3)
+    for cells, row in zip(table.rows, rows):
+        for cell, value in zip(cells.cells, row):
+            cell.text = value
+    document.save(str(folder / "c.docx"))
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            page.insert_text((60 + 150 * x, 80 + 30 * y), value)
+    pdf.save(folder / "d.pdf")
+    settings = make_settings()
+    result = run_scrub([folder], settings)
+    assert [(r.error, len(r.result.replacements)) for r in result.reports] == [(None, 1)] * 4
+    assert [(s.reason, s.suggested_id, s.count) for s in result.suspects] == [("ssn_label", "", 4)]
+    assert result.exit_code == EXIT_STILL_READABLE
+    for path in settings.output_folder.iterdir():
+        assert "78051120" not in everything_in(path), path.name
+
+
+# Scenario: dates, phones and new accounts, as text and as numbers, under
+# headings that name more than the SSN, in a CSV, a workbook, a Word table, a PDF
+# table and a PDF form field.
+# Protects: every format uses the same rule: none is replaced, and every one is
+# listed with no ID.
+# A failure means a date, a phone or a new account is replaced as an SSN.
+def test_mixed_ssn_headings_in_every_format(make_settings, tmp_path):
+    rows = [("Name", "SSN Verified Date", "SSN / Phone", "Account or SSN"),
+            ("Ann", "11152024", "5551234", "87654321")]
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "a.csv").write_text("".join(",".join(row) + "\n" for row in rows))
+    workbook = openpyxl.Workbook()
+    for row in (rows[0], rows[1], [int(v) if v.isdigit() else v for v in rows[1]]):
+        workbook.active.append(row)
+    workbook.save(folder / "b.xlsx")
+    document = docx.Document()
+    table = document.add_table(rows=2, cols=4)
+    for cells, row in zip(table.rows, rows):
+        for cell, value in zip(cells.cells, row):
+            cell.text = value
+    document.save(str(folder / "c.docx"))
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, (name, value) in enumerate(zip(rows[0][1:], rows[1][1:])):
+        widget = pymupdf.Widget()
+        widget.field_name, widget.field_value = name, value
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.rect = pymupdf.Rect(40, 200 + 40 * y, 240, 220 + 40 * y)
+        page.add_widget(widget)
+    pdf.save(folder / "d.pdf")
+    # A heading on a PDF page must name the number itself, so this table's
+    # headings don't count at all: its numbers are listed for other reasons.
+    pdf = pymupdf.open()
+    page = pdf.new_page()
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            page.insert_text((40 + 140 * x, 80 + 30 * y), value)
+    pdf.save(tmp_path / "table.pdf")
+    table = run_scrub([tmp_path / "table.pdf"], make_settings())
+    assert table.reports[0].result.replacements == []
+    assert {s.number for s in table.suspects} == set(rows[1][1:])
+    result = run_scrub([folder], make_settings())
+    assert [(r.error, r.result.replacements) for r in result.reports] == [(None, [])] * 4
+    assert {s.number for s in result.suspects} == set(rows[1][1:])
+    assert {(s.reason, s.suggested_id) for s in result.suspects} == {("ssn_label", "")}
+    assert result.exit_code == EXIT_STILL_READABLE

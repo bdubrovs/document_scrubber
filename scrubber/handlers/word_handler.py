@@ -51,6 +51,7 @@ from lxml import etree
 
 from scrubber.handlers import FileResult
 from scrubber.handlers.office_zip import (
+    MARKERS,
     check_zip_limits,
     is_xml_part,
     safe_parser,
@@ -71,8 +72,7 @@ _PARAGRAPH_PARTS = re.compile(
 _TEXT_TAGS = (W + "t", W + "delText")
 # Field codes (HYPERLINK "...", MERGEFIELD ...), often split over several runs.
 _FIELD_TAG = W + "instrText"
-_MARKERS = {W + "tab": " ", W + "br": "\n", W + "cr": "\n",
-            W + "noBreakHyphen": "-", W + "softHyphen": ""}
+_MARKERS = {W + name: text for name, text in MARKERS.items()}
 
 # Text inside these is only in one "view" of a tracked change.
 _INSERTED = (W + "ins", W + "moveTo")
@@ -135,7 +135,7 @@ def scrub_docx(source: Path, target: Path, scrubber: TextScrubber, depth: int = 
             zout.writestr(info, data)
     if pictures:
         result.warnings.append(f"{pictures} picture(s) were not checked (text in images needs OCR)")
-    verify_output(target, result.replacements, scrubber.settings.min_digits)
+    verify_output(target, result.replacements, scrubber)
     return result
 
 
@@ -190,15 +190,19 @@ def _check_unrecognised(name: str, data: bytes, scrubber: TextScrubber) -> None:
 
     Unrecognised parts and embedded objects other than Excel/Word files
     can't be edited safely, so they are copied as they are. Their bytes are
-    read as text and searched: if anything sensitive shows, the whole file
-    fails instead of leaking it (fail-closed).
+    read as text and searched: if anything that must be replaced shows, the
+    whole file fails instead of leaking it (fail-closed). Suspected accounts
+    are listed like anywhere else. Long numbers with no label are not: binary
+    data is full of digits that mean nothing.
     """
     # Read the bytes three ways: one byte per character, and as UTF-16 at
     # both byte offsets (Office binary objects store text as UTF-16).
     readings = [data.decode("latin-1"),
                 data.decode("utf-16-le", errors="replace"),
                 data[1:].decode("utf-16-le", errors="replace")]
-    if any(scrubber.find(text) for text in readings):
+    # Every reading, even after a hit, so nothing suspected is left out.
+    planned = [scrubber.plan(text, f"part {name}", unlabelled=False) for text in readings]
+    if any(planned):
         raise ValueError(f"part {name} holds sensitive text that can't be scrubbed; "
                          f"output not written")
 
@@ -377,13 +381,14 @@ def _scrub_embedded(name: str, data: bytes, scrubber: TextScrubber, result: File
     with tempfile.TemporaryDirectory(prefix=".embedded-", dir=work_folder) as folder:
         source, target = Path(folder) / f"in{suffix}", Path(folder) / f"out{suffix}"
         source.write_bytes(data)
-        if suffix == ".docx":
-            inner = scrub_docx(source, target, scrubber, depth + 1)
-        else:
-            inner = handlers[suffix](source, target, scrubber)
         prefix = f"embedded {PurePosixPath(name).name}: "
+        with scrubber.within(prefix):
+            if suffix == ".docx":
+                inner = scrub_docx(source, target, scrubber, depth + 1)
+            else:
+                inner = handlers[suffix](source, target, scrubber)
         result.replacements.extend(
-            Replacement(r.kind, r.original, r.replacement, prefix + r.location, r.new_id)
+            Replacement(r.kind, r.original, r.replacement, prefix + r.location)
             for r in inner.replacements)
         result.warnings.extend(prefix + w for w in inner.warnings)
         return target.read_bytes()

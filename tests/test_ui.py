@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import re
 import tempfile
 import threading
 import urllib.parse
@@ -25,6 +26,8 @@ import pytest
 
 from scrubber import run as run_module
 from scrubber import ui
+from scrubber.run import RunResult
+from scrubber.suspects import Sighting, collect_suspects
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
 CSV = b"Name,SSN,Account Number,Ref\nAnn,123-45-6789,000012345,98765432\nBob,234-56-7890,44556677,11\n"
@@ -259,8 +262,8 @@ def test_bad_settings_shown(page):
 
 
 # Scenario: upload a CSV and an unsupported file, then run.
-# Protects: the full flow: scrubbed output in the output folder, new
-# dictionary row, masked results, numbers to review, skipped file, and the
+# Protects: the full flow: scrubbed output in the output folder, unchanged
+# dictionary, masked results, suspected numbers, skipped file, and the
 # uploaded copies deleted.
 # A failure means the page gives different results from the command line,
 # or keeps copies of the originals.
@@ -274,20 +277,102 @@ def test_upload_and_run(page):
     assert upload_folder.parent == Path(tempfile.gettempdir())
     assert upload_folder.name.startswith(ui.UPLOAD_PREFIX) and not page.out.exists()
     status, data = page.run()
-    assert status == 200 and data["exit_code"] == 0
+    assert status == 200 and data["exit_code"] == 3
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
-    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX", "ACCT4"]
-    assert csv_result["replacements"][3]["new"] is True
+    assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX"]
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
-    assert csv_result["review"] == [{"location": "row 2, column D (Ref)", "number": "*****432"}]
+    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
+    assert data["suspects"]["unsure"] == {"total": 1, "items": [
+        {"number": "*****432", "why": "long number with no label", "more_places": 0,
+         "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}]}]}
     assert files["notes.txt"]["status"] == "skipped" and files["notes.txt"]["download"] is None
-    assert "1 new row" in data["dictionary_note"]
+    assert data["suspects"]["likely"] == {"total": 1, "items": [
+        {"number": "*****677", "why": "under an account heading", "more_places": 0,
+         "places": [{"file": "clients.csv", "where": "row 3, column C (Account Number)"}]}]}
     assert "123-45-6789" not in json.dumps(data)
     assert (page.out / "clients.csv").read_bytes().startswith(b"Name,SSN,Account Number,Ref\nAnn,XXX-XX-XXXX,ACCT1")
     assert not upload_folder.exists() and page.app.uploads is None
-    assert ("44556677", "ACCT4") in read_dictionary(page.dictionary)
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS
+
+
+def readable_text(data):
+    """All text in a JSON answer with every separator taken out.
+
+    So "8765-4321" can't hide a full number from a search.
+    """
+    return re.sub(r"[-_ /]", "", json.dumps(data))
+
+
+# Scenario: a page run whose files hold a suspected number of each group, one
+# of them in seven places, and in a column header; run masked, then with
+# originals shown.
+# Protects: the results have the warning and, for every group, a total and
+# items with exactly the masked number, the reason and the first five places;
+# no full number is anywhere in the answer.
+# A failure means the page can't show what is still readable, or full account
+# numbers reach the browser.
+def test_suspects_in_results(page):
+    files = {"a.csv": "Note\nAccount AB7654321\n234567890\n" + "ref 99887766\n" * 7}
+
+    def run(**options):
+        """Upload the files and run; return the results."""
+        page.new_batch()
+        for name, text in files.items():
+            page.upload(name, text.encode())
+        return page.run(**options)[1]
+
+    data = run()
+    assert data["readable_note"] == ("WARNING: 1 likely account number and 1 possible SSN are "
+                                     "STILL READABLE in the scrubbed copies.")
+    where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
+    assert data["suspects"] == {
+        "likely": {"total": 1, "items": [{
+            "number": "******321", "why": "after an account word", "places": where[:1], "more_places": 0}]},
+        "possible_ssn": {"total": 1, "items": [{
+            "number": "******890", "why": "9 digits with no label", "places": where[1:2], "more_places": 0}]},
+        "unsure": {"total": 1, "items": [{
+            "number": "*****766", "why": "long number with no label", "places": where[2:7],
+            "more_places": 2}]}}
+    for number in ("AB7654321", "7654321", "234567890", "99887766"):
+        assert number not in readable_text(data), number
+    assert run(show_originals=True)["suspects"]["likely"]["items"][0]["number"] == "AB7654321"
+
+
+# Scenario: suspected numbers in the names of a scrubbed, a failed and a
+# skipped file, one of them also in a column header, written with a dash.
+# Protects: no answer holds a full number in any form, and the download still
+# has the output's real name.
+# A failure means the browser gets account numbers through names or places, or
+# saves a file under a name full of stars.
+def test_names_masked_in_results(page):
+    page.upload("Ref_99887766.csv", b"Ref 9988-7766\nref 0099887766\n")
+    page.upload("Account ab7654321.docx", b"not a Word file")
+    page.upload("55443322.txt", b"x")
+    _, data = page.run()
+    assert [(f["name"], f["status"]) for f in data["files"]] == [
+        ("Ref_*****766.csv", "ok"), ("Account ******321.docx", "failed"), ("*****322.txt", "skipped")]
+    for number in ("99887766", "7654321", "55443322"):
+        assert number not in readable_text(data), number
+    _, headers, _ = page.request("GET", f"/api/download/{data['run']}/0")
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Ref_99887766.csv\"; filename*=UTF-8''Ref_99887766.csv")
+    assert (page.out / "Ref_99887766.csv").exists()
+
+
+# Scenario: more suspected numbers in a group than the page is sent.
+# Protects: the items stop at PAGE_ROWS and the total still counts them all;
+# with nothing suspected the groups are there and empty, with no note.
+# A failure means the page hides numbers in silence, or its script breaks.
+def test_suspects_limited_with_total():
+    many = collect_suspects([("a.csv", [Sighting(str(10000000 + n), "x", "column")
+                                        for n in range(ui.PAGE_ROWS + 2)])])
+    group = ui.result_json(RunResult(0, suspects=many), False, Path("out"))["suspects"]["likely"]
+    assert group["total"] == ui.PAGE_ROWS + 2 and len(group["items"]) == ui.PAGE_ROWS
+    empty = ui.result_json(RunResult(2, error="x"), False, Path("out"))
+    assert empty["readable_note"] == ""
+    assert empty["suspects"] == {g: {"total": 0, "items": []} for g in ("likely", "possible_ssn", "unsure")}
 
 
 # Scenario: this run's options: last-3-digits mode and show originals.
@@ -299,8 +384,22 @@ def test_run_options(page):
     assert status == 200 and data["show_originals"] is True
     first = data["files"][0]["replacements"]
     assert first[1] == {"location": "row 2, column C (Account Number)", "kind": "account",
-                        "original": "000012345", "replacement": "******345", "new": False}
-    assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # last3 never adds rows
+                        "original": "000012345", "replacement": "******345"}
+    assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # a run never adds rows
+
+
+# Scenario: a page run in either mode with no dictionary file.
+# Protects: the page says that the dictionary is missing and that both modes
+# need it; nothing is written.
+# A failure means a last-3 run on the page masks nothing without a word.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_run_without_dictionary(page, mode):
+    page.dictionary.unlink()
+    page.upload("clients.csv", CSV)
+    status, data = page.run(mode=mode)
+    assert status == 200 and data["exit_code"] == 2 and data["files"] == []
+    assert "dictionary not found" in data["error"] and "last 3 digits" in data["error"]
+    assert not page.out.exists()
 
 
 # Scenario: download a run's output, and try other indexes and run IDs.
@@ -315,7 +414,8 @@ def test_download(page):
     run, index = data["run"], data["files"][0]["download"]
     status, headers, body = page.request("GET", f"/api/download/{run}/{index}")
     assert status == 200 and b"XXX-XX-XXXX" in body and b"123-45-6789" not in body
-    assert headers["Content-Disposition"] == "attachment; filename*=UTF-8''Statement%20XXX-XX-XXXX.csv"
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Statement XXX-XX-XXXX.csv\"; filename*=UTF-8''Statement%20XXX-XX-XXXX.csv")
     assert headers["Content-Length"] == str(len(body)) and headers["X-Content-Type-Options"] == "nosniff"
     for bad in ("1", "2", "-1", "x", "..%2F..%2Fs.ini", "0/../../s.ini"):
         assert page.request("GET", f"/api/download/{run}/{bad}")[0] == 404, bad
@@ -949,3 +1049,93 @@ def test_settings_save_keeps_outside_edits(page):
     values = page.json("GET", "/api/settings/edit")[1]["values"]
     assert values["ssn"]["keywords"] == "ssn, taxpayer"
     assert values["report"]["show_originals"] == "yes"
+
+
+# Scenario: outputs with accents, another alphabet, quotes, a backslash and
+# line breaks in their names; one of them is downloaded.
+# Protects: the header names the file in plain ASCII, with its extension and
+# nothing that ends the quotes or the header, and then in full.
+# A failure means some browsers save downloads as "0", or a file name can add
+# headers of its own.
+@pytest.mark.parametrize("name, plain, full", [
+    ("Relev\u00e9.csv", "Relev_.csv", "Relev%C3%A9.csv"),
+    ("\u0432\u044b\u043f\u0438\u0441\u043a\u0430.xlsx", "_______.xlsx", "%D0%B2%D1%8B%D0%BF%D0%B8%D1%81%D0%BA%D0%B0.xlsx"),
+    ('a "b" \\c.csv', 'a \\"b\\" \\\\c.csv', "a%20%22b%22%20%5Cc.csv"),
+    ("a\r\nX: 1\x7f.csv", "a__X: 1_.csv", "a%0D%0AX%3A%201%7F.csv"),
+])
+def test_download_name_header(name, plain, full):
+    assert ui.content_disposition(name) == f"attachment; filename=\"{plain}\"; filename*=UTF-8''{full}"
+
+
+# Scenario: the same, over HTTP, for a file with an accent in its name.
+# Protects: the server can send the header and the browser gets both names.
+# A failure means files with accents in their names can't be downloaded.
+def test_download_with_an_accent(page):
+    page.upload("Relev\u00e9.csv", CSV)
+    _, data = page.run()
+    status, headers, _ = page.request("GET", f"/api/download/{data['run']}/0")
+    assert status == 200
+    assert headers["Content-Disposition"] == (
+        "attachment; filename=\"Relev_.csv\"; filename*=UTF-8''Relev%C3%A9.csv")
+
+
+# Scenario: a clear, a good and a refused upload, a run and a settings save.
+# Protects: each answer is sent when the server is free again.
+# A failure means the page's next request, sent as soon as it has the answer,
+# is sometimes refused as "busy".
+def test_answers_are_sent_when_free(page, monkeypatch):
+    sent, real = [], ui.Handler._json
+    monkeypatch.setattr(ui.Handler, "_json", lambda self, status, data: (
+        sent.append((status, self.app.busy.locked())), real(self, status, data))[1])
+    page.upload("clients.csv", CSV)
+    page.run()
+    page.new_batch()
+    page.upload(".hidden", CSV)
+    page.save_settings(accounts={"mode": "last3"})
+    assert [status for status, _ in sent] == [200, 200, 200, 200, 400, 200]
+    assert not any(locked for _, locked in sent)
+
+
+# Scenario: the page asks whether an output is still there, before and after
+# the file is moved away and a newer run starts.
+# Protects: the answer is small and is no download; a 404 says what happened.
+# A failure means the page can't warn, and an error takes the results' place.
+def test_download_check(page):
+    page.upload("clients.csv", CSV)
+    _, data = page.run()
+    path = f"/api/download/{data['run']}/0?check=1"
+    status, headers, body = page.request("GET", path)
+    assert (status, json.loads(body)) == (200, {"ready": True}) and "Content-Disposition" not in headers
+    (page.out / "clients.csv").unlink()
+    status, _, body = page.request("GET", path)
+    assert status == 404 and "no longer in the output folder" in json.loads(body)["error"]
+
+
+# Scenario: Ctrl+C while an answer is still being sent, by a browser that reads
+# it and by one that never does.
+# Protects: stop() waits for the answer, but not for ever.
+# A failure means a finished run shows as a connection error, or Ctrl+C hangs.
+@pytest.mark.parametrize("reads", [True, False])
+def test_stop_waits_for_the_answer(page, monkeypatch, reads):
+    monkeypatch.setattr(ui, "SEND_TIMEOUT_SECONDS", 10 if reads else 0.2)
+    started, go_on, real = threading.Event(), threading.Event(), ui.Handler._json
+
+    def slow(self, status, data):
+        """Send the answer only when the test says so."""
+        started.set()
+        go_on.wait(10)
+        real(self, status, data)
+
+    monkeypatch.setattr(ui.Handler, "_json", slow)
+    answers = []
+    asking = threading.Thread(target=lambda: answers.append(page.json("POST", "/api/clear")))
+    asking.start()
+    assert started.wait(10)
+    stopper = threading.Thread(target=lambda: ui.stop(page.server))
+    stopper.start()
+    stopper.join(timeout=0.5 if reads else 5)
+    assert stopper.is_alive() == reads  # waiting, or given up
+    go_on.set()
+    stopper.join(timeout=10)
+    asking.join(timeout=10)
+    assert not stopper.is_alive() and answers[0][0] == 200 and page.app.unsent == 0

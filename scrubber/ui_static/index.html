@@ -18,7 +18,7 @@
     <header>
       <h1>Document scrubber</h1>
     </header>
-    <p class="lede">Removes SSNs and account numbers from CSV, Excel, Word and PDF files.
+    <p class="lede">Removes SSNs and the account numbers in your dictionary from CSV, Excel, Word and PDF files.
       Runs only on this computer; your original files are never changed.</p>
 
     <nav class="tabs" role="tablist" aria-label="Views">
@@ -53,8 +53,8 @@
       <h2 id="options-heading">This run</h2>
       <fieldset>
         <legend>Account numbers</legend>
-        <label><input type="radio" name="mode" value="dictionary"> Replace with dictionary IDs (ACCT1)</label>
-        <label><input type="radio" name="mode" value="last3"> Keep only the last 3 digits</label>
+        <label><input type="radio" name="mode" value="dictionary"> Replace dictionary accounts with IDs (ACCT1)</label>
+        <label><input type="radio" name="mode" value="last3"> Keep only their last 3 digits</label>
       </fieldset>
       <label class="check"><input type="checkbox" id="show"> Show original numbers in the results</label>
       <div class="actions">
@@ -67,6 +67,8 @@
       <h2 id="results-heading">Results</h2>
       <p id="summary"></p>
       <p id="run-error" class="error" hidden></p>
+      <p id="readable" class="error" role="alert" hidden></p>
+      <div id="suspects"></div>
       <div id="results"></div>
     </section>
     </div>

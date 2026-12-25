@@ -16,7 +16,7 @@ import pytest
 from scrubber.dictionary import AccountDictionary
 from scrubber.scrub import TextScrubber
 from scrubber.tables import header_rows
-from tests.conftest import write_dictionary
+from tests.conftest import approve, write_dictionary
 
 N = None  # keeps the expected lists short
 
@@ -53,7 +53,7 @@ def test_header_below_titles(scrubber, text, expected):
 # Scenario: a title mentioning an account alone in row 1, above a table of
 # orders or a table with no labels at all.
 # Protects: a title is not taken for the header of the column below it.
-# A failure means order numbers are replaced and added to the dictionary.
+# A failure means order numbers are listed as likely accounts.
 @pytest.mark.parametrize("text", [
     "Account Activity Report\nOrder No|Date|Amount\n33000001|2026-01-15|10.50",
     "Account Statement 2026\nOrder No|Date|Amount\n33000001|2026-01-15|10.50",
@@ -118,8 +118,9 @@ def test_stacked_tables(scrubber, text, expected):
 
 
 # Scenario: tables with no usable header: none at all, labels over two lines,
-# a heading holding a full date, a sentence beside a label, a first data row without any number, and a
-# marked column with no number in the rows that are searched.
+# a heading holding a full date, a sentence beside a label, a first data row
+# without any number, and a marked column with no number in the rows that are
+# searched.
 # Protects: nothing is guessed; such columns stay "review only".
 # A failure means look-alike numbers are replaced without a label.
 @pytest.mark.parametrize("text, expected", [
@@ -147,23 +148,30 @@ def test_no_header_found(scrubber, text, expected):
 ])
 def test_same_answer_after_scrubbing(make_settings, dictionary_path, mode, text):
     settings = make_settings(mode=mode, min_digits=4)
-    dictionary = AccountDictionary.load(dictionary_path) if mode == "dictionary" else None
-    scrubber = TextScrubber(settings, dictionary)
+    scrubber = TextScrubber(settings, AccountDictionary.load(dictionary_path))
     rows = grid(text)
     before = header_rows(rows, scrubber)
-    # Scrub every cell under its own column's header, as the handlers do.
-    after = []
-    for row, header in zip(rows, before):
-        labels = rows[header] if header is not None else [""] * len(row)
-        after.append([scrubber.scrub(cell, "x", column_header=label)[0]
-                      for cell, label in zip(row, labels)])
+
+    def scrubbed():
+        """Scrub every cell under its own column's header, as the handlers do."""
+        after = []
+        for row, header in zip(rows, before):
+            labels = rows[header] if header is not None else [""] * len(row)
+            after.append([scrubber.scrub(cell, "x", column_header=label)[0]
+                          for cell, label in zip(row, labels)])
+        return after
+
+    assert header_rows(scrubbed(), scrubber) == before  # accounts still readable
+    approve(scrubber)
+    assert header_rows(rows, scrubber) == before  # known now, not yet replaced
+    after = scrubbed()
     assert after != rows  # something was replaced, so the check means something
     assert header_rows(after, scrubber) == before
 
 
 # Scenario: the header row is worked out for a table with new accounts.
 # Protects: looking for headers never adds a dictionary ID.
-# A failure means IDs are handed out for numbers nobody replaced.
+# A failure means numbers nobody approved get IDs.
 def test_no_ids_made(make_settings, dictionary_path):
     dictionary = AccountDictionary.load(dictionary_path)
     scrubber = TextScrubber(make_settings(min_digits=4), dictionary)

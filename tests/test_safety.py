@@ -20,7 +20,7 @@ import time
 import pytest
 
 from scrubber.detectors import account_key
-from scrubber.safety import found_whole, leftover_reason
+from scrubber.safety import blanker, found_whole, leftover_reason
 from scrubber.scrub import Replacement
 
 
@@ -39,7 +39,7 @@ def reference_found(text, values):
 def record(kind, original):
     """A Replacement as the scrubber records one (only kind and original matter here)."""
     return Replacement(location="cell A1", kind=kind, original=original,
-                       replacement="X", new_id=False)
+                       replacement="X")
 
 
 # Scenario: values at the edges of what counts as "a whole number".
@@ -112,6 +112,9 @@ def test_leftover_reason():
     assert leftover_reason(["078-05-1120 87654321"], replaced, 6) == \
         "a replaced account value is still readable"
     assert leftover_reason(["078\u201105\u20111120"], replaced, 6) == "a replaced ssn value is still readable"
+    # A dash that is punctuation hides nothing: these were never replaced.
+    for text in ("212-34-5678\u2014on file", "212-34-5678- x", ": -212-34-5678", "212\u201334\u20135678\u2013"):
+        assert leftover_reason([text], replaced, 6) == "an SSN is still readable", text
     assert leftover_reason(["new 219-09-9999"], replaced, 6) == "an SSN is still readable"
 
 
@@ -132,8 +135,7 @@ def test_account_key(text, key):
 # Protects: the post-save check compares accounts ignoring leading zeros,
 # whichever side has them, and wherever the number sits (glued to letters
 # too, like the exact-match check).
-# A failure means "123456" ships after "000123456" was replaced (last3
-# mode, or a handler run without the discovery pass).
+# A failure means "123456" ships after "000123456" was replaced.
 @pytest.mark.parametrize("original", ["000123456", "123456", "0000-123456"])
 @pytest.mark.parametrize("left", [
     "ref 123456", "ref 000123456", "ref 0000000123456", "ref 000-123456",
@@ -161,6 +163,19 @@ def test_no_leftover_for_other_numbers(text):
     assert leftover_reason(["ref 78051120"], [record("ssn", "078051120")], 6) is None
 
 
+# Scenario: a replaced plain 9-digit SSN still in the output, and one written
+# with dashes.
+# Protects: the first message explains that the same digits stand somewhere
+# without an SSN label; no message holds a number.
+# A failure means the owner can't find out why the file is refused.
+def test_ssn_copy_message():
+    plain = leftover_reason(["ref 212345678"], [record("ssn", "212345678")], 6)
+    assert plain == ("a replaced ssn value is still readable "
+                     "(the same 9 digits also appear without an SSN label)")
+    dashed = leftover_reason(["ref 212-34-5678"], [record("ssn", "212-34-5678")], 6)
+    assert dashed == "a replaced ssn value is still readable"
+
+
 # Scenario: thousands of replaced accounts and a long text, checked
 # ignoring leading zeros.
 # Protects: the extra comparison stays a few passes over the text.
@@ -171,3 +186,23 @@ def test_leading_zero_check_is_fast():
     started = time.perf_counter()
     assert leftover_reason([text], replaced, 6) is None
     assert time.perf_counter() - started < 10
+
+
+# Scenario: a replaced account that is also part of a longer number the
+# scrubber left on purpose, and the same account left anywhere else.
+# Protects: a file isn't refused for a number that is listed for the user, but
+# a real miss still stops it, also inside another number; SSNs always do.
+# A failure means files that can't be scrubbed at all, or a miss getting through.
+def test_numbers_left_on_purpose():
+    replaced = [record("account", "44332211"), record("ssn", "212345678")]
+    blank = blanker(["44332211-2026", "4433 2211 5566 7788", "44332211-2026-7", "$44332211"])
+    for text in ("ref 44332211-2026.", "44332211\u20112026", "card 4433 2211 5566 7788"):
+        assert leftover_reason([text], replaced, 6, [blank(text)]) is None, text
+    assert leftover_reason(["ref 44332211-2026."], replaced, 6) is not None  # not listed: a miss
+    for text in ("44332211", "44332211-20267", "x44332211-2026", "44332211-2026 44332211"):
+        assert leftover_reason([text], replaced, 6, [blank(text)]) == \
+            "a replaced account value is still readable", text
+    assert "ssn" in leftover_reason(["212345678-1"], replaced, 6, ["\0" * 11])
+    # The longest one wins, and the text keeps its length.
+    assert blank("x 44332211-2026-7, $44332211.") == f"x {chr(0) * 15}, {chr(0) * 9}."
+    assert blanker([])("44332211-2026") == "44332211-2026"

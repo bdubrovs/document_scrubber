@@ -12,7 +12,7 @@ WHERE IT SITS
 from __future__ import annotations
 
 import re
-from typing import Iterable, List, Optional, Set
+from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from scrubber.detectors import (
     ACCOUNT_CANDIDATE,
@@ -24,8 +24,13 @@ from scrubber.detectors import (
     find_spaced_known,
     has_letters,
     normalize_separators,
+    reading_form,
 )
 from scrubber.scrub import Replacement
+
+
+# A run of letters and digits.
+_WORD = re.compile(r"[^\W_]+")
 
 
 def found_whole(text: str, values: Iterable[str]) -> Set[str]:
@@ -98,8 +103,42 @@ def found_account_keys(text: str, keys: Set[str], min_digits: int) -> Set[str]:
     return present
 
 
+def blanker(numbers: Iterable[str]) -> Callable[[str], str]:
+    """A function that blanks these numbers out of a text, the same length.
+
+    For the longer numbers the scrubber left on purpose although they hold a
+    dictionary account ("44332211-2026"), exactly as written. Each goes only
+    where it stands whole: with no letter or digit touching it.
+    """
+    # Found by their first run of letters and digits, so a long text is read
+    # once however many numbers there are: run -> [(characters before it, number)].
+    by_start: Dict[str, List[Tuple[int, str]]] = {}
+    for number in sorted({normalize_separators(n) for n in numbers}, key=len, reverse=True):
+        first = _WORD.search(number)
+        if first:
+            by_start.setdefault(first.group(0), []).append((first.start(), number))
+
+    def blank(text: str) -> str:
+        """text with the numbers blanked out."""
+        if not by_start:
+            return text
+        plain, out, done = normalize_separators(text), [], 0
+        for word in _WORD.finditer(plain):
+            for before, number in by_start.get(word.group(0), ()):  # the longest first
+                start = word.start() - before
+                end = start + len(number)
+                if start >= done and plain.startswith(number, start) and not plain[end:end + 1].isalnum():
+                    out += [text[done:start], "\0" * len(number)]
+                    done = end
+                    break
+        return "".join(out) + text[done:]
+
+    return blank
+
+
 def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
-                    min_digits: int) -> Optional[str]:
+                    min_digits: int, without: Optional[Iterable[str]] = None,
+                    without_ssns: Optional[Iterable[str]] = None) -> Optional[str]:
     """Return why the strings are unsafe, or None if they are clean.
 
     Unsafe means one of:
@@ -111,21 +150,36 @@ def leftover_reason(strings: Iterable[str], replacements: List[Replacement],
         fewer leading zeros, or with dashes ("123456" or "0000-123456" after
         "000123456" was replaced), at least min_digits digits long;
       * an SSN-shaped number (123-45-6789) is still present.
+    without  the strings with the numbers left on purpose blanked out (see
+             blanker), if there are any. Those are listed for the user, so an
+             account number inside one is not a miss; anywhere else it still is
+    without_ssns  the same for SSNs: only the longer numbers listed because
+             they look like they hold one are blanked out
     The reason never contains the value itself.
     """
-    text = normalize_separators("\n".join(strings))
+    raw = "\n".join(strings)
+    raw_ssns = raw if without_ssns is None else "\n".join(without_ssns)
+    raw_without = raw if without is None else "\n".join(without)
     checked = {}  # value as written -> its kind ("ssn" / "account")
     for record in replacements:
         if record.kind != "ssn" and len(account_chars(record.original)) < min_digits:
             continue
         checked.setdefault(normalize_separators(record.original), record.kind)
-    left = found_whole(text, checked)
+    left = (found_whole(normalize_separators(raw_ssns),
+                        [v for v, kind in checked.items() if kind == "ssn"])
+            | found_whole(normalize_separators(raw_without),
+                          [v for v, kind in checked.items() if kind != "ssn"]))
     if left:
-        kind = next(kind for value, kind in checked.items() if value in left)
-        return f"a replaced {kind} value is still readable"
+        value, kind = next((v, k) for v, k in checked.items() if v in left)
+        reason = f"a replaced {kind} value is still readable"
+        if kind == "ssn" and value.isdecimal():
+            # Only a label tells such an SSN from any other number.
+            reason += f" (the same {len(value)} digits also appear without an SSN label)"
+        return reason
     account_keys = {account_key(r.original) for r in replacements if r.kind == "account"}
-    if found_account_keys(text, account_keys, min_digits):
+    # Read as the scrubber reads it, so both agree on where a number ends.
+    if found_account_keys(reading_form(raw_without), account_keys, min_digits):
         return "a replaced account value is still readable"
-    if find_formatted_ssns(text):
+    if find_formatted_ssns(reading_form(raw_ssns)):
         return "an SSN is still readable"
     return None

@@ -130,6 +130,49 @@ def make_settings(tmp_path: Path, dictionary_path: Path):
     return build
 
 
+def approve(scrubber) -> list:
+    """Approve what a scrub just suspected, as the owner would; return the numbers.
+
+    Every likely account found by its context gets the next ID, in reading
+    order, in the scrubber's own dictionary (nothing is saved). So a test can
+    scrub, approve, and scrub again.
+    """
+    numbers = [s.original for s in scrubber.take_suspects()
+               if s.reason in ("column", "label", "list")]
+    for number in numbers:
+        scrubber.dictionary.id_for(number)
+    return numbers
+
+
+def approve_found(inputs, settings) -> list:
+    """Approve what whole runs suspect, and save it in the dictionary file.
+
+    Returns the numbers in the order they were added. Repeats, because an
+    account that becomes known can make its neighbour a list entry. The output
+    goes to a throwaway folder: a file name can hold a number, and its copy
+    would stay behind under that name.
+    """
+    import tempfile
+    from dataclasses import replace
+
+    from scrubber.dictionary import AccountDictionary
+    from scrubber.run import run_scrub
+
+    approved = []
+    for _ in range(5):
+        with tempfile.TemporaryDirectory() as folder:
+            result = run_scrub(list(inputs), replace(settings, output_folder=Path(folder) / "out"))
+        found = [s.number for s in result.suspects if s.reason in ("column", "label", "list")]
+        if not found:
+            break
+        dictionary = AccountDictionary.load(settings.dictionary)
+        for number in found:
+            dictionary.id_for(number)
+        dictionary.save(backup=False)
+        approved += found
+    return approved
+
+
 def draw_table(page, rows, columns, top: float = 80, align: str = "", size: float = 10,
                pitch: float = 18) -> None:
     """Draw rows of text on a PDF page, each cell at its column's position.

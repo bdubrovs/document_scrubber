@@ -13,8 +13,17 @@ DATA FLOW
       -> a list of Finding(start, end, kind, text), in text order
 
 KEY RULES
-    * A number glued to letters, '-' or '_' (ABC123456789, ID-123-45-6789) is
+    * A number glued to letters or '-' (ABC123456789, ID-123-45-6789) is
       never matched: it is part of a larger code, not a standalone number.
+      A dictionary account or an SSN's shape in such a code is listed
+      (find_inside, find_ssn_inside).
+    * A dash belongs to a number only when it joins two parts of it. In
+      "123-45-6789- x", ": -44332211" and "44332211—closed" it is punctuation,
+      so callers pass text through reading_form() first.
+    * An underscore ends a number like a space does, as in file names: in
+      "ref_44332211" the number stands by itself. It never joins groups of
+      digits into a NEW number and never continues a list; only a dictionary
+      account is read across it ("AB_7654321", "4433_2211").
     * Formatted SSNs (123-45-6789, 123 45 6789) are found anywhere. A plain
       9-digit number is an SSN only when an SSN keyword is just before it, or
       the caller says it sits under an SSN column header.
@@ -32,20 +41,38 @@ KEY RULES
       continues a list. Otherwise a known account would pull in whatever
       number is printed beside it, such as an order number.
     * Money and decimals ($12345678, 1234567.89, 1,234,567) and slash dates
-      (01/15/2024) are never account candidates. Dates written with dashes
+      (01/15/2024) are never account candidates; when the digits are those of a
+      dictionary account they are listed (find_inside), not replaced. Dates written with dashes
       (2024-01-15, 01-15-2024) are never NEW account numbers, even after an
       account keyword ("Account opened 2024-01-15") or in an account column
       ("Account Open Date"); only a dictionary entry can match one.
     * Account numbers with letters (AB1234567) follow find_lettered_accounts'
       stricter rules: a dictionary entry is found anywhere, a new one needs
-      at least 4 digits and, by default, a column headed "Account Number"
-      (after just a keyword it is listed for review instead).
+      at least 4 digits and a column headed "Account Number", an account
+      keyword or a list, as the with_letters setting allows.
+    * Finding a new account number doesn't replace it: scrub.py replaces only
+      SSNs and dictionary entries, and lists the rest as suspected.
     * On a PDF page a heading is found by position, so it is judged more
       strictly than a spreadsheet's header: names_number_column() accepts
       only one that names the number itself, never "Account Summary".
+    * A dictionary account that is only part of a longer number is never
+      silent. In "Account 4433 2211 2026" it is found by itself; without a
+      label, joined by dashes, glued to letters or written as an amount, the
+      whole may be something else, so find_inside() returns it, to be listed.
+    * Under an SSN heading nothing is left without a word: 7 or 8 digits that
+      lost their zeros are SSNs if the heading names nothing else
+      (names_ssn_column), the rest is listed (find_ssn_column_rest).
+    * find_labelled_rest() is the safety net: a labelled number that nothing
+      else took is listed, whatever its layout, unless it is a date, a phone or
+      an amount. A new layout belongs there, not in another special case.
     * find_review_numbers() lists the long numbers left over, so a person can
       check whether any is an account number nobody labelled. Phone numbers,
       dates and numbers after an exclude word are left off that list.
+    * find_beside_lettered() runs last, once everything else is known: a value
+      with letters right after a number that was found or listed is listed
+      too, since nobody would hear of it otherwise.
+    * A PDF page can hold thousands of numbers, so the two functions above
+      never compare each one with all the others (see SpanLookup).
 """
 
 from __future__ import annotations
@@ -53,8 +80,8 @@ from __future__ import annotations
 import bisect
 import re
 import unicodedata
-from dataclasses import dataclass
-from typing import Callable, Iterable, List, Optional, Sequence
+from dataclasses import dataclass, replace
+from typing import Callable, Iterable, List, Optional, Pattern, Sequence, Tuple
 
 # How far back (in characters) an SSN keyword may be from the number.
 SSN_KEYWORD_WINDOW = 30
@@ -67,12 +94,23 @@ _WORD = re.compile(r"[^\W\d_]+")
 _SENTENCE_BREAK = re.compile(r"[.!?]\s+[A-Z]")
 
 # 3 digits, separator, 2 digits, the SAME separator, 4 digits.
-# (?<![\w-]) / (?![\w-]) stop matches inside longer codes such as
+# (?<![^\W_]|-) / (?![^\W_]|-): no letter, digit or "-" may touch it (a "_"
+# may), which stops matches inside longer codes such as
 # "ID-123-45-6789" or "123-45-67890".
-SSN_FORMATTED = re.compile(r"(?<![\w-])(\d{3})([- ])(\d{2})\2(\d{4})(?![\w-])")
+SSN_FORMATTED = re.compile(r"(?<![^\W_]|-)(\d{3})([- ])(\d{2})\2(\d{4})(?![^\W_]|-)")
 
 # Exactly 9 digits standing alone.
-NINE_DIGITS = re.compile(r"(?<![\w-])\d{9}(?![\w-])")
+NINE_DIGITS = re.compile(r"(?<![^\W_]|-)\d{9}(?![^\W_]|-)")
+
+# A cell with an SSN that lost one or two leading zeros (078051120 -> 78051120).
+_LOST_ZEROS = re.compile(r"\s*(\d{7,8})\s*")
+# What may follow "SSN" in a header that names the number itself: "SSN", "SSN #".
+_ONLY_NUMBER_WORD = re.compile(r"[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr)(?![a-z0-9]))?[^a-z0-9]*")
+# Words before "SSN" that name another field or a check of the SSN.
+_OTHER_FIELDS = (
+    "and", "or", "id", "ein", "tin", "itin", "dob", "birth", "name", "address", "email", "status",
+    "code", "type", "verified", "valid", "check", "order", "ref", "reference", "case", "claim",
+    "policy", "ticket", "time", "count", "total", "balance", "last", "no", "not", "without")
 
 
 @dataclass(frozen=True)
@@ -80,9 +118,29 @@ class Finding:
     """One sensitive value found in a text.
 
     start, end  character positions in the text (Python slice: text[start:end])
-    kind        "ssn" or "account"
+    kind        "ssn", "account", or "review" for a value that is only listed
     text        the original characters, exactly as they appear
     known       True for an account number already in the dictionary
+    reason      why this value was found; "" for known accounts (always
+                replaced without needing context). Non-empty only for new
+                accounts and review findings:
+                  contains     a dictionary account inside a longer number
+                  column       under an account column header
+                  label        after an account keyword
+                  list         following another account in a list
+                  after_letters  as one of the three above, but a few letters
+                               before it may be part of it
+                  unclear      labelled, but what stands around it or between its
+                               groups leaves open where it starts or ends (review)
+                  look_alike   phone/ZIP shape in an account column (review)
+                  ssn_inside   an SSN's shape inside a longer number (review)
+                  ssn_label    labelled as an SSN, but not written like one (review)
+                  nine_digits  9 digits with no label (possible SSN, review)
+                  beside       right after a number that was found or listed
+                               (review)
+                  unlabelled   long number, no context (review)
+                  unlabelled_letters  the same, but a few letters before it may
+                               be part of it (review)
     """
 
     start: int
@@ -90,6 +148,7 @@ class Finding:
     kind: str
     text: str
     known: bool = False
+    reason: str = ""
 
 
 # Look-alike dashes and spaces, mapped to "-" and " " before detection.
@@ -106,6 +165,28 @@ _LOOKALIKES = str.maketrans({
 def normalize_separators(text: str) -> str:
     """Replace look-alike dashes and spaces with "-" and " " (same length)."""
     return text.translate(_LOOKALIKES)
+
+
+# Stands for a dash that is punctuation, not part of a number. Nothing else in
+# this module looks for it, except where a dictionary entry may hold one.
+_LOOSE_DASH = "\u2e3a"
+# A long dash (en, em, horizontal bar) beside a letter: "6789—on file".
+_LONG_DASH_BY_WORD = re.compile("(?<=[^\\W\\d_])[\u2013-\u2015]|[\u2013-\u2015](?=[^\\W\\d_])")
+# A dash with no letter or digit on one of its sides: "6789- x", ": -123". A "*"
+# counts as one: it is a digit masked earlier ("****-**345").
+_DASH_AT_EDGE = re.compile(r"(?<![^\W_]|\*)-|-(?![^\W_]|\*)")
+
+
+def reading_form(text: str) -> str:
+    """The text as the detectors read it: the same length, so positions fit.
+
+    As normalize_separators, but a dash that doesn't join two parts of a number
+    becomes _LOOSE_DASH, so a number beside it stands by itself: a dash at the
+    edge of a word, and a long dash between a number and a word. A long dash
+    between two digits still joins them: Word may write 123–45–6789 so.
+    """
+    return _DASH_AT_EDGE.sub(
+        _LOOSE_DASH, normalize_separators(_LONG_DASH_BY_WORD.sub(_LOOSE_DASH, text)))
 
 
 def digits_only(text: str) -> str:
@@ -238,14 +319,44 @@ def find_formatted_ssns(text: str) -> List[Finding]:
     return findings
 
 
-def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+def names_ssn_column(header: str, keywords: Iterable[str], other_words: Iterable[str]) -> bool:
+    """True if a header says its column holds SSNs and nothing else.
+
+    keywords     SSN keywords from settings
+    other_words  the account and exclude words from settings
+
+    Only there may 7 or 8 digits be replaced as an SSN that lost its zeros:
+    under "SSN / Phone", "Account or SSN" or "SSN Verified Date" they are more
+    likely something else. So nothing but a word for number may follow the
+    keyword, and what stands before it must be plain words ("Employee SSN"),
+    none of them naming another field.
+    """
+    lowered = header.lower()
+    for keyword in keywords:
+        for match in re.finditer(_word_pattern(keyword), lowered):
+            before = lowered[:match.start()]
+            if (_ONLY_NUMBER_WORD.fullmatch(lowered, match.end())
+                    and not re.search(r"[^\w\s.'-]|[\d_]", before)
+                    and not contains_keyword(before, (*other_words, *_OTHER_FIELDS))):
+                return True
+    return False
+
+
+def find_bare_ssns(text: str, keywords: Iterable[str], column_is_ssn: bool = False,
+                   zeros_lost: bool = False) -> List[Finding]:
     """Find plain 9-digit SSNs (123456789).
 
     A plain 9-digit number is only an SSN when an SSN keyword is just before
     it, or column_is_ssn is True (the text sits under an SSN column header).
+    With zeros_lost (see names_ssn_column), 7 or 8 digits that are all of the
+    text count too, if they are an SSN with its leading zeros back:
+    spreadsheets drop those.
     """
     keywords = tuple(keywords)
     findings = []
+    short = _LOST_ZEROS.fullmatch(text) if zeros_lost else None
+    if short and is_valid_ssn(digits_only(short.group(1)).zfill(9)):
+        return [Finding(short.start(1), short.end(1), "ssn", short.group(1))]
     for match in NINE_DIGITS.finditer(text):
         if not is_valid_ssn(digits_only(match.group(0))):
             continue
@@ -281,22 +392,23 @@ ACCOUNT_KEYWORD_WINDOW = 40
 #     only case where spaces may sit inside a number, so "account 12345678
 #     2024" is not read as one 12-digit number;
 #   * digits, optionally joined by single dashes (12345678, 0000-12345).
-# Before it: no letter/digit/_, '-', '/' or currency sign; not a thousands
+# Before it: no letter/digit, '-', '/' or currency sign; not a thousands
 # group ("1,234,567"); not the decimals of a number ("1.5"). A '.' after a
-# word is fine ("No.12345678"). After it: no letter/digit/_, '-', '/', and no
+# word is fine ("No.12345678"). After it: no letter/digit, '-', '/', and no
 # decimal or thousands part (".89", ",567").
 ACCOUNT_CANDIDATE = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
     r"(?:\d{4}(?: \d{4})+(?: \d{1,4})?|\d+(?:-\d+)*)"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
 # A date written with dashes: 2024-01-15 (year first), or 01-15-2024 /
 # 15-01-2024 (year last; one of the first two parts is a month). Such a
 # value is never taken as a NEW account number: otherwise "Account opened
-# 2024-01-15" would put the date into the dictionary, after which it would
-# be replaced in every file. Account numbers written in exactly this layout
-# are very unlikely; one that is can still be added to the dictionary.
+# 2024-01-15" would list the date as a likely account, and an owner who
+# approved it would have it replaced in every file. Account numbers written in
+# exactly this layout are very unlikely; one that is can still be added to the
+# dictionary.
 _MONTH = r"(?:0[1-9]|1[0-2])"
 _DAY = r"(?:0[1-9]|[12]\d|3[01])"
 _YEAR = r"(?:19|20)\d{2}"
@@ -358,6 +470,104 @@ def _overlaps(start: int, end: int, spans: Iterable[Finding]) -> bool:
     return any(start < f.end and f.start < end for f in spans)
 
 
+def blank_out(text: str, spans: Iterable[Finding]) -> str:
+    """text with the characters of spans blanked: the same length, so positions fit.
+
+    For looking for numbers beside something already taken. In "4433 2211
+    212 34 5678" the SSN's first group would otherwise be read as the end of
+    the account before it. The blank is neither a space, a digit nor a letter,
+    so no number is read across it.
+    """
+    out, done = [], 0
+    for span in sorted(spans, key=lambda f: f.start):
+        if span.end > done:
+            start = max(span.start, done)
+            out += [text[done:start], "\0" * (span.end - start)]
+            done = span.end
+    return "".join(out) + text[done:]
+
+
+class SpanLookup:
+    """Answers questions about many findings without looking at each of them.
+
+    The start and end positions are sorted once; each question is then a
+    binary search. The findings may overlap each other.
+    """
+
+    def __init__(self, findings: Iterable[Finding]):
+        findings = list(findings)
+        self._starts = sorted(f.start for f in findings)
+        self._ends = sorted(f.end for f in findings)
+
+    def overlaps(self, start: int, end: int) -> bool:
+        """True if [start, end) overlaps any of the findings.
+
+        Of the findings that start before `end`, the ones that also end at or
+        before `start` don't touch it. If there are others, they overlap.
+        """
+        return bisect.bisect_left(self._starts, end) > bisect.bisect_right(self._ends, start)
+
+    def last_end(self, position: int) -> Optional[int]:
+        """Where the nearest finding ending at or before position ends, or None."""
+        index = bisect.bisect_right(self._ends, position) - 1
+        return self._ends[index] if index >= 0 else None
+
+
+# Up to 3 capitals right before a number, only a space, "_" or long dash between:
+# "AB 1234567" may be the account AB1234567 or 1234567. Small letters are not looked at: too
+# many ordinary words in too many languages are that short ("de", "von", "til").
+_LETTERS_BEFORE = re.compile(rf"(?<![^\W_]|[/.&'])([A-Z]{{1,3}})[ _{_LOOSE_DASH}]$")
+# The same few capitals when they are a word of their own.
+_SHORT_WORDS = frozenset(
+    ("a", "and", "as", "at", "by", "for", "id", "in", "is", "my", "new", "nr", "of", "old",
+     "on", "or", "ref", "the", "to", "was"))
+
+
+def _after_letters(text: str, start: int, words: Iterable[str]) -> bool:
+    """True if letters that may be part of the number stand right before start.
+
+    words  the keywords from settings: those are labels, not part of a number
+    """
+    match = _LETTERS_BEFORE.search(text, max(start - 4, 0), start)
+    return bool(match) and match.group(1).lower() not in _SHORT_WORDS and not contains_keyword(
+        match.group(1), (*words, *NUMBER_WORDS))
+
+
+def _split_groups(raw: str, is_known: Callable[[str], bool],
+                  min_digits: int) -> List[Tuple[int, int, bool]]:
+    """Cut a number written in groups ("4433 2211 2026") at dictionary accounts.
+
+    Returns (start, end, known) for each part, in order: a run of whole groups
+    that is an account in the dictionary, the longest first, or what stands
+    between two of those. One part means nothing was found inside. A run is
+    at most MAX_SPACED_PIECES groups (36 digits), more than any account has, so
+    the time grows with the length of the text and no faster.
+    """
+    groups = [match.span() for match in re.finditer(r"\d+", raw)]
+
+    def known_end(first: int) -> Optional[int]:
+        """Where the longest known run starting at group first ends, or None."""
+        for last in range(min(len(groups), first + MAX_SPACED_PIECES), first, -1):
+            digits = digits_only(raw[groups[first][0]:groups[last - 1][1]])
+            if len(digits) >= min_digits and is_known(digits):
+                return last
+        return None
+
+    parts, first, loose = [], 0, 0  # loose: the first group that is in no part yet
+    while first < len(groups):
+        last = known_end(first)
+        if last is None:
+            first += 1
+            continue
+        if loose < first:
+            parts.append((groups[loose][0], groups[first - 1][1], False))
+        parts.append((groups[first][0], groups[last - 1][1], True))
+        first = loose = last
+    if loose < len(groups):
+        parts.append((groups[loose][0], groups[-1][1], False))
+    return parts
+
+
 def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
                   min_digits: int, max_digits: int,
                   is_known: Callable[[str], bool],
@@ -371,7 +581,8 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     min_digits/max_digits  length range for NEW account numbers
     is_known               is_known(digits) -> True if the dictionary has it
     column_is_account      the text sits under an account column header
-    skip                   spans already taken (SSNs); never matched again
+    skip                   spans already taken (SSNs), blanked out first, so
+                           they never match and no number runs into one
     lettered_ends          where account numbers with letters end in the same
                            text, sorted, so a list can go on from one
                            ("AB1234567, 12345678")
@@ -381,6 +592,11 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     A candidate is accepted when (checked in this order):
       1. the dictionary knows it AND it is written with at least min_digits
          digits: accepted anywhere, with no keyword needed;
+      1b. a number in groups of 4 with a dictionary account as some of its
+         groups ("Account 4433 2211 2026"), when it has context as in rule 3
+         or is made of such accounts only: those are accepted, and the groups
+         between them count as numbers in the same list. Without context the
+         whole may be something else (a card number): see find_inside;
       2. otherwise, if it is a dashed date (DASHED_DATE), it is rejected
          (with context, it still continues a list of accounts);
       3. otherwise it needs context, one of: the column is an account column;
@@ -399,7 +615,7 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
     the entry 000012345 matches "12345". Without the limit every ZIP code or
     quantity equal to a short dictionary number would be replaced.
     """
-    keywords, exclude, skip = tuple(keywords), tuple(exclude), tuple(skip)
+    keywords, exclude = tuple(keywords), tuple(exclude)
     lettered_ends = list(lettered_ends)
     findings = []
     chain_end = None  # end of the last accepted number, for lists
@@ -410,11 +626,10 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         return bool(column_is_account or in_list
                     or keyword_before(text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
 
-    for match in ACCOUNT_CANDIDATE.finditer(text):
+    # Only the search is blanked: labels and lists are judged on the text itself,
+    # where an SSN's digits stop both.
+    for match in ACCOUNT_CANDIDATE.finditer(blank_out(text, skip)):
         start, end, raw = match.start(), match.end(), match.group(0)
-        if _overlaps(start, end, skip):
-            chain_end = None  # an SSN breaks a list of accounts
-            continue
         digits = digits_only(raw)
         known = is_known(digits)
 
@@ -432,12 +647,28 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
             chain_end = end
             continue
 
-        # Rule 2: a dashed date is never a new account number. If it has
-        # account context it is skipped but keeps a list going, so in
-        # "Accounts: 2026-01-15, 87654321" the second number is still found.
         in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
                    or _follows_other_kind(text, start, lettered_ends))
         has_context = context(start, in_list)
+
+        # Rule 1b: a known number as some of the groups. A group with "_" on its
+        # other side ("ref_2026 4433 2211") belongs to that word instead.
+        parts = _split_groups(raw, is_known, min_digits) if " " in raw else []
+        beside = [i for i, group in ((0, text[start - 1:start]), (-1, text[end:end + 1]))
+                  if group == "_" and parts and not parts[i][2] and " " not in raw[slice(*parts[i][:2])]]
+        unknown = sum(not part[2] for part in parts)
+        if len(parts) > unknown and (has_context or unknown == len(beside)):
+            for part_start, part_end, part_known in parts:
+                part = raw[part_start:part_end]
+                if part_known or min_digits <= len(digits_only(part)) <= max_digits:
+                    findings.append(Finding(start + part_start, start + part_end, "account", part,
+                                            known=part_known, reason="" if part_known else "list"))
+            chain_end, chain_context = end, has_context
+            continue
+
+        # Rule 2: a dashed date is never a new account number. If it has
+        # account context it is skipped but keeps a list going, so in
+        # "Accounts: 2026-01-15, 87654321" the second number is still found.
         # When this number is accepted (or a dashed date has context) the
         # chain continues with known context, so set chain_context = True.
         # If has_context is False and chain_end is set to None below,
@@ -451,7 +682,11 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
         if (not known and not min_digits <= len(digits) <= max_digits) or not has_context:
             chain_end = None
             continue
-        findings.append(Finding(start, end, "account", raw, known=known))
+        # Reason reflects which kind of context was present.
+        _reason = "column" if column_is_account else "list" if in_list else "label"
+        if not known and _after_letters(text, start, (*keywords, *exclude)):
+            _reason = "after_letters"
+        findings.append(Finding(start, end, "account", raw, known=known, reason=_reason))
         chain_end = end
 
     return findings
@@ -465,11 +700,12 @@ def find_accounts(text: str, *, keywords: Iterable[str], exclude: Iterable[str],
 # [accounts] with_letters. A value with letters is far more often something
 # else (an invoice, a product code, a reference) than a digits-only one, so
 # the rules are stricter than for digits:
+# (Found means suspected and listed, never replaced.)
 #   off      never found as new (dictionary entries are still replaced)
 #   column   only in a column headed "Account Number" / "Acct No" / "Account #"
-#   review   column as above; after an account keyword it is NOT replaced
-#            but listed under "numbers to review" for a person to check
-#   keyword  like digits: column, account keyword, or a list of accounts
+#   review   like digits: column, account keyword, or a list of accounts
+#   keyword  the same result, kept for older settings files. Inside this
+#            module it returns such a value with the accounts, not under review
 LETTERED_POLICIES = ("off", "column", "review", "keyword")
 
 # A new account number with letters needs at least this many digits, so
@@ -478,20 +714,20 @@ LETTERED_MIN_DIGITS = 4
 
 # A run of letters and digits, optionally joined by single dashes. The same
 # boundaries as ACCOUNT_CANDIDATE, so money ($AB...) and decimals are left
-# alone; "_" counts as part of a word, so "ref_AB12345" is never matched.
+# alone, and "ref_AB12345" holds the code AB12345.
 LETTERED_CANDIDATE = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
     r"[^\W_]+(?:-[^\W_]+)*"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
-# Codes (as in LETTERED_CANDIDATE) separated by single spaces. Only used to
-# find DICTIONARY entries written with spaces ("AB 1234567"): a new number
-# is never read across a space, since "Account AB 1234567" may be two things.
+# Codes (as in LETTERED_CANDIDATE) separated by single spaces, "_" or long dashes. Only used
+# to find DICTIONARY entries written that way ("AB 1234567"): a new number
+# is never read across one, since "Account AB 1234567" may be two things.
 _SPACED_RUN = re.compile(
-    r"(?<![\w\-/$€£¥])(?<!\d,)(?<!\d\.)"
-    r"[^\W_]+(?:[- ][^\W_]+)*"
-    r"(?![\w\-/]|[.,]\d)"
+    r"(?<![^\W_]|[\-/$€£¥])(?<!\d,)(?<!\d\.)"
+    rf"[^\W_]+(?:[- _{_LOOSE_DASH}][^\W_]+)*"
+    r"(?![^\W_]|[\-/]|[.,]\d)"
 )
 
 # Most space-separated pieces one account number is read across. An IBAN
@@ -511,8 +747,8 @@ LETTERED_DATE = re.compile(
     rf"|{_YEAR}(?:-{_MONTH}-{_DAY}|{_MONTH}{_DAY})T\d{{2,6}}(?:-?\d{{2}})*Z?",
     re.IGNORECASE)
 
-# Words in a column header that say the column holds the NUMBER itself.
-_NUMBER_HEADER_WORDS = ("number", "no", "num", "nbr", "#")
+# Words, in a column header or a file name, that say a NUMBER follows.
+NUMBER_WORDS = ("number", "no", "num", "nbr", "#")
 
 
 def is_account_number_header(header: str, keywords: Iterable[str],
@@ -526,7 +762,7 @@ def is_account_number_header(header: str, keywords: Iterable[str],
     """
     exclude = tuple(exclude)
     return (contains_keyword(header, keywords)
-            and contains_keyword(header, _NUMBER_HEADER_WORDS)
+            and contains_keyword(header, NUMBER_WORDS)
             and not contains_keyword(header, ("id",))
             and not (exclude and contains_keyword(header, exclude)))
 
@@ -535,6 +771,15 @@ def is_account_number_header(header: str, keywords: Iterable[str],
 # ("Account"), or straight away "#" or a word for number ("Acct No.").
 _NAMES_NUMBER = (r"(?:[^a-z0-9]*$"
                  r"|[^a-z0-9#]*(?:#|(?:numbers?|nos?|num|nbr|id)(?![a-z0-9])))")
+
+# US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567, (555)-123-4567,
+# +1 555 123 4567. Never listed when unlabelled. Trade-off: an account number
+# written in the same 3-3-4 layout is not listed either; with a label
+# ("Account 555-123-4567") it is, since labelled numbers are always found
+# whatever their layout.
+PHONE_SHAPE = re.compile(
+    r"(?<![^\W_]|-)(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?"
+    rf"(?:[-.{_LOOSE_DASH}] ?)?|\d{{3}}[ .\-])\d{{3}}[ .\-]\d{{4}}(?![^\W_]|-)")
 
 # ZIP+4: 12345-6789.
 _ZIP_PLUS_4 = re.compile(r"\d{5}-\d{4}")
@@ -572,7 +817,7 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
 
     Lower-cases text, then strips each keyword using _word_pattern, longest
     first (so "account number" goes before "account"), counting matches.
-    Then strips _NUMBER_HEADER_WORDS without counting. Returns True when at
+    Then strips NUMBER_WORDS without counting. Returns True when at
     least one keyword matched and no alphanumeric character remains.
 
     True:  "Account", "Account Number", "Acct #", "SSN".
@@ -590,7 +835,7 @@ def is_bare_heading(text: str, keywords: Iterable[str]) -> bool:
             lowered = new_text
     # Strip number-header words without counting: "Account Number" and
     # "Account" are both bare headings; "Number" alone is not.
-    for k in _NUMBER_HEADER_WORDS:
+    for k in NUMBER_WORDS:
         lowered = re.sub(_word_pattern(k), " ", lowered)
     return matched > 0 and not any(ch.isalnum() for ch in lowered)
 
@@ -645,6 +890,36 @@ def _lettered_shape_ok(chars: str, min_digits: int, max_digits: int) -> bool:
             and digit_count >= LETTERED_MIN_DIGITS)
 
 
+def _lettered_kind(raw: str, is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                   min_digits: int, max_digits: int) -> str:
+    """What one LETTERED_CANDIDATE is, whatever stands around it.
+
+    Shared by find_lettered_accounts (rules 1 to 5) and find_beside_lettered,
+    so both judge a value the same way. Gives:
+      "none"   not a mix of letters and digits: a word or a plain number
+      "known"  in the dictionary
+      "date"   a date with letters in it (LETTERED_DATE)
+      "other"  one of our own IDs, or the wrong length for an account
+      "new"    could be an account number that isn't in the dictionary
+    """
+    chars = account_chars(raw)
+    if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
+        return "none"
+    if is_known(raw):
+        return "known"
+    if LETTERED_DATE.fullmatch(raw) is not None:
+        return "date"
+    if is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits):
+        return "other"
+    return "new"
+
+
+def is_new_lettered(raw: str, is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                    min_digits: int, max_digits: int) -> bool:
+    """True if raw could be an account number with letters that isn't known yet."""
+    return _lettered_kind(raw, is_known, is_id, min_digits, max_digits) == "new"
+
+
 def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
     """True if an account of the other kind ends just before start, in a list.
 
@@ -662,19 +937,19 @@ def _follows_other_kind(text: str, start: int, ends: List[int]) -> bool:
 
 def find_spaced_known(text: str, is_known: Callable[[str], bool],
                       min_digits: int) -> List[Finding]:
-    """Find dictionary entries with letters that are written with spaces.
+    """Find dictionary entries with letters written with spaces, "_" or long dashes.
 
     "AB 1234567" and "AB 1234 567" are the dictionary's AB1234567. Each run
-    of codes separated by single spaces is tried piece by piece, the longest
+    of codes separated by one of those is tried piece by piece, the longest
     match first; a match starts and ends at whole pieces, so "XAB 1234567"
     is not one. Only values of at least min_digits letters and digits, with
     both kinds in them, are looked up.
     """
     findings = []
     for run in _SPACED_RUN.finditer(text):
-        # (start, end, letters and digits) of each space-separated piece.
+        # (start, end, letters and digits) of each separated piece.
         pieces, at = [], run.start()
-        for piece in run.group(0).split(" "):
+        for piece in re.split(f"[ _{_LOOSE_DASH}]", run.group(0)):
             pieces.append((at, at + len(piece), account_chars(piece)))
             at += len(piece) + 1
         if len(pieces) < 2 or not any(ch.isdigit() for _, _, chars in pieces for ch in chars):
@@ -704,8 +979,9 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                            cell_starts: Sequence[int] = ()) -> tuple:
     """Find account numbers that mix letters and digits.
 
-    Returns (findings, review): findings are replaced; review are kind
-    "review", left alone and listed for a person to check.
+    Returns (findings, review), in both of which new numbers are only listed:
+    findings are kind "account" (dictionary entries, marked known, and new
+    numbers); review are new ones of kind "review".
 
     min_digits/max_digits  length range (letters + digits) for NEW numbers
     is_known               is_known(text) -> True if the dictionary has it
@@ -771,11 +1047,11 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
                 chain_end = taken.end
         if _overlaps(start, end, spaced):
             continue  # part of a dictionary entry written with spaces
-        chars = account_chars(raw)
-        if not has_letters(chars) or not any(ch.isdigit() for ch in chars):
+        kind = _lettered_kind(raw, is_known, is_id, min_digits, max_digits)
+        if kind == "none":
             continue
-        known = is_known(raw)
-        if known and len(chars) >= min_digits:
+        known = kind == "known"
+        if known and len(account_chars(raw)) >= min_digits:
             # Compute context before accepting, so the next number knows
             # whether this known number was itself labelled.
             in_list = (_continues_list(text, chain_end, start, chain_context, cell_starts)
@@ -784,9 +1060,7 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
             findings.append(Finding(start, end, "account", raw, known=True))
             chain_end = end
             continue
-        is_date = not known and LETTERED_DATE.fullmatch(raw) is not None
-        if not known and not is_date and (
-                is_id(raw) or not _lettered_shape_ok(chars, min_digits, max_digits)):
+        if kind == "other":
             chain_end = None
             continue
         if policy == "off" and not known:
@@ -796,20 +1070,29 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
         by_keyword = bool(in_list or keyword_before(
             text, start, keywords, ACCOUNT_KEYWORD_WINDOW, exclude))
         # Right after an account with only blanks between, but no list: too
-        # little to replace it, enough to ask a person (rule 6).
+        # little to call it likely, enough to ask a person (rule 6).
         beside = (not by_keyword and chain_end is not None
                   and LIST_CONNECTOR.fullmatch(text[chain_end:start]) is not None)
         # Only a value with context of its own passes it on to the next.
         chain_context = bool(column_is_account_number or by_keyword)
-        if is_date:
+        if kind == "date":
             chain_end = end if by_keyword or beside else None
             continue
         if column_is_account_number or (by_keyword and (known or policy == "keyword")):
-            findings.append(Finding(start, end, "account", raw, known=known))
+            # Reason reflects which kind of context was present.
+            _acc_reason = "column" if column_is_account_number else "list" if in_list else "label"
+            findings.append(Finding(start, end, "account", raw, known=known, reason=_acc_reason))
             chain_end = end
         elif (by_keyword and policy == "review") or (
                 beside and policy in ("review", "keyword")):
-            review.append(Finding(start, end, "review", raw))
+            # "beside" only when the value has no context of its own.
+            if beside and not by_keyword:
+                _rev_reason = "beside"
+            elif in_list:
+                _rev_reason = "list"
+            else:
+                _rev_reason = "label"
+            review.append(Finding(start, end, "review", raw, reason=_rev_reason))
             chain_end = end
         else:
             chain_end = None
@@ -818,48 +1101,594 @@ def find_lettered_accounts(text: str, *, keywords: Iterable[str], exclude: Itera
 
 
 # ---------------------------------------------------------------------------
-# Numbers to review
+# Dictionary accounts inside something longer
 # ---------------------------------------------------------------------------
 
-# US phone layouts: 555-123-4567, 555.123.4567, (555) 123-4567,
-# +1 555 123 4567. Never listed for review. Trade-off: an account number
-# written in the same 3-3-4 layout is not listed either; giving it a label
-# ("Account 555-123-4567") gets it scrubbed, since labelled numbers are
-# always found whatever their layout.
-PHONE_SHAPE = re.compile(
-    r"(?<![\w\-])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\w\-])")
+# Letters and digits with what can join them into one number written in parts.
+_PIECE = re.compile(r"[^\W_]+")
+_PIECE_RUN = re.compile(r"[^\W_]+(?:[- _][^\W_]+)*")
+
+# Groups of 4 digits, as in ACCOUNT_CANDIDATE, but also separated by "_".
+_FOURS = re.compile(r"(?<![^\W_]|[-/])\d{4}(?:[ _]\d{4})+(?:[ _]\d{1,4})?(?![^\W_]|[-/])")
+
+# What belongs to one written value: pieces joined by "-" or "/", or by "." or
+# "," between two digits (44332211-2026, 44332211/2026).
+_WRITTEN_VALUE = re.compile(r"[^\W_]+(?:(?:[-/]|(?<=\d)[.,](?=\d))[^\W_]+)*")
+
+# The letters-only and digits-only parts of a piece: Stmt44332211.
+_PARTS = re.compile(r"\d+|[^\W\d_]+")
+_CURRENCY = frozenset("$€£¥")
+
+
+def _around(spans: List[Tuple[int, int]], position: int) -> Optional[Tuple[int, int]]:
+    """The one of spans (sorted, not overlapping) that holds position, or None."""
+    index = bisect.bisect_right(spans, (position, float("inf"))) - 1
+    return spans[index] if index >= 0 and position < spans[index][1] else None
+
+
+def find_inside(text: str, is_known: Callable[[str], bool], min_digits: int) -> List[Finding]:
+    """Dictionary accounts the other functions could not take as a number of their own.
+
+    text  the normalised text, with everything already replaced blanked out
+          (see blank_out)
+
+    An account counts where it stands as whole groups: "44332211-2026",
+    "4433 2211 5566 7788" and "KX 4455667-1" hold one, "443322112026" does
+    not. So do an amount ("$44332211", "44332211.50") and letters glued to it
+    ("Stmt44332211", "KX-4455667USD"). The whole may be something else, such
+    as a card number, so it is not replaced: it is returned whole, not known,
+    with the reason "contains", for a person to decide. When nothing longer is
+    there ("-44332211") the account itself is returned, known. Dashed dates
+    are left out.
+    """
+    matches = []
+    for run in _PIECE_RUN.finditer(text):
+        if not any(ch.isdigit() for ch in run.group(0)):
+            continue
+        pieces = [match.span() for match in _PIECE.finditer(text, *run.span())]
+        first = 0
+        while first < len(pieces):
+            step = 1
+            for last in range(min(len(pieces), first + MAX_SPACED_PIECES), first, -1):
+                start, end = pieces[first][0], pieces[last - 1][1]
+                if _is_known_run(text, pieces[first:last], is_known, min_digits):
+                    matches.append((start, end))
+                    step = last - first  # go on after the match
+                    break
+            else:
+                matches += _known_part(text, pieces[first:first + MAX_SPACED_PIECES],
+                                       is_known, min_digits)
+            first += step
+    if not matches:
+        return []
+
+    values = [match.span() for match in _WRITTEN_VALUE.finditer(text)]
+    groups = [match.span() for match in _FOURS.finditer(text)]
+    found = []
+    for start, end in matches:
+        # The whole of what it is part of, on both sides.
+        around = [_around(values, start), _around(values, end - 1)]
+        if not has_letters(text[start:end]):
+            around.append(_around(groups, start))
+        whole_start = min(span[0] for span in around if span)
+        whole_end = max(span[1] for span in around if span)
+        if DASHED_DATE.fullmatch(text, whole_start, whole_end):
+            continue  # "2024-01" in 2024-01-15 is no account 202401
+        if text[max(whole_start - 1, 0)] in _CURRENCY:
+            whole_start -= 1
+        known = (whole_start, whole_end) == (start, end)
+        if found and whole_start < found[-1].end:
+            # A second account in the same longer number: list that once.
+            last = found.pop()
+            whole_start, whole_end = min(last.start, whole_start), max(last.end, whole_end)
+        found.append(Finding(whole_start, whole_end, "account", text[whole_start:whole_end],
+                             known=known, reason="" if known else "contains"))
+    return found
+
+
+# An SSN's shape, and 9 digits, with no digit touching them. Unlike
+# SSN_FORMATTED and NINE_DIGITS, letters and dashes may.
+_SSN_SHAPE = re.compile(r"(?<!\d)\d{3}([- ])\d{2}\1\d{4}(?!\d)")
+_NINE_IN_A_ROW = re.compile(r"(?<!\d)\d{9}(?!\d)")
+# The letters joined to a number: "SSN" in "SSN", "SSN-" and "CD8800113SSN".
+_LAST_WORD = re.compile(r"([^\W\d_]*)[-/]*$")
+
+
+def find_ssn_inside(text: str, keywords: Iterable[str], column_is_ssn: bool = False) -> List[Finding]:
+    """What could be an SSN with more letters or digits joined to it.
+
+    text  the normalised text, with everything already replaced blanked out
+          (see blank_out)
+    The rest is as for find_bare_ssns.
+
+    "123-45-6789-01" and "ID-123-45-6789" may be other numbers, so they are
+    not replaced, but nobody should have to guess that they were left. Plain
+    9 digits ("123456789-01") count only with an SSN label, which may also be
+    joined to them ("SSN123456789"). So does an SSN that only a dash joins to
+    something replaced ("44332211-123-45-6789" in a table cell). Returns the
+    whole of what is written, kind "review", reason "ssn_inside".
+    """
+    keywords = tuple(keywords)
+    shapes = [match.span() for match in _SSN_SHAPE.finditer(text)]
+    plain = [match.span() for match in _NINE_IN_A_ROW.finditer(text)]
+    if not shapes and not plain:
+        return []
+    values = [match.span() for match in _WRITTEN_VALUE.finditer(text)]
+    found = []
+    for start, end in sorted(shapes + plain):
+        if not is_valid_ssn(digits_only(text[start:end])):
+            continue
+        whole_start = min(_around(values, start)[0], start)
+        whole_end = max(_around(values, end - 1)[1], end)
+        if (start, end) in plain and not (
+                column_is_ssn or _LAST_WORD.search(text[whole_start:start])[1].lower() in keywords
+                or keyword_before(text, whole_start, keywords, SSN_KEYWORD_WINDOW)):
+            continue
+        if found and whole_start < found[-1].end:
+            whole_start = found.pop().start  # two in the same number: list it once
+        found.append(Finding(whole_start, whole_end, "review", text[whole_start:whole_end],
+                             reason="ssn_inside"))
+    return found
+
+
+# Dates in every common layout, for telling them from numbers in odd layouts.
+_M, _D = r"(?:0?[1-9]|1[0-2])", r"(?:0?[1-9]|[12]\d|3[01])"
+_MONTH_AND_DAY = rf"(?:{_M}/{_D}|{_D}/{_M})"
+_DATE = "|".join(
+    [rf"{_YEAR}{gap}{_M}{gap}{_D}|(?:{_M}{gap}{_D}|{_D}{gap}{_M}){gap}(?:{_YEAR}|\d{{2}})"
+     for gap in ("/", r"\.", r"\. ", "-")]
+    + [rf"{_M}/{_YEAR}|{_YEAR}/(?:{_M}|{_YEAR})|{_D}/{_MONTH_NAME}/(?:{_YEAR}|\d{{2}})"])
+_TIME = r"\d{1,2}:\d{2}(?::\d{2}(?:[.,]\d{1,6})?)?Z?"
+# One date, with a time after it, or a range: 1/1/2024-1/31/2024, 01/01-01/31/2024.
+_ANY_DATE = re.compile(
+    rf"(?:{_DATE}|{_MONTH_AND_DAY}) ?- ?(?:{_DATE}|{_MONTH_AND_DAY})"
+    rf"|(?:{_DATE})(?:[T ]{_TIME})?", re.IGNORECASE)
+# Fewest digits of an SSN that lost its leading zeros.
+_SHORTEST_SSN = 7
+
+
+def _is_date(value: str) -> bool:
+    """True for a date in any layout, or a range of dates (1/1/2024-1/31/2024)."""
+    return bool(LETTERED_DATE.fullmatch(value) or _ANY_DATE.fullmatch(value))
+
+
+# Signs that join two parts of a number when they stand between two digits.
+# With "-", "/" and "\\", letters may be part of it too.
+_ZERO_WIDTH = "\u00ad\u200b-\u200d\u2060\ufeff"
+_JOINED_RUN = re.compile(
+    rf"[^\W_]+(?:(?:[-/\\]|(?<=\d)[.,:'\u2019\u00b7_{_ZERO_WIDTH}](?=\d))[^\W_]+)*")
+# Groups of digits, a few letters before the first at most, with a blank or
+# almost any other sign between them:
+# "912 34 5678", "(123) 45 6789", "1234 / 5678". Not what separates two entries
+# of a list or two sentences: ", ", ";", "&", ". ".
+_BLANK = r"[^\S\n\r\t\v\f]"
+_SIGN = r"[^\w\s,;&.:$€£¥\0]"
+_SPREAD_RUN = re.compile(
+    rf"(?<![^\W_])(?:[^\W\d_]{{1,3}})?\d+(?:(?:{_BLANK}?{_SIGN}{_BLANK}?{_SIGN}?{_BLANK}?|{_BLANK}{{1,2}}|{_BLANK}[.:]{_BLANK}|[.,:_])\d+)+(?![^\W_])")
+# What a number in an odd layout is left alone for. Nothing may be joined to it.
+_APART, _ENDED = r"(?<![^\W_])(?<!\d[-./\\:,'])", r"(?![^\W_]|[-./\\:,']\d)"
+_THOUSANDS = re.compile(_APART + r"\d{1,3}(?:,\d{3})+(?:\.\d+)?" + _ENDED)
+_PLAIN_THINGS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    rf"{_APART}(?:{_ANY_DATE.pattern}){_ENDED}",
+    rf"{_APART}{_TIME}{_ENDED}",
+    # Only blanks between: "01 15 2024", "15 2024".
+    rf"{_APART}(?<!\d )(?:{_YEAR} {_M} {_D}|(?:{_M} {_D}|{_D} {_M}|{_D}) {_YEAR}){_ENDED}(?! \d)",
+    rf"(?<!\d[./\\:,])(?:{PHONE_SHAPE.pattern}){_ENDED}",
+    rf"{_APART}(?<!-){_ZIP_PLUS_4.pattern}{_ENDED}(?!-| \d)",
+    r"[$€£¥] ?\d[\d.,]*(?![\d.,]|[-/\\]\d)|(?<![\d.,])\d[\d.,]* ?[$€£¥](?! ?\d)",
+    r"(?<![^\W_])(?<!\*)(?<!\*[ \-])\*(?:[*\- ]*\*)?[^\W_]{1,3}(?![^\W_])"))  # a masked account: ***789
+# 1234.56 and 0.4375: a small decimal, not an account.
+_SMALL_DECIMAL = re.compile(r"(\d+)[.,]\d{1,2}|\d{1,3}\.\d+")
+
+
+def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable[Finding],
+                       listing: Iterable[Finding], ssns: Iterable[Finding],
+                       ssn_label: Callable[[Finding], bool],
+                       digits_label: Callable[[Finding], bool],
+                       letters_label: Callable[[Finding], bool],
+                       is_known: Callable[[str], bool], min_digits: int, max_digits: int,
+                       breaks: Iterable[int] = ()) -> List[Finding]:
+    """The safety net: every labelled number that is neither replaced nor listed.
+
+    text       the (normalised) text that was scrubbed
+    covered    what is already replaced or listed in it for good
+    parts      what is listed, but may be only a part of a longer number: the
+               "332211" of "Account 44 332211". A finding here that overlaps
+               one of them stands in for it
+    listing    the accounts among them, which a list of accounts can go on from
+    ssns       the SSNs among them. What follows one of them in a list is
+               listed only if it is a dictionary account, has 9 digits, so may
+               be an SSN, or is a value with letters ("beside", as in
+               find_beside_lettered)
+    ssn_label / digits_label / letters_label  whether a number is labelled as an
+               SSN, or as an account without or with letters: by a word before
+               it or a heading above
+    breaks     where table cells start or end: no number is read across one
+
+    The other functions know a number by its layout. This one takes whatever
+    stands beside it or between its groups ("87654321/", "123.45.6789",
+    "8765_4321"), as long as it is labelled or goes on a list. Left out are
+    dates, times, phones, ZIP codes, amounts (with a currency sign or thousands
+    separators) and small decimals, unless the digits are a dictionary account,
+    or 9 digits labelled as an SSN.
+
+    A new account right after its label stays as it is in "Account 87654321 15
+    items". It gives way only to a dictionary account ("Account 443322 11") or
+    to 9 digits labelled as an SSN.
+
+    Returns findings of kind "review", never to be replaced. The reason is
+    "ssn_label", "contains" for a dictionary account, "too_long", "beside", or "unclear"
+    when nobody can say where the number starts and ends.
+    """
+    parts, breaks = list(parts), list(breaks)
+    accounts = _account_list(text, listing, ssns, digits_label)
+    after_ssn = SpanLookup(ssns)
+    found: List[Finding] = []
+
+    def without_plain(rest: str, seen: str, patterns: Sequence[Pattern[str]] = _PLAIN_THINGS) -> str:
+        """rest without the dates, amounts and so on that stand in seen, cut at the cell edges."""
+        plain = [m.span() for pattern in patterns for m in pattern.finditer(seen)]
+        for m in _THOUSANDS.finditer(seen):
+            nine = ("." not in m.group(0) and len(digits_only(m.group(0))) == 9
+                    and ssn_label(Finding(*m.span(), "review", m.group(0))))
+            if not nine and not is_known(m.group(0).split(".")[0]):
+                plain.append(m.span())
+        return blank_out(rest, [Finding(*span, "other", "") for span in plain])
+
+    def follows(before: int, start: int) -> bool:
+        """True if only what joins a list (", ", " and ") is between before and start."""
+        between = text[before:start] if 0 <= before and start - before <= ACCOUNT_KEYWORD_WINDOW else ""
+        return bool(between.strip() and LIST_CONNECTOR.fullmatch(between))
+
+    def judge(start: int, end: int, last: int) -> bool:
+        """List text[start:end] if it is labelled. last: where the one before it ends."""
+        raw = text[start:end]
+        digits, letters = len(digits_only(raw)), has_letters(raw)
+        plain_layout = re.fullmatch(r"[^\W_]+(?:-[^\W_]+)*", raw)
+        too_long = plain_layout and len(account_chars(raw)) > max_digits
+        if digits < min_digits and not (too_long and digits >= LETTERED_MIN_DIGITS) or _is_date(raw):
+            return False
+        item = Finding(start, end, "review", raw, reason="ssn_label")
+        # The digits that count: 1234.56 is an amount, not six digits.
+        decimal = _SMALL_DECIMAL.fullmatch(raw)
+        if decimal and (is_known(raw) or digits == 9 and ssn_label(item)):
+            decimal = None  # no amount
+        size = len(decimal.group(1) or "") if decimal else digits
+        if not (size >= _SHORTEST_SSN and ssn_label(item)):
+            if decimal and size < min_digits:
+                return False
+            known = _known_groups(raw, is_known, min_digits)
+            in_list = follows(max(accounts.last_end(start) or -1, last), start)
+            if in_list or (letters_label if letters else digits_label)(item):
+                item = replace(item, reason="contains" if known
+                               else "too_long" if too_long else "unclear")
+            elif (known or digits == 9 or letters and plain_layout) and follows(
+                    after_ssn.last_end(start) or -1, start):
+                item = replace(item, reason="contains" if known else "beside" if letters else "ssn_label")
+            else:
+                return False
+        found.append(item)
+        return True
+
+    def sweep(rest: str, judge: Callable[[int, int, int], bool], apart: bool) -> None:
+        """Offer judge every number in rest: first what signs join, then groups.
+
+        apart  True to take two long groups as two numbers: the second is listed already
+        """
+        last = -1
+        for match in _JOINED_RUN.finditer(rest):
+            if not any(ch.isdigit() for ch in match.group(0)):
+                continue
+            for start, end in _sensible_parts(rest, match.start(), match.end(), min_digits):
+                if judge(start, end, last):
+                    last = end
+                    continue
+                if has_letters(rest[start:end]):  # letters may not count; plain digits do
+                    for piece in re.finditer(r"(?<![^\W_])\d+(?![^\W_])", rest[start:end]):
+                        if judge(start + piece.start(), start + piece.end(), last):
+                            last = start + piece.end()
+        # Then what blanks and brackets hold apart, inside one table cell.
+        rest = _cut_at(blank_out(rest, found), breaks)
+        last = -1
+        for match in _SPREAD_RUN.finditer(rest):
+            for start, end in _long_apart(rest, *match.span(), min_digits) if apart else [match.span()]:
+                if judge(start, end, last):
+                    last = end
+
+    # First the numbers that are wider than what is listed of them.
+    rest = blank_out(text, covered)
+    # Before the dates go: in "443322 11 04 2024" the account ends in what could be one.
+    found += _cut_through(_cut_at(rest, breaks), parts, ssn_label, digits_label, is_known, min_digits)
+    # A new account right after its label is out of reach from here on.
+    loose = [p for p in parts if p.reason in _MAY_BE_A_PART]
+    rest = blank_out(rest, found + [p for p in parts if p.reason not in _MAY_BE_A_PART])
+    # A date beside a listed number is still a date; one joined to it is not.
+    alone = blank_out(rest, [p for p in loose if not _JOINED_BEFORE.search(text, max(p.start - 2, 0), p.start)
+                             and not _JOINED_AFTER.match(text, p.end)])
+    wide = without_plain(without_plain(rest, alone), rest, (PHONE_SHAPE,))
+    spans, listed = SpanLookup(loose), {(p.start, p.end) for p in loose}
+    sweep(wide, lambda start, end, last: spans.overlaps(start, end) and (start, end) not in listed
+          and judge(start, end, last), True)
+    # Then those of which nothing is listed yet.
+    rest = blank_out(text, [*covered, *parts, *found])
+    sweep(without_plain(rest, rest), judge, False)
+    return found
+
+
+def _cut_at(text: str, breaks: Iterable[int]) -> str:
+    """text with a "\0" for the blank at each edge of a table cell: no number crosses it."""
+    for at in breaks:
+        if 0 < at < len(text) and text[at - 1].isspace():
+            text = text[:at - 1] + "\0" + text[at:]
+    return text
+
+
+def _account_list(text: str, listing: Iterable[Finding], ssns: Iterable[Finding],
+                  digits_label: Callable[[Finding], bool]) -> SpanLookup:
+    """What a list of accounts can go on from: listing, and SSNs inside such a list.
+
+    "Accounts 87654321, 123-45-6789, 8765/4322" is one. An SSN by itself starts none.
+    """
+    out: List[Finding] = []
+    for item in sorted([*listing, *ssns], key=lambda f: f.start):
+        if item.kind != "ssn" or digits_label(item) or out and LIST_CONNECTOR.fullmatch(
+                text, min(out[-1].end, item.start), item.start):
+            out.append(item)
+    return SpanLookup(out)
+
+
+# Joined to a digit by a sign, on the left or on the right.
+_JOINED_BEFORE, _JOINED_AFTER = re.compile(r"\d[-./\\:,']$"), re.compile(r"[-./\\:,']\d")
+# Listed for these reasons, a number may be the end of a longer labelled one, or
+# the start of an SSN.
+_MAY_BE_A_PART = ("unlabelled", "unlabelled_letters", "ssn_label")
+# One group of digits, with the letters joined to it.
+_GROUP = re.compile(r"[^\W_]*\d[^\W_]*")
+
+
+def _cut_through(text: str, parts: List[Finding], ssn_label: Callable[[Finding], bool],
+                 digits_label: Callable[[Finding], bool], is_known: Callable[[str], bool],
+                 min_digits: int) -> List[Finding]:
+    """Labelled numbers in groups, one of them listed as if it were the whole.
+
+    In "Account No: 443322 11" the first group is listed as a new account, but
+    the two are the dictionary account 44332211. In "Account or SSN: 123456 789"
+    they are 9 digits that may be an SSN. text and the rest are as for
+    find_labelled_rest; returns findings with reason "contains" or "ssn_label".
+    """
+    labelled = [p for p in parts if p.reason not in _MAY_BE_A_PART]
+    spans = SpanLookup(labelled)
+    found = []
+    for match in _SPREAD_RUN.finditer(text):
+        start, end = match.span()
+        if not spans.overlaps(start, end):
+            continue
+        run = Finding(start, end, "review", match.group(0), reason="ssn_label")
+        known = _known_groups(run.text, is_known, min_digits)
+        if known:
+            # With what is joined to it: "443322 11/01".
+            first, last = start + known[0], start + known[1]
+            while first > start and text[first - 1] not in ", " and not text[first - 1].isspace():
+                first -= 1
+            while last < end and text[last] != "," and not text[last].isspace():
+                last += 1
+            if spans.overlaps(first, last) or digits_label(run):
+                found.append(Finding(first, last, "review", text[first:last], reason="contains"))
+        elif len(digits_only(run.text)) == 9 and ssn_label(run):
+            found.append(run)
+    return found
+
+
+def _known_groups(raw: str, is_known: Callable[[str], bool],
+                  min_digits: int) -> Optional[Tuple[int, int]]:
+    """Where neighbouring groups of raw make up a dictionary account, or None.
+
+    "4433/2211/01" holds 44332211 in its first two groups. A match has at least
+    min_digits digits, or is all of raw.
+    """
+    if is_known(raw):
+        return 0, len(raw)
+    groups = [m.span() for m in _GROUP.finditer(raw)]
+    for first in range(len(groups)):
+        for last in range(first, min(first + _MOST_GROUPS, len(groups))):
+            start, end = groups[first][0], groups[last][1]
+            if len(digits_only(raw[start:end])) >= min_digits and is_known(raw[start:end]):
+                return start, end
+    return None
+
+
+# More groups than any way of writing an account has; keeps long rows of numbers fast.
+_MOST_GROUPS = 20
+
+
+def _long_apart(text: str, start: int, end: int, min_digits: int) -> List[Tuple[int, int]]:
+    """Cut one _SPREAD_RUN between two groups that are both long enough alone.
+
+    "1 87654321 76543210" is "1 87654321" and "76543210": two accounts, not one.
+    """
+    out = [(start, start)]
+    before = 0  # digits in the group before
+    for group in _GROUP.finditer(text, start, end):
+        size = len(digits_only(group.group(0)))
+        if before >= min_digits and size >= min_digits:
+            out.append((group.start(), group.end()))
+        else:
+            out[-1] = (out[-1][0], group.end())
+        before = size
+    return out
+
+
+def _sensible_parts(text: str, start: int, end: int, min_digits: int) -> List[Tuple[int, int]]:
+    """Cut one _JOINED_RUN into what is one number each.
+
+    Words at its ends are no part of it ("Account/87654321/closed"), except
+    when joined by a dash ("AB-7654321/01"). Two long numbers with something
+    other than a dash between them are two ("87654321,87654322").
+    """
+    parts: List[List[Tuple[int, int]]] = [[]]
+    for piece in re.finditer(r"[^\W_]+(?:-[^\W_]+)*", text[start:end]):
+        span = (start + piece.start(), start + piece.end())
+        before = parts[-1][-1:]
+        if before and all(sum(ch.isdigit() for ch in text[a:b]) >= min_digits for a, b in (before[0], span)):
+            parts.append([])
+        parts[-1].append(span)
+    out = []
+    for part in parts:
+        numbers = [span for span in part if any(ch.isdigit() for ch in text[slice(*span)])]
+        if numbers:
+            out.append((numbers[0][0], numbers[-1][1]))
+    return out
+
+
+def find_ssn_column_rest(text: str) -> List[Finding]:
+    """The numbers in a cell under an SSN heading that weren't replaced.
+
+    text  the cell's normalised text, with what was replaced blanked out
+
+    The heading says they are SSNs, though they aren't written like one:
+    too many or too few digits, or an area that is never used. Dates and
+    numbers too short for an SSN are left out ("ending 6789"). Findings are of
+    kind "review", reason "ssn_label".
+    """
+    whole = re.fullmatch(r"\s*(\d[\d\- ]*\d)\s*", text)
+    spans = [whole.span(1)] if whole else [m.span() for m in _WRITTEN_VALUE.finditer(text)]
+    return [Finding(start, end, "review", text[start:end], reason="ssn_label")
+            for start, end in spans
+            if len(digits_only(text[start:end])) >= _SHORTEST_SSN and not _is_date(text[start:end])]
+
+
+def _known_part(text: str, pieces: Sequence[Tuple[int, int]], is_known: Callable[[str], bool],
+                min_digits: int) -> List[Tuple[int, int]]:
+    """Where a dictionary account glued to letters starts in the first piece, if one does.
+
+    It must be whole parts: digits have a letter or nothing on both sides,
+    letters a digit or nothing. It may go on in the next pieces
+    ("KX-4455667USD", "Stmt4433 2211"); there, at most two parts of the first
+    and of the last piece are tried, enough for letters and digits. Returns no
+    span or one.
+    """
+    parts = [match.span() for match in _PARTS.finditer(text, *pieces[0])]
+    for last in range(len(pieces) - 1, 0, -1):
+        ends = [match.end() for match in _PARTS.finditer(text, *pieces[last])][:2]
+        for start, _ in parts[-2:]:
+            for end in ends:
+                spans = [(start, pieces[0][1]), *pieces[1:last], (pieces[last][0], end)]
+                if _is_known_run(text, spans, is_known, min_digits):
+                    return [(start, end)]
+    if len(parts) < 2:
+        return []
+    for size in range(min(len(parts), MAX_SPACED_PIECES), 0, -1):  # the longest first
+        for first in range(len(parts) - size + 1):
+            span = (parts[first][0], parts[first + size - 1][1])
+            if _is_known_run(text, [span], is_known, min_digits):
+                return [span]
+    return []
+
+
+def _is_known_run(text: str, pieces: Sequence[Tuple[int, int]],
+                  is_known: Callable[[str], bool], min_digits: int) -> bool:
+    """True if these neighbouring pieces, read as one number, are in the dictionary.
+
+    Digits alone are read across spaces or "_" only in groups of 4, as in
+    ACCOUNT_CANDIDATE: "0 12345" is a quantity and a ZIP code, not 012345.
+    """
+    whole = text[pieces[0][0]:pieces[-1][1]]
+    if sum(ch.isalnum() for ch in whole) < min_digits or not any(ch.isdigit() for ch in whole):
+        return False
+    if not has_letters(whole) and len(pieces) > 1:
+        joiners = {text[end] for _, end in pieces[:-1]}
+        in_fours = (all(end - start == 4 for start, end in pieces[:-1])
+                    and pieces[-1][1] - pieces[-1][0] <= 4)
+        if joiners != {"-"} and ("-" in joiners or not in_fours):
+            return False
+    return is_known(whole)
+
+
+# ---------------------------------------------------------------------------
+# Numbers with no label
+# ---------------------------------------------------------------------------
 
 # ISO dates such as 2024-01-15, and dashed dates with the year last
-# (01-15-2024). Never listed for review.
-ISO_DATE = re.compile(r"(?<![\w\-])(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![\w\-])")
+# (01-15-2024). Never listed when unlabelled.
+ISO_DATE = re.compile(r"(?<![^\W_]|-)(?:\d{4}-\d{2}-\d{2}|" + DASHED_DATE.pattern + r")(?![^\W_]|-)")
 
 
 def find_review_numbers(text: str, *, taken: Iterable[Finding], exclude: Iterable[str],
                         min_digits: int) -> List[Finding]:
-    """Long numbers that were NOT replaced, for a person to check.
+    """Long numbers nothing else was found for, for a person to check.
 
     text        the (normalised) text that was scrubbed
-    taken       the findings that are being replaced (never listed)
+    taken       what was already found: replaced, or listed with a better reason
     exclude     exclude words from settings (phone, date, ...): a number
                 right after one is not listed
     min_digits  shortest number listed (the same minimum as new accounts)
 
-    Uses the account-number shape, so money, decimals and slash dates are
-    never listed; phone numbers and ISO dates are skipped too. Returns
-    findings of kind "review".
+    What was taken is blanked out first, so a number that would run into it is
+    still seen. Uses the account-number shape, so money, decimals and slash
+    dates are never listed; phone numbers and ISO dates are skipped too.
+    Returns findings of kind "review".
     """
-    taken = tuple(taken)
     exclude = tuple(exclude)
-    not_numbers = [Finding(m.start(), m.end(), "other", m.group(0))
-                   for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text)]
+    # What a number here must not touch, besides what was taken.
+    off_limits = SpanLookup(
+        Finding(m.start(), m.end(), "other", m.group(0))
+        for pattern in (PHONE_SHAPE, ISO_DATE) for m in pattern.finditer(text))
     found = []
-    for match in ACCOUNT_CANDIDATE.finditer(text):
+    for match in ACCOUNT_CANDIDATE.finditer(blank_out(text, taken)):
         start, end = match.start(), match.end()
-        if len(digits_only(match.group(0))) < min_digits:
+        raw = match.group(0)
+        digits = digits_only(raw)
+        # A 9-digit number that could be a real SSN is a possible SSN; it is
+        # listed even when min_digits is above 9, so it is never silently dropped.
+        nine = bool(NINE_DIGITS.fullmatch(raw) and is_valid_ssn(digits))
+        if len(digits) < min_digits and not nine:
             continue
-        if _overlaps(start, end, taken) or _overlaps(start, end, not_numbers):
+        if off_limits.overlaps(start, end):
             continue
         if exclude and keyword_before(text, start, exclude, ACCOUNT_KEYWORD_WINDOW):
             continue
-        found.append(Finding(start, end, "review", match.group(0)))
+        _reason = ("nine_digits" if nine
+                   else "unlabelled_letters" if _after_letters(text, start, exclude) else "unlabelled")
+        found.append(Finding(start, end, "review", raw, reason=_reason))
+    return found
+
+
+def find_beside_lettered(text: str, *, covered: Iterable[Finding],
+                         is_known: Callable[[str], bool], is_id: Callable[[str], bool],
+                         min_digits: int, max_digits: int) -> List[Finding]:
+    """Values with letters right after a number that was found or listed.
+
+    text     the (normalised) text that was scrubbed
+    covered  everything already replaced or listed in it, in any order
+    The rest is as for find_lettered_accounts.
+
+    In "Paid 66001122 11112222, EF7700113" only the first number is in the
+    dictionary. find_lettered_accounts doesn't know that the second one gets
+    listed, so the third would be neither replaced nor listed. Here a value
+    counts when only a LIST_CONNECTOR stands between it and the nearest
+    covered number before it. It then counts as covered itself, so the rest of
+    a list is followed too. A date in the list is not returned but keeps it
+    going, as in find_lettered_accounts.
+
+    Returns findings of kind "review" with reason "beside".
+    """
+    spans = SpanLookup(covered)
+    found = []
+    chain_end = -1  # where the last value taken here ends; -1 for none yet
+    for match in LETTERED_CANDIDATE.finditer(text):
+        start, end, raw = match.start(), match.end(), match.group(0)
+        if spans.overlaps(start, end):
+            continue
+        # Only the nearest number before it can be next to it. It is matched in
+        # place: copying the text in between is slow when it is far away.
+        before = spans.last_end(start)
+        nearest = chain_end if before is None else max(before, chain_end)
+        if nearest < 0 or LIST_CONNECTOR.fullmatch(text, nearest, start) is None:
+            continue
+        kind = _lettered_kind(raw, is_known, is_id, min_digits, max_digits)
+        if kind in ("none", "other"):
+            continue
+        chain_end = end
+        if kind != "date":
+            found.append(Finding(start, end, "review", raw, reason="beside"))
     return found

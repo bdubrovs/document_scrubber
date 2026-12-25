@@ -10,6 +10,8 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from scrubber.detectors import (
@@ -95,9 +97,9 @@ def test_not_new_accounts(text):
 # Scenario: a date written with dashes after an account keyword, in a list
 # or under an account column header ("Account Open Date").
 # Protects: dates are never taken as NEW account numbers. Before this rule,
-# "Account opened 2026-07-12" put the date into the dictionary, after which
-# that date was replaced in every file of every later run.
-# A failure means dates are destroyed and pollute the dictionary.
+# "Account opened 2026-07-12" counted as an account, so that date could be
+# replaced in every file of every later run.
+# A failure means dates are listed as accounts for the owner to approve.
 @pytest.mark.parametrize("text, column, expected", [
     ("Account opened 2026-07-12", False, []),
     ("Acct since 2024-01-15.", False, []),
@@ -369,3 +371,46 @@ def test_has_code(text, expected):
 ])
 def test_empty_value(text, expected):
     assert is_empty_value(text, _HEADING_KEYWORDS) == expected
+
+
+# Scenario: an account number found in a column, after a keyword, and in a
+# list; the reason field on each Finding records which context was used.
+# Protects: suspects.py can group each finding correctly, and the report can
+# show why each number was flagged without re-running the detection.
+# A failure means every suspect appears as "unlabelled" or no group at all.
+def test_reason_for_each_context():
+    def reasons(text, column=False):
+        findings = find_accounts(
+            text, keywords=KEYWORDS, exclude=EXCLUDE, min_digits=6, max_digits=17,
+            is_known=lambda d: False, column_is_account=column,
+            skip=find_formatted_ssns(text))
+        return [f.reason for f in findings]
+
+    # Column context.
+    assert reasons("87654321", column=True) == ["column"]
+    # Label (keyword) context.
+    assert reasons("Account 87654321") == ["label"]
+    # List: first by keyword, second by list continuation.
+    r = reasons("Account 87654321, 76543210")
+    assert r == ["label", "list"]
+
+
+# Scenario: a cell with 300, then 3,000 groups of 4 digits after an account word,
+# with a dictionary account near the end, and one entry of 9 groups.
+# Protects: ten times the text takes about ten times as long, not a hundred,
+# and the account is still found.
+# A failure means one long cell keeps a run busy for minutes.
+def test_many_groups_stay_fast():
+    def seconds(count):
+        """The best of three times for a text with this many groups."""
+        text = "Account " + " ".join(["5005"] * count) + " 4433 2211 5005"
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            assert "4433 2211" in found(text, known={"44332211"})
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert seconds(3000) < 40 * max(seconds(300), 0.001)
+    longest = " ".join(["1234"] * 9)
+    assert longest in found(f"Account {longest} 5005", known={"1234" * 9})

@@ -14,6 +14,8 @@ resolves: []
 - **Speed:** with the header in row 1, a 20,000-row CSV took 2.27 s before and after, and a 5,000-row workbook 1.29 s before and 1.30 s after (measured before the last code change).
 
 ## Check before merge to main
+**Changed by PR 19:** RC-17-01, RC-17-02 and RC-17-04: only accounts in the dictionary are replaced; expect every new account to be listed instead, and no new dictionary row.
+
 - [ ] **RC-17-01** · verify: manual · areas: csv, excel
   **What:** a real bank export with title rows above the table is scrubbed fully.
   **How:** scrub one, then compare it with the original.
