@@ -465,8 +465,9 @@ def _bad_office_file(source: Path) -> str:
     suffix = source.suffix.lower()
     program, old = ("Word", ".doc") if suffix == ".docx" else ("Excel", ".xls")
     if zipfile.is_zipfile(source):
-        return (f"part of this {program} file is damaged. Open it in {program}, "
-                f"save it as a new {suffix} file and try again")
+        return (f"part of this {program} file, or a file embedded in it, is damaged. Open it in "
+                f"{program}, remove or replace anything that won't open, save it as a new "
+                f"{suffix} file and try again")
     return (f"not a valid {program} file. It may be empty, damaged, password-protected, or "
             f"an older format (such as {old}) renamed to {suffix}. Open it in {program}, "
             f"save it as a new {suffix} file without a password and try again")

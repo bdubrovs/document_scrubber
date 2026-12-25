@@ -201,8 +201,24 @@ def test_damaged_part_of_an_office_file(ws, capsys):
     source.write_bytes(source.read_bytes().replace(b"hello", b"jello"))
     assert ws.run(inputs=[source]) == 1
     out = capsys.readouterr().out
-    assert "FAILED: part of this Word file is damaged." in out
+    assert "FAILED: part of this Word file, or a file embedded in it, is damaged." in out
     assert "BadZipFile" not in out and not (ws.out / "damaged.docx").exists()
+
+
+# Scenario: a sound Word file holding an embedded workbook that isn't one.
+# Protects: the message points at the embedded file too, and says to remove or
+# replace it, since saving again in Word wouldn't repair it.
+# A failure means the user follows the advice and the file still fails.
+def test_damaged_file_embedded_in_a_word_file(ws, capsys):
+    source = ws.root / "outer.docx"
+    docx.Document().save(source)
+    with zipfile.ZipFile(source, "a") as archive:
+        archive.writestr("word/embeddings/book.xlsx", b"not a workbook")
+    assert ws.run(inputs=[source]) == 1
+    out = capsys.readouterr().out
+    assert "a file embedded in it, is damaged." in out
+    assert "remove or replace anything that won't open" in out
+    assert not (ws.out / "outer.docx").exists()
 
 
 # Scenario: --show-originals, --report and --quiet.
