@@ -1,13 +1,13 @@
 ---
 pr: 20
 title: One tab per scrubbed file in the page's results
-commits: [e2325b2, bcdc2ab, e66e00e, 1621e77, a1f9cde, b738c7d, 0714386]
+commits: [e2325b2, bcdc2ab, e66e00e, 1621e77, a1f9cde, b738c7d, 0714386, 5268cb0, 8c58759]
 areas: [scrubber/ui.py, scrubber/ui_static, README.md]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated, on 0714386: 1,543 tests pass on macOS with Python 3.12, 98.61% coverage. The 10 browser tests pass in Chrome.
+- Automated, on 8c58759: 1,543 tests pass on macOS with Python 3.12, 98.61% coverage. The 10 browser tests pass in Chrome.
 - **Look-alikes:** two SSNs with the same last 4 digits, and two accounts with the same last 3, stay on separate rows. The page's data holds none of the full numbers when they are masked.
 - **Large runs:** a made-up answer with 500 files, one with a 200-character name, two with equal names and one with HTML in its name. Every file has a tab and a row, the last tab and the warning are in view together, and the HTML shows as text.
 - **Looks:** screenshots of a made-up run with failed, skipped, warned and clean files at 1200 and 600 pixels wide, and in dark mode.
