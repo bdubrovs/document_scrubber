@@ -7,9 +7,9 @@ resolves: [RC-19-06]
 ---
 
 ## Verified before merge to dev
-- Automated, on 99a6f9b: 1,658 tests pass on macOS with Python 3.12, 99% coverage. The 13 browser tests pass in Chrome.
+- Automated, on 99a6f9b: 1,658 tests pass on macOS with Python 3.12, 99% coverage. The 14 browser tests pass in Chrome.
 - **Approved SSN in every format:** one made-up number in several layouts, in a CSV and its file name, a workbook, a Word file (split over runs, and in a workbook inside it) and a PDF. All were readable before and gone after, in both modes. A phone and an amount beside them stayed.
-- **The tests can fail:** the code was broken on purpose in 20 ways, 12 in the server and 8 in the page and whole program. A test failed each time.
+- **The tests can fail:** the code was broken on purpose in 21 ways, 12 in the server and 9 in the page and whole program. A test failed each time.
 - **The page:** looked at in Chrome, wide and as narrow as a phone.
 
 ## Check before merge to main
@@ -53,4 +53,4 @@ resolves: [RC-19-06]
 - At most 1,000 undecided numbers in a group are shown. More appear after approving some and scrubbing again.
 - Approving a number can take away the reason the one beside it was listed. That one can then drop off the list although it is still readable, also when it was undecided.
 - A file that failed isn't listed, so its numbers can't be approved.
-- An Excel cell with a decimal part (`234567890.5`) is never replaced as an approved SSN. If the SSN is replaced elsewhere in that workbook, the file is refused.
+- An Excel cell with a decimal part (`234567890.5`) isn't replaced when those 9 digits are approved as an SSN. The workbook is refused instead: no new copy is made, and the page says so.

@@ -418,6 +418,11 @@ function suspectRow(item, group, oneFile, decision) {
 // If anything goes wrong the decisions stay, so the click can be repeated.
 async function confirmDecisions(run, rows, box, again, status, problem, update) {
   if (running || !lastFiles.length) return;
+  if (loading > 0) {  // else this scrub could still use the old settings
+    problem.textContent = "The settings are still being saved or loaded. Click again in a moment.";
+    problem.hidden = false;
+    return;
+  }
   running = true;
   renderChosen();
   problem.hidden = true;

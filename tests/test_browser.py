@@ -482,3 +482,35 @@ def test_changed_file_adds_nothing_or_all(corpus, server, tab):
         assert "87654321" in (corpus.out / "listed.csv").read_text()
     else:
         assert "87654321" not in (corpus.out / "listed.csv").read_text()
+
+
+# Scenario: the settings are still being saved when Scrub again is clicked.
+# Protects: nothing is sent yet, the page says why, the decision stays, and
+# the click works once the settings are saved.
+# A failure means the files are scrubbed again with the old settings.
+def test_scrub_again_waits_for_the_settings(corpus, server, tab):
+    show_list(corpus, tab)
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    held = []
+    tab.route("**/api/settings/save*", lambda route: held.append(route))
+    tab.click("#tab-settings")
+    tab.select_option("#set-accounts-mode", "last3")
+    tab.click("#edit-save")
+    while not held:
+        tab.wait_for_timeout(20)
+    tab.click("#tab-scrub")
+    tab.locator(".suspects button.primary").click()
+    tab.locator(".suspects p.error", has_text="settings are still being saved").wait_for()
+    assert not [a for a in tab.addresses if "/api/confirm" in a]
+    held.pop().continue_()
+    tab.locator("#edit-status", has_text="Saved 1 change.").wait_for(state="attached")
+    # The page reads the settings again after saving; until then it may refuse.
+    done = tab.locator("#confirmed p").first
+    for _ in range(100):
+        again = tab.locator(".suspects button.primary:enabled")
+        if again.count() and not done.count():
+            again.click()
+        tab.wait_for_timeout(100)
+        if done.count():
+            break
+    done.wait_for(timeout=60_000)
