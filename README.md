@@ -532,7 +532,10 @@ Not handled:
 - **Scanned PDFs** (pictures of pages) need OCR. A PDF with no text at all is
   skipped and not copied. In other PDFs, every page holding pictures is named
   in a warning, and so are files attached inside the PDF.
-- Password-protected PDFs, old `.xls` and `.doc` files, and images.
+- Password-protected files, old `.xls` and `.doc` files, and images. A
+  `.docx` or `.xlsx` that is password-protected, damaged, or really an older
+  format with a new extension fails, and the message says how to fix it: open
+  it in Word or Excel and save it as a new file without a password.
 - Pictures, embedded objects other than Excel/Word files, and other
   unrecognised parts: a warning names them, and if such a part visibly holds
   an SSN or an account in the dictionary the whole file fails instead.

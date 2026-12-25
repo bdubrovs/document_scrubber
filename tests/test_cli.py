@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import subprocess
 import sys
+import zipfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -153,15 +154,55 @@ def test_rerun_on_output_finds_nothing(ws, capsys):
 
 
 # Scenario: one corrupt file among good ones.
-# Protects: a bad file is reported FAILED (exit 1) and the others are still
-# scrubbed and published.
+# Protects: a bad file is reported FAILED (exit 1) in plain words, and the
+# others are still scrubbed and published.
 # A failure means one bad file blocks the whole batch, or fails silently.
 def test_one_bad_file(ws, capsys):
     (ws.inputs / "broken.docx").write_text("not a zip")
     assert ws.run() == 1
     out = capsys.readouterr().out
-    assert "broken.docx   FAILED: BadZipFile" in out
+    assert "broken.docx   FAILED: not a valid Word file." in out
+    assert "BadZipFile" not in out
     assert (ws.out / "clients.csv").exists() and not (ws.out / "broken.docx").exists()
+
+
+# Scenario: files that aren't really Word or Excel: plain text, an empty file,
+# and the first bytes of an old or password-protected Office file. One has a
+# capitalised extension.
+# Protects: the message names the right program, the likely causes and what to
+# do, and nothing is written for the file.
+# A failure means the user gets a technical error, or advice for the wrong program.
+@pytest.mark.parametrize("name, program, old, new", [
+    ("a.docx", "Word", ".doc", ".docx"),
+    ("a.xlsx", "Excel", ".xls", ".xlsx"),
+    ("A.XLSX", "Excel", ".xls", ".xlsx"),
+])
+@pytest.mark.parametrize("content", [b"plain text", b"", bytes.fromhex("d0cf11e0a1b11ae1") + bytes(600)])
+def test_not_an_office_file(ws, capsys, name, program, old, new, content):
+    source = ws.root / name
+    source.write_bytes(content)
+    assert ws.run(inputs=[source]) == 1
+    out = capsys.readouterr().out
+    assert f"FAILED: not a valid {program} file." in out
+    assert "password-protected" in out and f"(such as {old}) renamed to {new}." in out
+    assert f"Open it in {program}, save it as a new {new} file" in out
+    assert "zip" not in out.lower() and not (ws.out / name).exists()
+
+
+# Scenario: a real Word file with one part's bytes damaged, so it still opens
+# as a zip but that part can't be unpacked.
+# Protects: the message says part of the file is damaged, not that it isn't a
+# Word file, and no copy is written.
+# A failure means the user is sent looking for the wrong problem.
+def test_damaged_part_of_an_office_file(ws, capsys):
+    source = ws.root / "damaged.docx"
+    with zipfile.ZipFile(source, "w") as archive:  # stored, so the text can be found below
+        archive.writestr("word/document.xml", "<w>hello</w>")
+    source.write_bytes(source.read_bytes().replace(b"hello", b"jello"))
+    assert ws.run(inputs=[source]) == 1
+    out = capsys.readouterr().out
+    assert "FAILED: part of this Word file is damaged." in out
+    assert "BadZipFile" not in out and not (ws.out / "damaged.docx").exists()
 
 
 # Scenario: --show-originals, --report and --quiet.
