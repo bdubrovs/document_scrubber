@@ -270,8 +270,12 @@ function renderFile(file, run) {
     // Safari itself). The server sends it as an attachment, with its real
     // name, so the page stays open.
     const line = el("p");
+    const problem = el("p", null, "error");
+    problem.hidden = true;
+    problem.setAttribute("role", "alert");
+    link.addEventListener("click", (event) => checkDownload(event, link, problem));
     line.append(link);
-    section.append(line);
+    section.append(line, problem);
   }
   if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
   if (file.replacements.length) {
@@ -293,6 +297,25 @@ function renderFile(file, run) {
     section.append(list);
   }
   return section;
+}
+
+// Ask the server whether the file is still there before the browser goes to
+// fetch it: an error answer would open in place of the results.
+async function checkDownload(event, link, problem) {
+  if (link.checked) {  // the second click, made below: let the browser download
+    link.checked = false;
+    return;
+  }
+  event.preventDefault();
+  problem.hidden = true;
+  try {
+    await api(`${link.getAttribute("href")}&check=1`);
+    link.checked = true;
+    link.click();
+  } catch (error) {
+    problem.textContent = `Can't download this file: ${error.message}.`;
+    problem.hidden = false;
+  }
 }
 
 // ------------------------------------------------------------------- tabs
@@ -511,6 +534,8 @@ async function loadEdit(keepEdits = false) {
 async function saveEdit(event) {
   event.preventDefault();
   if (!editSaved) return;
+  loading++;  // no run until the Scrub tab has the saved settings
+  renderChosen();
   $("edit-save").disabled = true;
   $("edit-status").textContent = "Saving…";
   try {
@@ -536,6 +561,9 @@ async function saveEdit(event) {
       $("edit-error").hidden = false;
     }
     editChanged();
+  } finally {
+    loading--;
+    renderChosen();
   }
 }
 

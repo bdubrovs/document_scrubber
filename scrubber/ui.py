@@ -28,7 +28,7 @@ DATA FLOW
        checked by settings.save_settings() with the same rules as a run.
        Runs re-read the file, so a saved change applies to the next run.
     6. Ctrl+C in the terminal stops the server, after any run in progress
-       has finished, and removes uploads.
+       has finished and its answer is sent, and removes uploads.
 
 KEY RULES (security)
     * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
@@ -129,6 +129,7 @@ PAGE_ROWS = 1000              # suspected numbers sent to the page per group
 PAGE_PLACES = 5               # places sent for one of them
 CHUNK = 1024 * 1024
 IDLE_TIMEOUT_SECONDS = 60
+SEND_TIMEOUT_SECONDS = 10     # how long stop() waits for an answer being sent
 TOKEN_HEADER = "X-Scrubber-Token"
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -181,6 +182,8 @@ class App:
         self.port = port
         self.token = secrets.token_urlsafe(32)
         self.busy = threading.Lock()          # one run, upload or clear at a time
+        self.sending = threading.Condition()  # guards unsent
+        self.unsent = 0                       # answers of runs, uploads... not sent yet
         self.stopping = False                 # set by stop() (Ctrl+C); refuses new work
         self.batch: Optional[str] = None      # ID of the current set of uploads
         self.uploads: Optional[Path] = None   # folder holding the uploaded copies
@@ -432,10 +435,17 @@ class Handler(BaseHTTPRequestHandler):
         """
         self._lock()
         try:
-            status, data = work()
+            with self.app.sending:
+                self.app.unsent += 1  # before the lock is free, so stop() sees it
+            try:
+                status, data = work()
+            finally:
+                self.app.busy.release()
+            self._json(status, data)
         finally:
-            self.app.busy.release()
-        self._json(status, data)
+            with self.app.sending:
+                self.app.unsent -= 1
+                self.app.sending.notify_all()
 
     def _check_batch(self, given: Optional[str]):
         """Raise Busy unless given is the current batch (another tab may have
@@ -664,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
     def _download(self, rest: str):
         """Send an output of the latest run, as an attachment.
 
-        rest is "<run ID>/<n>"; a link from an older run gets 404.
+        rest is "<run ID>/<n>"; a link from an older run gets 404. With check=1
+        in the address, only says whether the file is there.
         """
         app = self.app
         run_id, _, which = rest.partition("/")
@@ -678,7 +689,10 @@ class Handler(BaseHTTPRequestHandler):
         root = full_path(app.output_folder)
         resolved = path.resolve()
         if root not in resolved.parents or not resolved.is_file():
-            return self._error(404, "not found")
+            return self._error(404, "the file is no longer in the output folder")
+        # The page asks first (check=1), so an error never replaces its results.
+        if "check" in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query):
+            return self._json(200, {"ready": True})
         with open(resolved, "rb") as handle:
             size = os.fstat(handle.fileno()).st_size
             self._responded = True
@@ -718,7 +732,7 @@ def make_server(settings_path: Path, port: int = 0) -> LocalServer:
 
 
 def stop(server: LocalServer) -> None:
-    """Close the server, wait for any run in progress, then delete uploads."""
+    """Close the server, wait for any run in progress and its answer, delete uploads."""
     server.server_close()
     app = server.app
     if not app.busy.acquire(blocking=False):
@@ -729,6 +743,10 @@ def stop(server: LocalServer) -> None:
         app.clear_uploads()
     finally:
         app.busy.release()
+    # The program ends after this, so let the page get its run's results first.
+    # Not for ever: a browser that stopped reading must not keep us here.
+    with app.sending:
+        app.sending.wait_for(lambda: app.unsent == 0, timeout=SEND_TIMEOUT_SECONDS)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

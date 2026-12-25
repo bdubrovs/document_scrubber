@@ -1094,3 +1094,48 @@ def test_answers_are_sent_when_free(page, monkeypatch):
     page.save_settings(accounts={"mode": "last3"})
     assert [status for status, _ in sent] == [200, 200, 200, 200, 400, 200]
     assert not any(locked for _, locked in sent)
+
+
+# Scenario: the page asks whether an output is still there, before and after
+# the file is moved away and a newer run starts.
+# Protects: the answer is small and is no download; a 404 says what happened.
+# A failure means the page can't warn, and an error takes the results' place.
+def test_download_check(page):
+    page.upload("clients.csv", CSV)
+    _, data = page.run()
+    path = f"/api/download/{data['run']}/0?check=1"
+    status, headers, body = page.request("GET", path)
+    assert (status, json.loads(body)) == (200, {"ready": True}) and "Content-Disposition" not in headers
+    (page.out / "clients.csv").unlink()
+    status, _, body = page.request("GET", path)
+    assert status == 404 and "no longer in the output folder" in json.loads(body)["error"]
+
+
+# Scenario: Ctrl+C while an answer is still being sent, by a browser that reads
+# it and by one that never does.
+# Protects: stop() waits for the answer, but not for ever.
+# A failure means a finished run shows as a connection error, or Ctrl+C hangs.
+@pytest.mark.parametrize("reads", [True, False])
+def test_stop_waits_for_the_answer(page, monkeypatch, reads):
+    monkeypatch.setattr(ui, "SEND_TIMEOUT_SECONDS", 10 if reads else 0.2)
+    started, go_on, real = threading.Event(), threading.Event(), ui.Handler._json
+
+    def slow(self, status, data):
+        """Send the answer only when the test says so."""
+        started.set()
+        go_on.wait(10)
+        real(self, status, data)
+
+    monkeypatch.setattr(ui.Handler, "_json", slow)
+    answers = []
+    asking = threading.Thread(target=lambda: answers.append(page.json("POST", "/api/clear")))
+    asking.start()
+    assert started.wait(10)
+    stopper = threading.Thread(target=lambda: ui.stop(page.server))
+    stopper.start()
+    stopper.join(timeout=0.5 if reads else 5)
+    assert stopper.is_alive() == reads  # waiting, or given up
+    go_on.set()
+    stopper.join(timeout=10)
+    asking.join(timeout=10)
+    assert not stopper.is_alive() and answers[0][0] == 200 and page.app.unsent == 0

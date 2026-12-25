@@ -212,6 +212,55 @@ def test_scrub_waits_for_the_settings(corpus, server, tab):
     tab.unroute("**/api/settings")
 
 
+# Scenario: Save is clicked, and the answers after it take a while.
+# Protects: from that click until the Scrub tab has the new settings, Scrub
+# can't be clicked.
+# A failure means a run right after a save still uses the old mode.
+def test_scrub_waits_from_the_click_on_save(corpus, server, tab):
+    tab.set_input_files("#picker", corpus.inputs / "clients.csv")
+    tab.locator("#scrub:enabled").wait_for()
+    tab.click("#tab-settings")
+    tab.select_option("#set-accounts-mode", "last3")
+    held = []
+    tab.route("**/api/settings*", lambda route: held.append(route))
+    tab.route("**/api/settings/*", lambda route: held.append(route))
+    tab.click("#edit-save")
+    for step in ("save", "edit", "settings"):
+        while not held:
+            tab.wait_for_timeout(20)
+        assert held[0].request.url.split("?")[0].endswith(step)
+        assert tab.locator("#scrub").is_disabled(), step
+        held.pop().continue_()
+    tab.click("#tab-scrub")
+    tab.locator("#scrub:enabled").wait_for()
+    assert tab.locator('input[name="mode"][value="last3"]').is_checked()
+    tab.unroute("**/api/settings*")
+    tab.unroute("**/api/settings/*")
+
+
+# Scenario: an output is moved away, then its download link is clicked; then it
+# is put back and the link clicked again.
+# Protects: the results stay on the page with a message beside the link, and the
+# download works again afterwards, twice.
+# A failure means an error page takes the place of the results.
+def test_failed_download_keeps_the_page(corpus, server, tab):
+    tab.set_input_files("#picker", corpus.inputs / "clients.csv")
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    output, away = corpus.out / "clients.csv", corpus.root / "away.csv"
+    output.replace(away)
+    link, problem = tab.locator("#results a"), tab.locator("#results .error")
+    link.click()
+    problem.filter(has_text="no longer in the output folder").wait_for()
+    assert tab.url == server.url and link.is_visible()
+    away.replace(output)
+    for _ in range(2):
+        with tab.expect_download() as waiting:
+            link.click()
+        assert waiting.value.suggested_filename == "clients.csv"
+        assert problem.is_hidden()
+
+
 # Scenario: open Settings with the arrow key, type a bad value and press
 # Enter, correct it, change the mode, press Enter again, then scrub.
 # Protects: the bad value is refused at its own field, which gets the focus;

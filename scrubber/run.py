@@ -50,8 +50,9 @@ EXIT CODES (RunResult.exit_code)
        why). Also returned when moving the scrubbed files into the output
        folder failed part-way; the error names the file that failed.
     3  as 0, but likely account numbers are still readable in the scrubbed
-       copies, or a number with the same digits as an SSN the run replaced.
-       Other possible SSNs and unsure numbers alone don't give 3.
+       copies, or numbers labelled or written like an SSN, or with the same
+       digits as one the run replaced (suspects.SURE_SSN_REASONS). 9 digits
+       with no label and unsure numbers alone don't give 3.
 """
 
 from __future__ import annotations
