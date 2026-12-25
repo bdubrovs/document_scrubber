@@ -100,7 +100,8 @@ button, .button {
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 button.quiet { background: transparent; }
-button:focus-visible, .button:focus-within, input:focus-visible, a:focus-visible {
+button:focus-visible, .button:focus-within, input:focus-visible, a:focus-visible, summary:focus-visible,
+[role="tabpanel"]:focus-visible, .files-list:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -120,6 +121,8 @@ table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 0.92em
 th, td { text-align: left; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; }
 td.num { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: nowrap; }
+.wide { overflow-x: auto; }
+details summary { cursor: pointer; color: var(--accent); }
 .warnings { color: var(--warn); margin: 6px 0; padding-left: 20px; }
 .suspects h4 { margin: 10px 0 2px; font-size: 0.95em; }
 .suspects p { color: var(--muted); font-size: 0.9em; }
@@ -157,6 +160,63 @@ td.num { font-family: ui-monospace, Menlo, Consolas, monospace; white-space: now
 }
 .tabs button[aria-selected="true"] {
   background: var(--card); color: var(--text); border-color: var(--line); font-weight: 600;
+}
+
+/* Results: one tab per file, in a list at the side */
+.tabbed {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+}
+.result-tabs:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  position: sticky;
+  top: 8px;
+  align-self: start;
+  /* Room for the warning above it, so the last tab isn't cut off. */
+  max-height: max(200px, calc(100vh - 140px));
+  overflow-y: auto;
+  padding: 4px;
+}
+.result-tabs button {
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  padding: 6px 10px;
+  flex-shrink: 0;
+}
+.result-tabs button[aria-selected="true"] {
+  background: var(--chip);
+  border-color: var(--line);
+}
+.tab-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.tab-note {
+  display: block;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+.tab-note.failed { color: var(--bad); }
+.tab-note.skipped, .tab-note.warned { color: var(--warn); }
+.tabbed .file { border-top: 0; padding-top: 0; }
+@media (max-width: 700px) {
+  .tabbed { grid-template-columns: minmax(0, 1fr); }
+  .result-tabs:not([hidden]) { position: static; max-height: 200px; }
+}
+
+/* The Overview's table of files; a long one scrolls in its own box */
+.files-list { max-height: 360px; overflow: auto; margin-bottom: 16px; }
+.files-list td p { margin: 0; }
+button.link {
+  border: 0; padding: 0; background: none; color: var(--accent);
+  text-align: left; text-decoration: underline; overflow-wrap: anywhere;
 }
 
 /* Settings form */

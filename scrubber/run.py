@@ -66,6 +66,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AbstractSet, List, Optional
@@ -468,6 +469,26 @@ def _is_dictionary_backup(path: Path, settings: Settings) -> bool:
             and path.name.casefold().startswith((dictionary.stem + ".backup-").casefold()))
 
 
+def _bad_office_file(source: Path) -> str:
+    """Say in plain words why a .docx or .xlsx couldn't be unpacked, and what to do.
+
+    Both kinds are zip files inside, so Python only says "File is not a zip
+    file", which means nothing to most people. A password-protected file and
+    an old .doc/.xls that was renamed aren't zips either, so the message names
+    those causes too. If the file itself is a zip, the damage is further in: a
+    part of it, or a document embedded in it.
+    """
+    suffix = source.suffix.lower()
+    program, old = ("Word", ".doc") if suffix == ".docx" else ("Excel", ".xls")
+    if zipfile.is_zipfile(source):
+        return (f"part of this {program} file, or a file embedded in it, is damaged. Open it in "
+                f"{program}, remove or replace anything that won't open, save it as a new "
+                f"{suffix} file and try again")
+    return (f"not a valid {program} file. It may be empty, damaged, password-protected, or "
+            f"an older format (such as {old}) renamed to {suffix}. Open it in {program}, "
+            f"save it as a new {suffix} file without a password and try again")
+
+
 def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     """Scrub one file into its staging path; never raises.
 
@@ -487,6 +508,9 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     scrubber.start_suspects()
     try:
         result = handler(job.source, target, scrubber)
+    except zipfile.BadZipFile:  # Word and Excel files are zips inside
+        target.unlink(missing_ok=True)
+        return FileReport(name, error=_bad_office_file(job.source), suspects=job.name_suspects)
     except Exception as exc:  # one bad file must not stop the run
         target.unlink(missing_ok=True)
         return FileReport(name, error=f"{type(exc).__name__}: {exc}", suspects=job.name_suspects)

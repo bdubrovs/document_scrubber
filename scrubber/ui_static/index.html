@@ -56,7 +56,7 @@
         <label><input type="radio" name="mode" value="dictionary"> Replace dictionary accounts with IDs (ACCT1)</label>
         <label><input type="radio" name="mode" value="last3"> Keep only their last 3 digits</label>
       </fieldset>
-      <label class="check"><input type="checkbox" id="show"> Show original numbers in the results</label>
+      <label class="check"><input type="checkbox" id="show" checked> Show original numbers in the results</label>
       <div class="actions">
         <button type="button" id="scrub" class="primary" disabled>Scrub</button>
         <span id="progress" role="status" aria-live="polite"></span>
@@ -69,8 +69,17 @@
       <p id="run-error" class="error" hidden></p>
       <div id="confirmed" role="status" tabindex="-1"></div>
       <p id="readable" class="error" role="alert" hidden></p>
-      <div id="suspects"></div>
-      <div id="results"></div>
+      <!-- The warning sits outside the tab panels so it shows on every tab. -->
+      <div id="result-view">
+        <div id="result-tabs" class="result-tabs" role="tablist" aria-label="Results" aria-orientation="vertical" hidden></div>
+        <div class="result-panels">
+          <div id="overview">
+            <div id="files-overview"></div>
+            <div id="suspects"></div>
+          </div>
+          <div id="results"></div>
+        </div>
+      </div>
     </section>
     </div>
 

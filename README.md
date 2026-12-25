@@ -12,7 +12,8 @@ an output folder.
   suspects and warns you. You decide: on the page with **Approve**, **Change** and
   **Deny** buttons, or by copying rows from an Excel list into the dictionary. Then
   the files are scrubbed again. Suspected SSNs can be approved on the page too.
-- Every change is listed on screen, with the original numbers masked.
+- Every change is listed on screen, with the original numbers masked
+  in the command line's report and in full on the page in your browser.
 - Use it from the command line, or from a simple page in your browser
   (`python -m scrubber.ui`) that works the same on Windows, macOS and Linux.
 
@@ -103,15 +104,26 @@ Your browser opens a page where you can:
 1. See the settings in use (dictionary, output folder), or change any
    setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
-3. Choose this run's account-number mode and whether to show original numbers.
-4. Click **Scrub**. A warning and the
-   [suspected account numbers](#suspected-account-numbers) come first, then
-   each file's results: replacements (masked), warnings and a **Download
-   scrubbed copy** link. The scrubbed copies are also saved in the output
-   folder, exactly as the command line saves them. The page shows suspected
-   numbers masked and doesn't write the Excel list. To get their full numbers, tick
-   **Show original numbers in the results**, or run the command line on the same
-   files.
+3. Choose this run's account-number mode and whether to show original numbers
+   (ticked when the page opens).
+4. Click **Scrub**. A warning about numbers still readable in the copies comes
+   first and shows on every tab. Below it, a run of several files has:
+   - an **Overview** tab: a table of the files, those that failed, were skipped
+     or have warnings first, with each one's counts and download link; then the
+     [suspected account numbers](#suspected-account-numbers) of the whole run.
+   - a **tab for each file**, in a list at the side: its replacements,
+     warnings and a **Download scrubbed copy** link.
+
+   One file by itself shows without tabs. A number that was replaced several
+   times is one row, with how often and where; past five places, click
+   **more places** for the rest. With numbers masked, rows marked
+   **look-alike** are different numbers whose visible digits are the same.
+
+   The scrubbed copies are also saved in the output
+   folder, exactly as the command line saves them. The page shows numbers
+   **in full**, so you can recognise them. To mask them, for example when
+   someone can see your screen, untick **Show original numbers in the results**
+   before you scrub. The page doesn't write the Excel list.
 5. Decide about the suspected numbers with the buttons in each row, then click
    **Scrub again** (see [On the page](#on-the-page)).
 6. When you're done, press Ctrl+C in the terminal window you started it
@@ -139,8 +151,8 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
   the next run or page start once it is 5 minutes stale. If the page starts
   sooner, it names the folder and leaves it for the next time.
 - The list of suspected numbers, the SSNs you approve and the numbers you deny
-  are kept only in memory, until the next **Scrub** or until the program stops. The page gets masked numbers (unless you show originals) and sends back
-  only which rows you chose. Only accounts you approve are saved, in your dictionary.
+  are kept only in memory, until the next **Scrub** or until the program stops. The
+  page sends back only which rows you chose, never the numbers. Only accounts you approve are saved, in your dictionary.
 - **Scrub again** sends the same files from your browser once more, since the
   uploaded copies are already deleted.
 - Download links belong to the latest run: after a newer run (say in
@@ -426,7 +438,7 @@ which setting to fix.
 | | `backup_dictionary` | `yes` | Save a dated copy of the dictionary before **Scrub again** on the page adds accounts to it |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
-| `[report]` | `show_originals` | `no` | Show full originals in the report |
+| `[report]` | `show_originals` | `no` | Show full originals in the command line's report. The page has its own checkbox |
 | | `review_numbers` | `yes` | Also list long numbers with no label |
 
 The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
@@ -462,7 +474,7 @@ Full list: data/accounts.suspected.xlsx (holds FULL numbers: keep it private)
 Output: data/scrubbed
 ```
 
-Originals are masked: SSNs show the last 4 digits, account numbers the last 3.
+The command line masks originals: SSNs show the last 4 digits, account numbers the last 3.
 `--show-originals` prints them in full (with a warning line). Remember that
 your terminal and any saved report keep what's printed.
 
@@ -478,9 +490,9 @@ with the reason and where it is:
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. If it is one, approve it on the page; don't add it to the dictionary |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
-- Numbers are masked (last 3 digits) on screen, on the page and in the
-  `--report` file, also where they are part of a file name, unless you show
-  originals.
+- The page shows numbers in full unless you untick the checkbox. The command line
+  masks them (last 3 digits) on screen and in the `--report` file, also where
+  they are part of a file name, unless you use `--show-originals`.
 - The screen shows the first 50 of each group and 3 places for each number; the
   page 1,000 and 5. A line or a total always says how many more there are.
 - In the `--report` file each number and file is a row of type `suspected
@@ -506,7 +518,7 @@ with the reason and where it is:
 
 ### On the page
 
-Each row shows the masked number, what it looks like and one place. Click the
+Each row shows the number (masked if you unticked the checkbox), what it looks like and one place. Click the
 place to see why it is listed and where else it is. Then click:
 
 | Button | What **Scrub again** will do |
@@ -530,7 +542,7 @@ decision back. It scrubs the same files again and says which IDs the accounts go
 - If the dictionary is open in Excel, or a file was changed or moved since you chose it,
   nothing is added and your decisions stay on the page.
 - If a number was in a **file name**, the new copy has a new name. The page names the
-  earlier copy (masked), which still shows the number: delete it from the output folder.
+  earlier copy, which still shows the number: delete it from the output folder.
 
 ### With the Excel list
 
@@ -574,7 +586,10 @@ Not handled:
 - **Scanned PDFs** (pictures of pages) need OCR. A PDF with no text at all is
   skipped and not copied. In other PDFs, every page holding pictures is named
   in a warning, and so are files attached inside the PDF.
-- Password-protected PDFs, old `.xls` and `.doc` files, and images.
+- Password-protected files, old `.xls` and `.doc` files, and images. A
+  `.docx` or `.xlsx` that is password-protected, damaged, or really an older
+  format with a new extension fails, and the message says how to fix it: open
+  it in Word or Excel and save it as a new file without a password.
 - Pictures, embedded objects other than Excel/Word files, and other
   unrecognised parts: a warning names them, and if such a part visibly holds
   an SSN or an account in the dictionary the whole file fails instead.
@@ -607,7 +622,8 @@ accounts are listed and left alone until approved, ID consistency across files a
 whole session on the page.
 
 `tests/test_browser.py` uses the page in real browsers: choosing files,
-approving and denying suspected numbers, downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
+moving between the results' tabs, approving and denying suspected numbers,
+downloading, changing settings from the keyboard, stopping it with Ctrl+C. It is
 skipped unless you name the browsers. To run it in the Chrome you already have
 (`msedge` works too; `firefox` and `webkit` need
 `python -m playwright install firefox webkit` first):

@@ -112,7 +112,7 @@ def tab(browser, server):
 # browser still open.
 # Protects: the whole job works in this browser; downloads are the saved
 # files and hold no planted number; the page says what is still readable,
-# shows masked numbers only, asks nothing of any other address and has no
+# shows masked numbers only when the box is unticked, asks nothing of any other address and has no
 # Quit button; Ctrl+C stops it and leaves no uploaded copies or work folders.
 # A failure means the page doesn't work for people using this browser, or
 # leaves sensitive copies behind.
@@ -126,6 +126,7 @@ def test_scrub_download_and_stop(corpus, server, tab):
     tab.set_input_files("#picker", files)  # only the removed one is added again
     assert tab.locator("#chosen li").count() == len(files)
 
+    tab.uncheck("#show")
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results .status.ok").count() == len(files)
@@ -140,6 +141,8 @@ def test_scrub_download_and_stop(corpus, server, tab):
     folder = corpus.root / "downloaded"
     folder.mkdir()
     for n in range(links.count()):
+        # Switch to this file's tab so its download link is visible.
+        tab.click(f"#result-tab-{n + 1}")
         with tab.expect_download() as waiting:
             links.nth(n).click()
         saved = folder / waiting.value.suggested_filename
@@ -167,8 +170,11 @@ def test_scrub_download_and_stop(corpus, server, tab):
 def test_old_results_go_when_a_run_fails(corpus, server, tab):
     source = corpus.root / "listed.csv"
     source.write_text("Note\nAccount 87654321\n")
+    # A second file so the successful run creates tabs to clear later.
+    extra = corpus.root / "extra.csv"
+    extra.write_text("Note\nhello\n")
     for _ in range(2):
-        tab.set_input_files("#picker", source)
+        tab.set_input_files("#picker", [source, extra])
         tab.click("#scrub")
         tab.locator("#suspects td.num").first.wait_for(timeout=60_000)
         assert "likely account number" in tab.locator("#readable").inner_text()
@@ -178,6 +184,8 @@ def test_old_results_go_when_a_run_fails(corpus, server, tab):
         tab.locator("#run-error").wait_for()
         assert tab.locator("#readable").is_hidden() and tab.locator("#suspects td").count() == 0
         assert tab.locator("#results *").count() == 0 and tab.locator("#summary").inner_text() == ""
+        # Tabs from the successful run must be gone too.
+        assert tab.locator("#result-tabs").is_hidden()
         tab.unroute("**/api/clear*")
         tab.locator("#chosen button").first.click()
 
@@ -298,6 +306,49 @@ def test_settings_by_keyboard(corpus, server, tab):
     assert re.search(r"\*{3,}\d{3}", (corpus.out / "clients.csv").read_text(encoding="utf-8"))
 
 
+# Scenario: a CSV with one SSN repeated seven times then another SSN once;
+# both share their last four digits. Run as the page opens, then masked.
+# Protects: the results table has one row per distinct number (not one per
+# occurrence), numbers are in full until the box is unticked, the Times cell
+# counts how often each was replaced, masked look-alikes are labelled, and the "more places" detail expands correctly.
+# A failure means repeated replacements appear as separate rows, two
+# different numbers are merged into one row, or the detail expansion fails.
+def test_repeats_become_one_row(corpus, server, tab):
+    source = corpus.root / "repeats.csv"
+    rows = "\n".join(f"row{n},123-45-6789" for n in range(1, 8))
+    source.write_text(f"Name,SSN\n{rows}\nrow8,234-56-6789\n")
+    # The page opens with full numbers chosen, though settings.ini says masked.
+    assert tab.locator("#show").is_checked()
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert tab.locator("#results td.num:first-child").all_inner_texts() == ["123-45-6789", "234-56-6789"]
+    tab.uncheck("#show")
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    # "Done." is still there from the first run, so wait for what only this one has.
+    tab.locator("#results td", has_text="look-alike").first.wait_for(timeout=60_000)
+    # One header row plus two data rows (one per distinct SSN).
+    assert tab.locator("#results table tr").count() == 3
+    table_rows = tab.locator("#results table tr")
+    # First SSN replaced 7 times; second replaced once.  Times is column index 3.
+    assert table_rows.nth(1).locator("td").nth(3).inner_text() == "7"
+    assert table_rows.nth(2).locator("td").nth(3).inner_text() == "1"
+    # Both SSNs mask to the same visible digits; each is labelled as a look-alike.
+    for n in (1, 2):
+        cell_text = table_rows.nth(n).locator("td").first.inner_text()
+        assert "***-**-6789" in cell_text, n
+        assert "look-alike" in cell_text, n
+    # 7 occurrences, PLACES_SHOWN=5 shown directly, 2 in the detail.
+    summary = tab.locator("#results details summary")
+    assert summary.inner_text() == "2 more places"
+    summary.click()
+    # After expanding, the last of the seven rows (row 8 of the CSV) is visible.
+    assert "row 8, column B (SSN)" in table_rows.nth(1).inner_text()
+    # One file: no tab strip (tabs only appear for multi-file runs).
+    assert tab.locator("#result-tabs").is_hidden()
+
+
 # Scenario: the settings file gets a bad value while the page is open.
 # Protects: the Settings tab opens, names the bad value at its field, and
 # saving a good one repairs the file.
@@ -323,9 +374,10 @@ PAUSE = 450  # ms; the page ignores a second click in the list within 400
 
 
 def show_list(corpus, tab, text=LISTED):
-    """Scrub a file with four suspected numbers, so the page lists them."""
+    """Scrub a file with four suspected numbers, so the page lists them (masked)."""
     source = corpus.root / "listed.csv"
     source.write_text(text)
+    tab.uncheck("#show")
     tab.set_input_files("#picker", source)
     tab.click("#scrub")
     tab.locator(".suspects").wait_for(timeout=60_000)
@@ -484,6 +536,37 @@ def test_changed_file_adds_nothing_or_all(corpus, server, tab):
         assert "87654321" not in (corpus.out / "listed.csv").read_text()
 
 
+# Scenario: as the page opens, scrub two files with the same new account and
+# approve it on the Overview while another tab was open before.
+# Protects: the list is on the Overview with full numbers; Scrub again draws
+# the tabs afresh, for both files; what was done shows on every tab; the
+# files' notes no longer say "still readable".
+# A failure means numbers can't be approved in a run of several files, or a
+# file's tab still shows the earlier results.
+def test_approve_in_a_run_of_several_files(corpus, server, tab):
+    sources = [corpus.root / "one.csv", corpus.root / "two.csv"]
+    for source in sources:
+        source.write_text("Note\nAccount 87654321\n")
+    tab.set_input_files("#picker", sources)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert "1 still readable" in tab.locator("#result-tab-2").inner_text()
+    tab.click("#result-tab-1")
+    assert tab.locator(".suspects").is_hidden()
+    tab.click("#result-tab-0")
+    assert "one.csv" in row_of(tab, "87654321").inner_text()
+    row_of(tab, "87654321").locator("button", has_text="Approve").click()
+    tab.locator(".suspects button.primary").click()
+    tab.locator("#confirmed p", has_text="87654321 is").wait_for(timeout=60_000)
+    assert tab.locator("#result-tabs button").count() == 3
+    for number, source in enumerate(sources, 1):
+        tab.click(f"#result-tab-{number}")
+        assert tab.locator(f"#result-tab-{number} .tab-note").inner_text() == "1 replaced"
+        assert tab.locator("#confirmed").is_visible()
+        assert "87654321" not in (corpus.out / source.name).read_text()
+    assert tab.locator("#readable").is_hidden()
+
+
 # Scenario: the settings are still being saved when Scrub again is clicked.
 # Protects: nothing is sent yet, the page says why, the decision stays, and
 # the click works once the settings are saved.
@@ -514,3 +597,176 @@ def test_scrub_again_waits_for_the_settings(corpus, server, tab):
         if done.count():
             break
     done.wait_for(timeout=60_000)
+
+
+# Scenario: a CSV with an SSN, a text file, and a .docx that cannot be opened;
+# one file has a suspected number left in its scrubbed copy.
+# Protects: a tab per file appears; each tab's note says the right status;
+# clicking a tab shows only that file's section; the warning stays visible on
+# every tab; the arrow, Home and End keys move between tabs; the Settings tab
+# leaves the chosen file alone; the Overview lists problem files first, with
+# their messages, and opens and downloads files; a missing copy gives an error
+# beside its link; a one-file run after this one has no tabs.
+# A failure means a file's results can't be reached, or a tab hides the warning.
+def test_results_by_file(corpus, server, tab):
+    good_csv = corpus.root / "a.csv"
+    good_csv.write_text("Note\nSSN 123-45-6789\nAccount 87654321\n")
+    bad_docx = corpus.root / "bad.docx"
+    bad_docx.write_bytes(b"not a docx")
+    notes_txt = corpus.root / "notes.txt"
+    notes_txt.write_text("hello world\n")
+    tab.set_input_files("#picker", [good_csv, bad_docx, notes_txt])
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+
+    # Tab strip: Overview (tab-0), a.csv (tab-1), bad.docx (tab-2), notes.txt (tab-3).
+    assert tab.locator("#result-tabs").is_visible()
+    assert tab.locator("#result-tabs button").count() == 4
+    assert tab.locator("#result-tab-0").get_attribute("aria-selected") == "true"
+    assert "failed" in tab.locator("#result-tab-2").inner_text()
+    assert "skipped" in tab.locator("#result-tab-3").inner_text()
+
+    # a.csv's tab and its own page say that a number is still readable there.
+    assert tab.locator("#result-tab-1 .tab-note").inner_text() == "1 replaced \u00b7 1 still readable"
+    hint = tab.locator("#result-panel-1 > .hint").text_content()
+    assert hint == "1 suspected number still readable in this copy or its name; see the list on the Overview tab."
+
+    # The warning is visible from the start (a.csv has a readable number).
+    assert "STILL READABLE" in tab.locator("#readable").inner_text()
+
+    # The Overview's table: failed, then skipped, then the rest, though a.csv
+    # was added first. A file without a copy has no counts and no link.
+    rows = tab.locator("#files-overview tr")
+    cells = [rows.nth(n).locator("td").all_inner_texts() for n in range(1, rows.count())]
+    assert [row[0].split("\n")[0] for row in cells] == ["bad.docx", "notes.txt", "a.csv"]
+    assert [row[1].lower() for row in cells] == ["failed", "skipped", "ok"]
+    assert len(cells[0][0].split("\n")) > 1 and len(cells[1][0].split("\n")) > 1  # their messages
+    assert cells[0][2:] == cells[1][2:] == ["", "", "", "", ""]
+    assert cells[2][2:] == ["1", "0", "1", "0", "Download"]
+    # The columns count in two ways, and the page says so.
+    assert "Still readable counts each number once" in tab.locator("#files-overview .hint").first.inner_text()
+    assert "1 skipped" in tab.locator("#summary").inner_text()
+    assert "1 failed" in tab.locator("#summary").inner_text()
+    # A name opens that file's tab, not the tab at the row's place.
+    tab.locator("#files-overview button", has_text="a.csv").click()
+    assert tab.evaluate("document.activeElement.id") == "result-tab-1"
+    assert tab.locator("#result-panel-1").is_visible()
+    # Its download link works; with the copy gone, the error shows beside it.
+    tab.click("#result-tab-0")
+    link = tab.locator("#files-overview a")
+    with tab.expect_download() as waiting:
+        link.click()
+    waiting.value.save_as(corpus.root / "from-overview.csv")
+    assert (corpus.root / "from-overview.csv").read_bytes() == (corpus.out / "a.csv").read_bytes()
+    (corpus.out / "a.csv").unlink()
+    link.click()
+    tab.locator("#files-overview .error", has_text="Can't download this file").wait_for()
+    assert tab.url == server.url
+
+    all_panels = tab.locator("#overview, #results > section")
+    for tab_index in range(4):
+        tab.click(f"#result-tab-{tab_index}")
+        visible = sum(1 for i in range(all_panels.count())
+                      if all_panels.nth(i).is_visible())
+        assert visible == 1, f"tab {tab_index}: expected 1 visible panel, got {visible}"
+        assert tab.locator("#readable").is_visible()
+        assert "STILL READABLE" in tab.locator("#readable").inner_text()
+
+    # Keyboard: each key moves both the selection and the focus, and wraps.
+    tab.click("#result-tab-0")
+    for key, expected in (("ArrowDown", 1), ("End", 3), ("ArrowDown", 0), ("ArrowUp", 3), ("Home", 0)):
+        tab.keyboard.press(key)
+        assert tab.evaluate("document.activeElement.id") == f"result-tab-{expected}", key
+        assert tab.locator("#result-tabs [aria-selected=true]").get_attribute("id") == f"result-tab-{expected}", key
+
+    # A trip to Settings and back leaves the same file selected.
+    tab.click("#result-tab-2")
+    tab.click("#tab-settings")
+    assert tab.locator("#panel-scrub").is_hidden()
+    tab.click("#tab-scrub")
+    assert tab.locator("#result-tab-2").get_attribute("aria-selected") == "true"
+    assert tab.locator("#result-panel-2").is_visible() and tab.locator("#overview").is_hidden()
+
+    # A one-file run afterwards must not show tabs.
+    # After a successful run chosen is already cleared by the page.
+    single = corpus.root / "solo.csv"
+    single.write_text("Note\nhello\n")
+    tab.set_input_files("#picker", single)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert tab.locator("#result-tabs").is_hidden()
+
+
+# Scenario: 500 files are returned from the server; one file name is an XSS
+# payload, two files have equal masked names, one has a very long name, and
+# the last failed.
+# Protects: 500 tabs appear without breaking layout; XSS names are shown as
+# text, not HTML; equal names get a "(file N)" suffix; the tab list is
+# scrollable within the viewport; the End key reaches the last tab, with the
+# warning still in view.
+# A failure means a large run can't be read, or a file name can run code.
+def test_many_files_stay_usable(corpus, server, tab):
+    tab.set_viewport_size({"width": 1200, "height": 800})
+    # Build a fake 500-file result without uploading real files.
+    names = ["<img src=x onerror=alert(1)>.csv",
+             "Stmt *****321.csv", "Stmt *****321.csv"] + \
+            ["n" * 196 + ".csv"] + [f"file{i}.csv" for i in range(4, 499)] + \
+            ["failed_file.csv"]
+    statuses = ["ok"] * 499 + ["failed"]
+    files = [{"name": n, "status": s, "message": "read error" if s == "failed" else "",
+              "replacements": [], "warnings": [], "download": None, "readable": 0}
+             for n, s in zip(names, statuses)]
+    files[250]["warnings"] = ["check this one"]
+    result = {
+        "exit_code": 0, "error": None, "files": files,
+        "readable_note": "WARNING: test", "suspects": {"likely": {"total": 0, "items": []},
+                                          "possible_ssn": {"total": 0, "items": []},
+                                          "unsure": {"total": 0, "items": []}},
+        "denied": [], "confirmed": None,
+        "output_folder": "/tmp/out", "show_originals": False, "run": "fake-run",
+    }
+    tab.route("**/api/run*", lambda route: route.fulfill(json=result))
+    # Upload a single real file to satisfy the upload step.
+    single = corpus.root / "tiny.txt"
+    single.write_text("hello\n")
+    tab.set_input_files("#picker", single)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+
+    # 500 files → 501 tabs (Overview + 500 files).
+    assert tab.locator("#result-tabs button").count() == 501
+    # The Overview lists them all: the failed file, the one with a warning, the
+    # rest in the run's order.
+    listed = tab.locator("#files-overview button").all_inner_texts()
+    assert len(listed) == 500
+    assert listed[:3] == ["failed_file.csv", "file250.csv", names[0]]
+    assert "1 file with warnings" in tab.locator("#summary").inner_text()
+    # XSS name shown as text: no img element injected; the payload appears as
+    # literal characters in the tab text (angle brackets visible, not parsed).
+    assert tab.locator("#result-view img").count() == 0
+    assert "onerror" in tab.locator("#result-tab-1").inner_text()
+    # Equal masked names get a disambiguation suffix.
+    assert "(file 2)" in tab.locator("#result-tab-2").inner_text()
+    assert "(file 3)" in tab.locator("#result-tab-3").inner_text()
+    # Last file's tab says "failed".
+    assert "failed" in tab.locator("#result-tab-500").inner_text()
+
+    # The tab list fits within the viewport height.
+    list_box = tab.locator("#result-tabs").bounding_box()
+    assert list_box["height"] <= tab.viewport_size["height"]
+
+    # End key from the first tab moves focus to the last tab.
+    tab.click("#result-tab-0")
+    tab.locator("#result-tab-0").press("End")
+    assert tab.locator("#result-tab-500").get_attribute("aria-selected") == "true"
+    # The whole last tab is in view, and so is the warning above the list.
+    vp = tab.viewport_size
+    for name in ("#result-tab-500", "#readable"):
+        box = tab.locator(name).bounding_box()
+        assert box["y"] >= 0 and box["y"] + box["height"] <= vp["height"], name
+
+    # No horizontal scroll at 1200px.
+    assert tab.evaluate(
+        "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
+    )
+    tab.unroute("**/api/run*")

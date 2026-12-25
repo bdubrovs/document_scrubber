@@ -27,7 +27,10 @@ import pytest
 
 from scrubber import run as run_module
 from scrubber import ui
+from scrubber.handlers import FileResult
+from scrubber.report import FileReport
 from scrubber.run import RunResult
+from scrubber.scrub import Replacement
 from scrubber.suspects import Sighting, collect_suspects
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
@@ -293,14 +296,16 @@ def test_upload_and_run(page):
     # In the private temp folder, never in the (maybe shared) output folder.
     assert upload_folder.parent == Path(tempfile.gettempdir())
     assert upload_folder.name.startswith(ui.UPLOAD_PREFIX) and not page.out.exists()
-    status, data = page.run()
+    status, data = page.run(show_originals=False)
     assert status == 200 and data["exit_code"] == 3
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
     assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX"]
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
-    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
+    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download", "readable"}
+    assert csv_result["readable"] == 2
+    assert files["notes.txt"]["readable"] == 0
     assert data["suspects"]["unsure"] == {"total": 1, "items": [
         {"number": "*****432", "why": "long number with no label", "more_places": 0,
          "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}],
@@ -344,7 +349,7 @@ def test_suspects_in_results(page):
             page.upload(name, text.encode())
         return page.run(**options)[1]
 
-    data = run()
+    data = run(show_originals=False)
     assert data["readable_note"] == ("WARNING: 1 likely account number and 1 possible SSN are "
                                      "STILL READABLE in the scrubbed copies.")
     where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
@@ -366,7 +371,8 @@ def test_suspects_in_results(page):
 
 
 # Scenario: suspected numbers in the names of a scrubbed, a failed and a
-# skipped file, one of them also in a column header, written with a dash.
+# skipped file, one of them also in a column header, written with a dash;
+# run with originals masked.
 # Protects: no answer holds a full number in any form, and the download still
 # has the output's real name.
 # A failure means the browser gets account numbers through names or places, or
@@ -375,7 +381,7 @@ def test_names_masked_in_results(page):
     page.upload("Ref_99887766.csv", b"Ref 9988-7766\nref 0099887766\n")
     page.upload("Account ab7654321.docx", b"not a Word file")
     page.upload("55443322.txt", b"x")
-    _, data = page.run()
+    _, data = page.run(show_originals=False)
     assert [(f["name"], f["status"]) for f in data["files"]] == [
         ("Ref_*****766.csv", "ok"), ("Account ******321.docx", "failed"), ("*****322.txt", "skipped")]
     for number in ("99887766", "7654321", "55443322"):
@@ -400,6 +406,105 @@ def test_suspects_limited_with_total():
     assert empty["suspects"] == {g: {"total": 0, "items": []} for g in ("likely", "possible_ssn", "unsure")}
 
 
+# Scenario: six replacements where two SSNs share their last four digits,
+# two accounts share their last three digits, and one SSN appears in two
+# different formats; show_originals changes grouping for the two-format SSN.
+# Protects: the row numbers group truly equal numbers together and keep
+# look-alikes (same visible digits, different actual numbers) separate;
+# no full number appears in the JSON output.
+# A failure means the page merges different numbers or splits the same one,
+# or a full account number reaches the browser in a row-number key.
+def test_rows_tell_numbers_apart():
+    records = [
+        Replacement(kind="ssn",     original="123-45-6789", replacement="XXX-XX-XXXX", location="r1"),
+        Replacement(kind="ssn",     original="234-56-6789", replacement="XXX-XX-XXXX", location="r2"),
+        Replacement(kind="ssn",     original="123456789",   replacement="XXX-XX-XXXX", location="r3"),
+        Replacement(kind="account", original="11122345",    replacement="*****345",    location="r4"),
+        Replacement(kind="account", original="99922345",    replacement="*****345",    location="r5"),
+        Replacement(kind="account", original="11122345",    replacement="*****345",    location="r6"),
+    ]
+    report = FileReport("a.csv", FileResult(replacements=records))
+    result = RunResult(0, reports=[report], outputs=[None])
+
+    # Masked: records 0 and 2 are the same SSN (123456789 == 123-45-6789 once
+    # digits-only-zfill(9) normalises them); records 3 and 5 are the same
+    # account; records 1 and 4 are look-alikes that must stay separate.
+    rows_masked = [r["row"] for r in
+                   ui.result_json(result, False, Path("out"))["files"][0]["replacements"]]
+    assert rows_masked == [0, 1, 0, 2, 3, 2]
+
+    # With originals shown: 123-45-6789 and 123456789 look different on screen
+    # (the shown_original differs), so they get separate rows.
+    rows_shown = [r["row"] for r in
+                  ui.result_json(result, True, Path("out"))["files"][0]["replacements"]]
+    assert rows_shown == [0, 1, 2, 3, 4, 3]
+
+    # Neither the full SSN nor any account number appears in the JSON output.
+    dumped = json.dumps(ui.result_json(result, False, Path("out")))
+    for number in ("123-45-6789", "123456789", "234-56-6789", "234566789", "11122345", "99922345"):
+        assert number not in dumped, number
+
+
+# Scenario: three files run together — one with two suspected accounts
+# (one repeated), one clean, one skipped — checking per-file readable counts.
+# Protects: a repeated suspect counts once; a skipped file always has 0.
+# A failure means the overview shows the wrong count for a file.
+def test_readable_count_per_file(page):
+    page.upload("a.csv", b"Note\nAccount 87654321\nAccount 87654321\nref 99887766\n")
+    page.upload("b.csv", b"Note\nhello\n")
+    page.upload("55443322.txt", b"x")
+    _, data = page.run()
+    files = {f["name"]: f for f in data["files"]}
+    # a.csv has two distinct suspected accounts (87654321 appears twice but
+    # counts once; 99887766 is a second one); both reach the run-wide list.
+    assert files["a.csv"]["readable"] == 2
+    # b.csv produces no suspects.
+    assert files["b.csv"]["readable"] == 0
+    # skipped files have no scrubbed copy, so readable stays 0.
+    skipped = [f for f in data["files"] if f["status"] == "skipped"]
+    assert len(skipped) == 1 and skipped[0]["readable"] == 0
+
+
+# Scenario: a run with one file that has a suspected number left readable
+# and a second file that fails to process entirely.
+# Protects: a failed file always gets readable=0 because it has no scrubbed
+# copy in which a number could be readable.
+# A failure means the overview might show a non-zero readable count for a
+# file the scrubber could not open.
+def test_failed_file_has_zero_readable(page):
+    page.upload("a.csv", b"Note\nAccount 87654321\n")
+    page.upload("bad.docx", b"not a Word file")
+    _, data = page.run()
+    files = {f["name"]: f for f in data["files"]}
+    # a.csv's suspected number reaches the run-wide list → readable is 1.
+    assert files["a.csv"]["readable"] > 0
+    # bad.docx failed: no copy produced, so readable must stay at the default 0.
+    assert files["bad.docx"]["status"] == "failed"
+    assert files["bad.docx"]["readable"] == 0
+
+
+# Scenario: runs that don't say whether to show originals, with settings.ini
+# saying no and then yes, and one that asks for masked numbers.
+# Protects: the page shows full numbers unless a run asks for masked ones; the
+# setting is only for the command line.
+# A failure means the page covers up digits the user needs to recognise an
+# account, or shows them after the user chose to mask them.
+def test_full_numbers_by_default(page):
+    text = page.settings.read_text()
+    for setting, options, original, suspect in (
+            ("no", {}, "123-45-6789", "44556677"),
+            ("yes", {}, "123-45-6789", "44556677"),
+            ("yes", {"show_originals": False}, "***-**-6789", "*****677")):
+        page.settings.write_text(f"{text}\n[report]\nshow_originals = {setting}\n")
+        page.new_batch()
+        page.upload("clients.csv", CSV)
+        status, data = page.run(**options)
+        assert status == 200, data
+        assert data["show_originals"] is not (options.get("show_originals") is False)
+        assert data["files"][0]["replacements"][0]["original"] == original
+        assert data["suspects"]["likely"]["items"][0]["number"] == suspect
+
+
 # Scenario: this run's options: last-3-digits mode and show originals.
 # Protects: the page's choices override settings.ini for that run only.
 # A failure means the page's options are ignored.
@@ -409,7 +514,7 @@ def test_run_options(page):
     assert status == 200 and data["show_originals"] is True
     first = data["files"][0]["replacements"]
     assert first[1] == {"location": "row 2, column C (Account Number)", "kind": "account",
-                        "original": "000012345", "replacement": "******345"}
+                        "original": "000012345", "replacement": "******345", "row": 1}
     assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # a run never adds rows
 
 
@@ -1180,7 +1285,11 @@ FULL = ("44556677", "234567890", "234-56-7890", "99887766")
 
 
 def scrub(page, files=None, **options):
-    """Send the files and scrub them, like the Scrub button; return the results."""
+    """Send the files and scrub them, like the Scrub button; return the results.
+
+    Numbers are masked unless the test asks for full ones.
+    """
+    options.setdefault("show_originals", False)
     page.new_batch()
     for name, data in (files or SUSPECT_FILES).items():
         page.upload(name, data)
@@ -1317,15 +1426,35 @@ def test_confirm_answers_are_masked(page):
     assert not any(number in repr(page.app.last) for number in FULL)
 
 
-# Scenario: the list was made with "show original numbers" on.
-# Protects: scrubbing again keeps that choice, so the person still sees which
-# number is which.
-# A failure means the numbers are masked again after the first click.
-def test_confirm_keeps_show_originals(page):
-    scrub(page, show_originals=True)
+# Scenario: the list was made with "show original numbers" on, then with it
+# off, while the settings file says the opposite.
+# Protects: scrubbing again keeps the checkbox's choice, whatever the settings
+# file says, which is for the command line.
+# A failure means the numbers are masked after the first click, or shown in
+# full to someone who chose to hide them.
+@pytest.mark.parametrize("show, setting, number", [(True, "no", "44556677"), (False, "yes", "*****677")])
+def test_confirm_keeps_show_originals(page, show, setting, number):
+    with open(page.settings, "a") as handle:
+        handle.write(f"\n[report]\nshow_originals = {setting}\n")
+    scrub(page, show_originals=show)
     _, data = page.confirm(accounts=[ACCOUNT])
-    assert data["show_originals"] is True
-    assert data["confirmed"]["accounts"] == [{"number": "44556677", "id": "ACCT4"}]
+    assert data["show_originals"] is show
+    assert data["confirmed"]["accounts"] == [{"number": number, "id": "ACCT4"}]
+
+
+# Scenario: one listed number is approved and another denied.
+# Protects: the file's own "still readable" count leaves out both, like the
+# warning above the results.
+# A failure means a file's tab still warns about a number the person denied.
+def test_confirm_readable_count_leaves_out_denied(page):
+    before = scrub(page)["files"]
+    _, data = page.confirm(accounts=[ACCOUNT], denied=[data_pick(page, "99887766")])
+    assert sum(f["readable"] for f in data["files"]) == sum(f["readable"] for f in before) - 2
+
+
+def data_pick(page, number):
+    """The position of this number in the latest list."""
+    return [s.number for s in page.app.last.suspects].index(number)
 
 
 # Scenario: a request that can't be right: unknown positions, nothing

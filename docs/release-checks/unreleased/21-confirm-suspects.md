@@ -11,6 +11,7 @@ resolves: [RC-19-06]
 - **Approved SSN in every format:** one made-up number in several layouts, in a CSV and its file name, a workbook, a Word file (split over runs, and in a workbook inside it) and a PDF. All were readable before and gone after, in both modes. A phone and an amount beside them stayed.
 - **The tests can fail:** the code was broken on purpose in 21 ways, 12 in the server and 9 in the page and whole program. A test failed each time.
 - **The page:** looked at in Chrome, wide and as narrow as a phone.
+- **Together with PRs 20 and 22 (the merge of dev):** the full suite passes on macOS with 99% coverage, and the 18 browser tests pass in Chrome. They cover approving in a run of several files. Scrub again keeps the checkbox's choice of full or masked numbers, and a file's "still readable" count leaves out denied numbers.
 
 ## Check before merge to main
 - [ ] **RC-21-01** · verify: manual · areas: dictionary
@@ -36,11 +37,11 @@ resolves: [RC-19-06]
 - [ ] **RC-21-06** · verify: manual · areas: file names
   **What:** the earlier copy with the number in its name is pointed out.
   **How:** scrub a file named with a new account number, approve it and scrub again.
-  **Expected:** the page names the earlier copy, masked. The new copy's name holds the ID.
+  **Expected:** the page names the earlier copy. The new copy's name holds the ID.
 - [ ] **RC-21-07** · verify: manual · areas: page
   **What:** the list is quick to read on real statements.
   **How:** scrub copies of a few real statements and decide about every number.
-  **Expected:** each number is easy to recognise from its last digits and place, and it is clear what each button will do.
+  **Expected:** each number is easy to recognise from the number and its place, also with **Show original numbers in the results** unticked, and it is clear what each button will do.
 - [ ] **RC-21-08** · verify: manual · areas: page, accessibility
   **What:** the buttons work with a screen reader.
   **How:** go through the list with VoiceOver or Narrator.

@@ -3,8 +3,9 @@
 
   Flow: load settings -> user picks files -> Scrub: check sizes against the
   server's limits, start a batch (the server returns its ID), upload each
-  file with that ID, ask for a run with the ID -> show the results: a warning
-  and one list of suspected numbers still readable, then each file.
+  file with that ID, ask for a run with the ID -> show the results: a warning,
+  then the Overview (a table of the files, then the suspected numbers), then
+  one tab per file; a single file has no tabs.
 
   In that list the person approves, changes or denies each number. Nothing is
   sent until Scrub again: it uploads the same files as a new batch, then sends
@@ -32,6 +33,7 @@ let loading = 0;      // settings requests still waiting for their answer
 let limits = null;    // the server's upload limits, from /api/settings
 let lastFiles = [];   // the files of the results shown, to scrub them again
 let lastDecision = -Infinity;  // when a button in the list was last clicked, see tooSoon()
+let resultTabs = [];  // [{tab, panel}], Overview first; empty when the run had one file
 
 // ---------------------------------------------------------------- helpers
 function el(tag, text, className) {
@@ -86,7 +88,6 @@ async function loadSettings() {
     $("s-output").textContent = s.output_folder;
     $("s-file").textContent = s.settings_file;
     document.querySelector(`input[name="mode"][value="${s.mode}"]`).checked = true;
-    $("show").checked = s.show_originals;
     limits = s.limits;
     $("supported").textContent = `Supported: ${s.supported.join(", ")}. Up to ${limits.files} files, ` +
       `${megabytes(limits.file_bytes)} each, ${megabytes(limits.run_bytes)} in all.`;
@@ -213,8 +214,17 @@ function clearResults() {
   $("results-section").hidden = true;
   $("run-error").hidden = true;
   $("readable").hidden = true;
-  for (const id of ["confirmed", "suspects", "results", "summary"]) $(id).replaceChildren();
+  for (const id of ["confirmed", "files-overview", "suspects", "results", "summary", "result-tabs"]) $(id).replaceChildren();
   $("progress").textContent = "";
+  // Reset the tab state so a one-file run after a multi-file run looks right.
+  resultTabs = [];
+  $("result-tabs").hidden = true;
+  $("result-view").classList.remove("tabbed");
+  // Remove ARIA attributes added by setUpResultTabs; overview becomes a plain div.
+  $("overview").hidden = false;
+  $("overview").removeAttribute("role");
+  $("overview").removeAttribute("aria-labelledby");
+  $("overview").removeAttribute("tabindex");
 }
 
 function showResults(result) {
@@ -229,22 +239,30 @@ function showResults(result) {
     $("summary").textContent = "Nothing was written.";
     return;
   }
-  let ssn = 0, accounts = 0, failed = 0, skipped = 0;
-  for (const file of result.files) {
+  const tabbed = result.files.length > 1;
+  const names = resultNames(result.files);
+  let ssn = 0, accounts = 0, failed = 0, skipped = 0, warned = 0;
+  result.files.forEach((file, index) => {
     for (const r of file.replacements) (r.kind === "ssn" ? ssn++ : accounts++);
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
-    box.append(renderFile(file, result.run));
-  }
+    if (file.warnings.length) warned++;
+    box.append(renderFile(file, result.run, names[index], tabbed));
+  });
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
   if (skipped) parts.push(`${skipped} skipped`);
   if (failed) parts.push(`${failed} failed`);
+  if (warned) parts.push(`${plural(warned, "file")} with warnings`);
   const summary = $("summary");
   summary.replaceChildren(el("span", parts.join(" · ") + ". "));
   summary.append(el("span", `Saved in ${result.output_folder}.`));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
   if (result.confirmed) showConfirmed(result.confirmed);
   renderSuspects(result);
+  if (tabbed) {
+    renderOverview(result.files, names, result.run);
+    setUpResultTabs(result.files, names);
+  }
 }
 
 // The groups of suspected numbers, in the order they are shown.
@@ -388,7 +406,7 @@ function placeText(place, oneFile) {
   return oneFile ? place.where : `${place.file}: ${place.where}`;
 }
 
-// One row of the list: the masked number, its type and one place. Why it is
+// One row of the list: the number, its type and one place. Why it is
 // listed and its other places are folded away.
 function suspectRow(item, group, oneFile, decision) {
   const row = el("tr");
@@ -471,43 +489,128 @@ function showConfirmed(confirmed) {
   }
 }
 
-// run: the run's ID; download links name it, so they stop working (404)
-// after a newer run instead of fetching another run's file.
-function renderFile(file, run) {
+// How many places are shown directly; the rest open with a click.
+const PLACES_SHOWN = 5;
+
+// Build a table cell listing every place a repeated replacement was found.
+// places is a Map of location string to how many times it appeared there.
+function placesCell(places) {
+  const td = el("td");
+  const all = [];
+  for (const [where, times] of places) {
+    all.push(times > 1 ? `${where} (${times} times)` : where);
+  }
+  const shown = all.slice(0, PLACES_SHOWN);
+  const rest = all.slice(PLACES_SHOWN);
+  td.append(shown.join("; "));
+  if (rest.length) {
+    const details = el("details");
+    const summary = el("summary", plural(rest.length, "more place"));
+    details.append(summary, el("div", rest.join("; ")));
+    td.append(details);
+  }
+  return td;
+}
+
+// Build the replacements table with one row per distinct number.
+// Groups replacements by r.row (the server's row number), so a number
+// replaced many times becomes one table row with a count and its places.
+function renderReplacements(replacements) {
+  // Group by row number, keeping the order of first appearance.
+  const groups = new Map();
+  for (const r of replacements) {
+    if (!groups.has(r.row)) {
+      groups.set(r.row, { first: r, times: 0, places: new Map() });
+    }
+    const g = groups.get(r.row);
+    g.times++;
+    g.places.set(r.location, (g.places.get(r.location) || 0) + 1);
+  }
+
+  // Find look-alikes: groups that share [kind, original, replacement].
+  // Two different numbers can mask to the same visible digits, so we label
+  // each group with its position among groups that look the same.
+  const lookAlikeMap = new Map();
+  for (const g of groups.values()) {
+    const key = JSON.stringify([g.first.kind, g.first.original, g.first.replacement]);
+    if (!lookAlikeMap.has(key)) lookAlikeMap.set(key, []);
+    lookAlikeMap.get(key).push(g);
+  }
+
+  const table = el("table");
+  const header = el("tr");
+  ["Original", "Replaced with", "Type", "Times", "Where"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+
+  for (const g of groups.values()) {
+    const { first, times, places } = g;
+    const row = el("tr");
+    const origCell = el("td", first.original, "num");
+    const key = JSON.stringify([first.kind, first.original, first.replacement]);
+    const siblings = lookAlikeMap.get(key);
+    if (siblings.length > 1) {
+      const i = siblings.indexOf(g) + 1;
+      origCell.append(el("span", ` look-alike ${i} of ${siblings.length}`, "hint"));
+    }
+    row.append(
+      origCell,
+      el("td", first.replacement, "num"),
+      el("td", first.kind === "ssn" ? "SSN" : "account"),
+      el("td", String(times)),
+      placesCell(places)
+    );
+    table.append(row);
+  }
+
+  const div = el("div", null, "wide");
+  div.append(table);
+  if ([...lookAlikeMap.values()].some((v) => v.length > 1)) {
+    div.append(el("p", "Look-alikes are different numbers whose visible digits are the same.", "hint"));
+  }
+  return div;
+}
+
+// The line with a file's download link, and the hidden line under it that says
+// why a download failed. run: the run's ID, which the link names, so that it
+// stops working (404) after a newer run instead of fetching another run's file.
+// label: what a screen reader says instead of text, when text needs context.
+function downloadLink(file, run, text, label) {
+  const link = el("a", text);
+  if (label) link.setAttribute("aria-label", label);
+  link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
+  // No "download" name here: file.name may be masked, and an empty one made
+  // the WebKit test build on Windows save the file as "0" (not seen in
+  // Safari itself). The server sends it as an attachment, with its real
+  // name, so the page stays open.
+  const line = el("p");
+  const problem = el("p", null, "error");
+  problem.hidden = true;
+  problem.setAttribute("role", "alert");
+  link.addEventListener("click", (event) => checkDownload(event, link, problem));
+  line.append(link);
+  return [line, problem];
+}
+
+// One file's results: status, message, download, replacements and warnings.
+// run: the run's ID, for the download link. name: the file's name as
+// resultNames() gives it. tabbed: whether this run has tabs, so the hint can
+// say where the list of suspected numbers is.
+function renderFile(file, run, name, tabbed) {
   const section = el("section", null, "file");
   const head = el("div", null, "file-head");
-  head.append(el("h3", file.name), el("span", file.status, `status ${file.status}`));
+  head.append(el("h3", name), el("span", file.status, `status ${file.status}`));
   section.append(head);
   if (file.message) section.append(el("p", file.message));
-  if (file.download !== null) {
-    const link = el("a", "Download scrubbed copy");
-    link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
-    // No "download" name here: file.name may be masked, and an empty one made
-    // the WebKit test build on Windows save the file as "0" (not seen in
-    // Safari itself). The server sends it as an attachment, with its real
-    // name, so the page stays open.
-    const line = el("p");
-    const problem = el("p", null, "error");
-    problem.hidden = true;
-    problem.setAttribute("role", "alert");
-    link.addEventListener("click", (event) => checkDownload(event, link, problem));
-    line.append(link);
-    section.append(line, problem);
+  if (file.download !== null) section.append(...downloadLink(file, run, "Download scrubbed copy"));
+  // Tell the user how many numbers are still readable and where to find the list.
+  if (file.readable > 0) {
+    section.append(el("p",
+      `${plural(file.readable, "suspected number")} still readable in this copy or its name; ` +
+      `see the list ${tabbed ? "on the Overview tab" : "above"}.`,
+      "hint"));
   }
   if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
-  if (file.replacements.length) {
-    const table = el("table");
-    const header = el("tr");
-    ["Where", "Type", "Original", "Replaced with"].forEach((h) => header.append(el("th", h)));
-    table.append(header);
-    for (const r of file.replacements) {
-      const row = el("tr");
-      row.append(el("td", r.location), el("td", r.kind === "ssn" ? "SSN" : "account"),
-                 el("td", r.original, "num"), el("td", r.replacement, "num"));
-      table.append(row);
-    }
-    section.append(table);
-  }
+  if (file.replacements.length) section.append(renderReplacements(file.replacements));
   if (file.warnings.length) {
     const list = el("ul", null, "warnings");
     file.warnings.forEach((w) => list.append(el("li", w)));
@@ -533,6 +636,149 @@ async function checkDownload(event, link, problem) {
     problem.textContent = `Can't download this file: ${error.message}.`;
     problem.hidden = false;
   }
+}
+
+// --------------------------------------------------------------- result tabs
+// Return display names for the files. When masking makes two names equal,
+// every copy gets " (file N)" appended so the user can tell them apart.
+function resultNames(files) {
+  const count = new Map();
+  for (const f of files) count.set(f.name, (count.get(f.name) || 0) + 1);
+  return files.map((f, i) => count.get(f.name) > 1 ? `${f.name} (file ${i + 1})` : f.name);
+}
+
+// Return the second line shown on a file's tab: status word or counts.
+function tabNote(file) {
+  if (file.status === "failed") return "failed";
+  if (file.status === "skipped") return "skipped";
+  const parts = [`${file.replacements.length} replaced`];
+  if (file.warnings.length > 0) parts.push(plural(file.warnings.length, "warning"));
+  if (file.readable > 0) parts.push(`${file.readable} still readable`);
+  return parts.join(" \u00b7 ");
+}
+
+// Where a file goes in the Overview's table: failed files first, then skipped
+// ones, then those with warnings, then the rest.
+function problemRank(file) {
+  if (file.status === "failed") return 0;
+  if (file.status === "skipped") return 1;
+  return file.warnings.length ? 2 : 3;
+}
+
+// The Overview's table: one row per file, problem files first, so nobody has
+// to open every tab to find them. A file's name opens its tab.
+function renderOverview(files, names, run) {
+  const table = el("table");
+  const header = el("tr");
+  ["File", "Status", "SSNs", "Accounts", "Still readable", "Warnings", "Copy"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+  // index is the file's place in the run, which its tab goes by. The sort is
+  // stable: files of one rank keep the run's order.
+  const order = files.map((file, index) => ({ file, index }))
+    .sort((a, b) => problemRank(a.file) - problemRank(b.file));
+  for (const { file, index } of order) {
+    const open = el("button", names[index], "link");
+    open.type = "button";
+    open.addEventListener("click", () => showResult(index + 1, true));
+    const nameCell = el("td");
+    nameCell.append(open);
+    if (file.message) nameCell.append(el("div", file.message, "hint"));
+    const statusCell = el("td");
+    statusCell.append(el("span", file.status, `status ${file.status}`));
+    // Every replacement counts, also repeats that share a row on the file's
+    // tab. Files without a scrubbed copy have nothing to count.
+    const ssns = file.replacements.filter((r) => r.kind === "ssn").length;
+    const counts = [ssns, file.replacements.length - ssns, file.readable, file.warnings.length];
+    const copyCell = el("td");
+    if (file.download !== null) {
+      copyCell.append(...downloadLink(file, run, "Download", `Download scrubbed copy of ${names[index]}`));
+    }
+    const row = el("tr");
+    row.append(nameCell, statusCell, ...counts.map((n) => el("td", file.status === "ok" ? String(n) : "")), copyCell);
+    table.append(row);
+  }
+  // A long table scrolls in its own box, which the keyboard can reach.
+  const box = el("div", null, "files-list");
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Files in this run");
+  box.tabIndex = 0;
+  box.append(table);
+  // The columns count in two ways, so say which.
+  $("files-overview").append(el("h3", "Files"),
+    el("p", "SSNs and Accounts count every replacement. Still readable counts each number once.", "hint"), box);
+}
+
+// Build the vertical tab list. Panels are the Overview and each file section.
+function setUpResultTabs(files, names) {
+  const list = $("result-tabs");
+  const panelEls = [$("overview"), ...$("results").children];
+
+  for (let n = 0; n < panelEls.length; n++) {
+    const panel = panelEls[n];
+    const isOverview = (n === 0);
+    const label = isOverview ? "Overview" : names[n - 1];
+    const file = isOverview ? null : files[n - 1];
+
+    // Give every panel its id and ARIA panel role.
+    if (!isOverview) panel.id = `result-panel-${n}`;
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", `result-tab-${n}`);
+    panel.tabIndex = 0;
+
+    // Build the tab button.
+    const tab = el("button");
+    tab.type = "button";
+    tab.setAttribute("role", "tab");
+    tab.id = `result-tab-${n}`;
+    tab.setAttribute("aria-controls", panel.id);
+    tab.setAttribute("title", label);
+    tab.append(el("span", label, "tab-name"));
+
+    if (file) {
+      const noteClass = "tab-note" + (file.status === "failed" ? " failed" :
+                                      file.status === "skipped" ? " skipped" :
+                                      file.warnings.length ? " warned" : "");
+      tab.append(el("span", tabNote(file), noteClass));
+    }
+
+    // Click: show this panel.
+    tab.addEventListener("click", () => showResult(n));
+    // Arrow keys move between tabs; Home/End jump to the ends.
+    tab.addEventListener("keydown", (event) => {
+      const total = resultTabs.length;
+      let next = n;
+      if (event.key === "ArrowDown") next = (n + 1) % total;
+      else if (event.key === "ArrowUp") next = (n - 1 + total) % total;
+      else if (event.key === "Home") next = 0;
+      else if (event.key === "End") next = total - 1;
+      else return;
+      event.preventDefault();
+      showResult(next, true);
+    });
+
+    list.append(tab);
+    resultTabs.push({ tab, panel });
+  }
+
+  list.hidden = false;
+  $("result-view").classList.add("tabbed");
+  showResult(0);
+}
+
+// Update the tab strip and show the chosen panel.
+function showResult(index, focus = false) {
+  for (let i = 0; i < resultTabs.length; i++) {
+    const { tab, panel } = resultTabs[i];
+    const selected = (i === index);
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    panel.hidden = !selected;
+  }
+  if (focus) resultTabs[index].tab.focus();
+  // If the user has scrolled down through a long file, bring the warning (or
+  // the top of the result area) back into view when they switch tabs.
+  const top = $("readable").hidden ? $("result-view") : $("readable");
+  if (top.getBoundingClientRect().top < 0) top.scrollIntoView();
 }
 
 // ------------------------------------------------------------------- tabs
@@ -596,8 +842,8 @@ const FIELDS = [
   { section: "ssn", key: "keywords", label: "SSN words", kind: "list",
     help: "Words that mark a plain 9-digit number as an SSN, separated by commas." },
   { group: "Results" },
-  { section: "report", key: "show_originals", label: "Show full original numbers in results", kind: "yesno",
-    help: "Masked otherwise. The default for each run; you can still change it on the Scrub tab." },
+  { section: "report", key: "show_originals", label: "Show full original numbers in the command line's report", kind: "yesno",
+    help: "Masked otherwise. On this page, use the checkbox on the Scrub tab instead." },
   { section: "report", key: "review_numbers", label: "Also list long numbers with no label", kind: "yesno" },
 ];
 const YES = ["yes", "true", "on", "1"];

@@ -19,10 +19,12 @@ DATA FLOW
        share). run_scrub() scrubs exactly the files of that batch into the
        output folder, then the copies are deleted. Your original files are
        never touched at all.
-    4. The page shows a warning and one list of the suspected numbers still
-       readable in the copies, then each file's replacements, warnings and
-       failures (numbers masked unless "show originals"), and offers each
-       output for download (GET /api/download/<run ID>/<n>).
+    4. The page shows a warning above everything else, so it is there on
+       every tab. Then come the Overview, with one list of the suspected
+       numbers still readable in the copies, and a tab per file with its
+       replacements, warnings and failures (numbers in full unless
+       "show originals" is unticked). A run of one file has no tabs. Each
+       output is offered for download (GET /api/download/<run ID>/<n>).
     5. When the person approves or denies suspected numbers, the page sends
        the files again as a new batch and then its choices (POST
        /api/confirm). Approved accounts are added to the dictionary
@@ -68,10 +70,19 @@ KEY RULES (security)
     * Request lines are not logged (they carry the secret), and unexpected
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
-    * Suspected numbers reach the page masked, like replaced ones. The key
-      they are matched by is the full number, so it is never sent. File
-      names, places and messages have them masked too (report.shown_text), so
-      a download is named by the server, not by the page.
+    * The page shows numbers in FULL unless you untick "show originals", so
+      you can recognise them. They travel only between this program and your
+      browser, both on this computer; the scrubbed copies are what must hold
+      no original. The settings file's show_originals has no say here: it is
+      for the command line's report.
+    * Unticked, replaced and suspected numbers reach the page masked, and the
+      full number they are matched by is never sent. File names, places and
+      messages have them masked too (report.shown_text), so a download is
+      named by the server, not by the page.
+    * Replaced numbers come with a row number (0, 1, 2, ...) that says
+      which entries belong in one row of the page's table. Only the same
+      number gets the same row, so masked look-alikes (different numbers
+      whose visible digits are equal) stay apart.
     * /api/confirm takes positions in the latest list, never numbers, and only
       with that list's run ID: after a newer run they mean other numbers.
     * The files arrive and everything is checked before the dictionary is
@@ -98,10 +109,11 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Tuple
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from scrubber.confirm import Added, add_accounts, old_copies, read_choice
 from scrubber.dictionary import DictionaryError
+from scrubber.detectors import account_key, digits_only
 from scrubber.handlers import supported_extensions
 from scrubber.report import (
     clean,
@@ -120,6 +132,7 @@ from scrubber.run import (
     remove_leftovers,
     run_scrub,
 )
+from scrubber.scrub import Replacement
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
@@ -353,7 +366,7 @@ def parse_length(value: Optional[str]) -> Optional[int]:
 
 def _suspect_json(suspect: Suspect, pick: int, twin: bool,
                   show_originals: bool, shown: Callable[[str], str]) -> Dict:
-    """One suspected number for the page: masked, why it is listed, and where.
+    """One suspected number for the page: in full or masked, why it is listed, and where.
 
     pick   its position in the run's list, which /api/confirm takes
     twin   True when another row looks the same (number and first place)
@@ -371,6 +384,31 @@ def _suspect_json(suspect: Suspect, pick: int, twin: bool,
             "twin": twin}
 
 
+def _row_numbers(records: Sequence[Replacement], show_originals: bool) -> List[int]:
+    """Return one int per record: same int means same row on the page's table.
+
+    Two different numbers can look identical once masked (e.g. two SSNs that
+    share their last four digits show as the same "***-**-XXXX"). The page
+    can't group by what it shows, so the server does it here using the full
+    number. The key is never sent to the page; only the resulting int is.
+
+    The int counts from 0 in order of first appearance in this file.
+    """
+    rows: Dict[tuple, int] = {}
+    result = []
+    for record in records:
+        # One number can be written in several ways. An SSN stored as a number
+        # has lost its leading zeros (12345678 is 012-34-5678), so put them
+        # back; account_key() is how accounts are compared everywhere.
+        if record.kind == "ssn":
+            number = digits_only(record.original).zfill(9)
+        else:
+            number = account_key(record.original)
+        key = (record.kind, number, shown_original(record, show_originals), clean(record.replacement))
+        result.append(rows.setdefault(key, len(rows)))
+    return result
+
+
 def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                 run_id: Optional[str] = None,
                 confirmed: Optional[Dict] = None,
@@ -383,25 +421,39 @@ def result_json(result: RunResult, show_originals: bool, output_folder: Path,
     sends the complete set back.
     confirmed  what /api/confirm did, None after a plain run
     denied     Suspect.key of every denied number
+
+    "row" in each replacement entry is an int assigned by _row_numbers():
+    entries with the same int belong in one row of the page's table.
+
+    "readable" is how many different suspected numbers are still readable in
+    the file's scrubbed copy or its name, without the denied ones. Failed
+    and skipped files have no copy, so theirs is 0.
     """
     shown = shown_text(result.reports, show_originals)
     files = []
     for index, report in enumerate(result.reports):
         entry = {"name": shown(report.name), "status": "ok", "message": "",
-                 "replacements": [], "warnings": [], "download": None}
+                 "replacements": [], "warnings": [], "download": None, "readable": 0}
         if report.error is not None:
             entry.update(status="failed", message=shown(safe_error(report.error)))
         elif report.result.skipped:
             entry.update(status="skipped", message=shown(report.result.skipped))
         else:
+            # Assign a row number to each replacement so the page can group
+            # repeated replacements of the same number into one table row.
+            rows = _row_numbers(report.result.replacements, show_originals)
             entry["replacements"] = [
                 {"location": shown(r.location), "kind": r.kind,
                  "original": shown_original(r, show_originals),
-                 "replacement": clean(r.replacement)}
-                for r in report.result.replacements]
+                 "replacement": clean(r.replacement), "row": row}
+                for r, row in zip(report.result.replacements, rows)]
             entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
                 entry["download"] = index
+            # A number that is in the file more than once counts once, as it
+            # does in the run-wide list, which is made from these same ones.
+            # Denied ones don't count, as they don't in the page's warning.
+            entry["readable"] = len({account_key(s.original) for s in report.suspects} - denied)
         files.append(entry)
 
     # Two rows that look the same are marked, since their number and place
@@ -575,7 +627,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {
             "settings_file": clean(str(s.settings_file)), "dictionary": clean(str(s.dictionary)),
             "output_folder": clean(str(s.output_folder)), "mode": s.mode,
-            "show_originals": s.show_originals, "review_numbers": s.review_numbers,
+            "review_numbers": s.review_numbers,
             "supported": supported_extensions(),
             "limits": {"file_bytes": MAX_FILE_BYTES, "run_bytes": MAX_RUN_BYTES, "files": MAX_FILES}})
 
@@ -709,20 +761,20 @@ class Handler(BaseHTTPRequestHandler):
         """Scrub the current batch with this run's options; return the results.
 
         Body: {"batch": ID, "mode": "dictionary"|"last3", "show_originals":
-        true|false}. Exactly the batch's uploaded files are scrubbed, and
-        the copies are deleted afterwards whatever happens.
+        true|false}. Without show_originals, numbers are shown in full,
+        whatever the settings file says. Exactly the batch's uploaded files
+        are scrubbed, and the copies are deleted afterwards whatever happens.
         """
         options = self._read_json()
         if options is None:
             return
         mode = options.get("mode")
-        show = options.get("show_originals")
-        if mode not in (None, "dictionary", "last3") or not (show is None or isinstance(show, bool)):
+        show = options.get("show_originals", True)
+        if mode not in (None, "dictionary", "last3") or not isinstance(show, bool):
             return self._error(400, "bad options")
         self._locked(lambda: self._scrub_batch(options.get("batch"), mode, show))
 
-    def _scrub_batch(self, batch: Optional[str], mode: Optional[str],
-                     show: Optional[bool]) -> Tuple[int, Dict]:
+    def _scrub_batch(self, batch: Optional[str], mode: Optional[str], show: bool) -> Tuple[int, Dict]:
         """Scrub the batch with checked options (lock held); return the answer."""
         app = self.app
         self._check_batch(batch)
@@ -730,13 +782,13 @@ class Handler(BaseHTTPRequestHandler):
             settings = app.settings()
         except SettingsError as exc:
             return 500, {"error": f"settings problem: {clean(exc)}"}
-        changes = {k: v for k, v in (("mode", mode), ("show_originals", show)) if v is not None}
-        settings = replace(settings, **changes)
+        if mode is not None:
+            settings = replace(settings, mode=mode)
         try:
             result = run_scrub(self._batch_files(), settings)
         finally:
             app.clear_uploads()  # the copies are never kept
-        return 200, self._finish(result, settings)
+        return 200, self._finish(result, settings, show)
 
     def _batch_files(self) -> List[Path]:
         """The current batch's files; raises Refused if there are none or they are gone."""
@@ -749,11 +801,12 @@ class Handler(BaseHTTPRequestHandler):
                                "may have removed them); click Scrub again")
         return files
 
-    def _finish(self, result: RunResult, settings: Settings,
+    def _finish(self, result: RunResult, settings: Settings, show: bool,
                 ssns: FrozenSet[str] = frozenset(), denied: FrozenSet[str] = frozenset(),
                 confirmed: Optional[Dict] = None) -> Dict:
         """Remember this run as the latest one; return the page's answer (lock held).
 
+        show       whether the page shows this run's numbers in full
         ssns       every SSN approved so far; a plain run starts with none
         denied     Suspect.key of every denied number
         confirmed  what /api/confirm did, None for a plain run
@@ -764,9 +817,8 @@ class Handler(BaseHTTPRequestHandler):
         app.output_folder = settings.output_folder
         app.run_id = secrets.token_hex(8)
         app.last = None if nothing_done else LastRun(
-            app.run_id, result.suspects, settings.mode, settings.show_originals, ssns)
-        return result_json(result, settings.show_originals, settings.output_folder, app.run_id,
-                           confirmed, denied)
+            app.run_id, result.suspects, settings.mode, show, ssns)
+        return result_json(result, show, settings.output_folder, app.run_id, confirmed, denied)
 
     def _confirm(self):
         """Carry out what was approved and denied, and scrub the files again.
@@ -799,8 +851,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 choice = read_choice(last.suspects, options.get("accounts"), options.get("ssns"),
                                      options.get("denied"))
-                settings = replace(app.settings(), mode=last.mode,
-                                   show_originals=last.show_originals)
+                settings = replace(app.settings(), mode=last.mode)
             except ValueError as exc:
                 raise Refused(400, str(exc)) from None
             except SettingsError as exc:
@@ -835,7 +886,7 @@ class Handler(BaseHTTPRequestHandler):
                 "backup": backup,
                 "old_copies": [clean(hide_numbers(path.name, keys))
                                for path in old_copies(app.outputs, result.outputs)]}
-            return 200, self._finish(result, settings, ssns, choice.denied, confirmed)
+            return 200, self._finish(result, settings, last.show_originals, ssns, choice.denied, confirmed)
         finally:
             app.clear_uploads()  # the copies are never kept
 
