@@ -110,6 +110,16 @@ def tab(browser, server):
     context.close()
 
 
+def mask_numbers(tab):
+    """Untick "Show original numbers", once the settings are on the page.
+
+    They add lines above the box as they arrive, which moves it: a click at
+    that very moment lands beside it (seen in Firefox and WebKit).
+    """
+    tab.locator("#supported", has_text="Supported:").wait_for()
+    tab.uncheck("#show")
+
+
 # Scenario: add one file of each type, remove one and add it back, scrub,
 # download every result, then press Ctrl+C in the page's terminal with the
 # browser still open.
@@ -129,7 +139,7 @@ def test_scrub_download_and_stop(corpus, server, tab):
     tab.set_input_files("#picker", files)  # only the removed one is added again
     assert tab.locator("#chosen li").count() == len(files)
 
-    tab.uncheck("#show")
+    mask_numbers(tab)
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results .status.ok").count() == len(files)
@@ -326,7 +336,7 @@ def test_repeats_become_one_row(corpus, server, tab):
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results td.num:first-child").all_inner_texts() == ["123-45-6789", "234-56-6789"]
-    tab.uncheck("#show")
+    mask_numbers(tab)
     tab.set_input_files("#picker", source)
     tab.click("#scrub")
     # "Done." is still there from the first run, so wait for what only this one has.
@@ -380,7 +390,7 @@ def show_list(corpus, tab, text=LISTED):
     """Scrub a file with four suspected numbers, so the page lists them (masked)."""
     source = corpus.root / "listed.csv"
     source.write_text(text)
-    tab.uncheck("#show")
+    mask_numbers(tab)
     tab.set_input_files("#picker", source)
     tab.click("#scrub")
     tab.locator(".suspects").wait_for(timeout=60_000)
