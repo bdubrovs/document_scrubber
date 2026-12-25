@@ -11,7 +11,8 @@ an output folder.
 - **Any other account number stays readable.** The scrubber lists the ones it
   suspects, warns you, and writes them to an Excel list. You decide which are
   accounts, copy those into the dictionary and run again.
-- Every change is listed on screen, with the original numbers masked.
+- Every change is listed on screen, with the original numbers masked
+  in the command line's report and in full on the page in your browser.
 - Use it from the command line, or from a simple page in your browser
   (`python -m scrubber.ui`) that works the same on Windows, macOS and Linux.
 
@@ -102,25 +103,26 @@ Your browser opens a page where you can:
 1. See the settings in use (dictionary, output folder), or change any
    setting on the **Settings** tab (see [Settings](#settings)).
 2. Drop files onto the page, or click **Choose files**.
-3. Choose this run's account-number mode and whether to show original numbers.
+3. Choose this run's account-number mode and whether to show original numbers
+   (ticked when the page opens).
 4. Click **Scrub**. A warning about numbers still readable in the copies comes
    first and shows on every tab. Below it, a run of several files has:
    - an **Overview** tab: a table of the files, those that failed, were skipped
      or have warnings first, with each one's counts and download link; then the
      [suspected account numbers](#suspected-account-numbers) of the whole run.
-   - a **tab for each file**, in a list at the side: its replacements (masked),
+   - a **tab for each file**, in a list at the side: its replacements,
      warnings and a **Download scrubbed copy** link.
 
    One file by itself shows without tabs. A number that was replaced several
    times is one row, with how often and where; past five places, click
-   **more places** for the rest. Rows marked **look-alike** are different
-   numbers whose visible digits are the same.
+   **more places** for the rest. With numbers masked, rows marked
+   **look-alike** are different numbers whose visible digits are the same.
 
    The scrubbed copies are also saved in the output
-   folder, exactly as the command line saves them. The page shows suspected
-   numbers masked and doesn't write the Excel list. To get their full numbers, tick
-   **Show original numbers in the results**, or run the command line on the same
-   files.
+   folder, exactly as the command line saves them. The page shows numbers
+   **in full**, so you can recognise them. To mask them, for example when
+   someone can see your screen, untick **Show original numbers in the results**
+   before you scrub. The page doesn't write the Excel list.
 5. When you're done, press Ctrl+C in the terminal window you started it
    from. Closing the browser tab doesn't stop it.
 
@@ -423,7 +425,7 @@ which setting to fix.
 | | `backup_dictionary` | `yes` | Back up before the scrubber adds rows. No run adds any now, so it has no effect |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
-| `[report]` | `show_originals` | `no` | Show full originals in the report |
+| `[report]` | `show_originals` | `no` | Show full originals in the command line's report. The page has its own checkbox |
 | | `review_numbers` | `yes` | Also list long numbers with no label |
 
 The old `new_id_prefix` and `new_id_digits` settings no longer do anything:
@@ -459,7 +461,7 @@ Full list: data/accounts.suspected.xlsx (holds FULL numbers: keep it private)
 Output: data/scrubbed
 ```
 
-Originals are masked: SSNs show the last 4 digits, account numbers the last 3.
+The command line masks originals: SSNs show the last 4 digits, account numbers the last 3.
 `--show-originals` prints them in full (with a warning line). Remember that
 your terminal and any saved report keep what's printed.
 
@@ -475,9 +477,9 @@ with the reason and where it is:
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
-- Numbers are masked (last 3 digits) on screen, on the page and in the
-  `--report` file, also where they are part of a file name, unless you show
-  originals.
+- The page shows numbers in full unless you untick the checkbox. The command line
+  masks them (last 3 digits) on screen and in the `--report` file, also where
+  they are part of a file name, unless you use `--show-originals`.
 - The screen shows the first 50 of each group and 3 places for each number; the
   page 1,000 and 5. A line or a total always says how many more there are.
 - In the `--report` file each number and file is a row of type `suspected

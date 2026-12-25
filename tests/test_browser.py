@@ -111,7 +111,7 @@ def tab(browser, server):
 # browser still open.
 # Protects: the whole job works in this browser; downloads are the saved
 # files and hold no planted number; the page says what is still readable,
-# shows masked numbers only, asks nothing of any other address and has no
+# shows masked numbers only when the box is unticked, asks nothing of any other address and has no
 # Quit button; Ctrl+C stops it and leaves no uploaded copies or work folders.
 # A failure means the page doesn't work for people using this browser, or
 # leaves sensitive copies behind.
@@ -125,6 +125,7 @@ def test_scrub_download_and_stop(corpus, server, tab):
     tab.set_input_files("#picker", files)  # only the removed one is added again
     assert tab.locator("#chosen li").count() == len(files)
 
+    tab.uncheck("#show")
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert tab.locator("#results .status.ok").count() == len(files)
@@ -305,19 +306,27 @@ def test_settings_by_keyboard(corpus, server, tab):
 
 
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;
-# both share their last four digits when masked, so they are look-alikes.
+# both share their last four digits. Run as the page opens, then masked.
 # Protects: the results table has one row per distinct number (not one per
-# occurrence), the Times cell counts how often each was replaced, look-alike
-# labels appear on both rows, and the "more places" detail expands correctly.
+# occurrence), numbers are in full until the box is unticked, the Times cell
+# counts how often each was replaced, masked look-alikes are labelled, and the "more places" detail expands correctly.
 # A failure means repeated replacements appear as separate rows, two
 # different numbers are merged into one row, or the detail expansion fails.
 def test_repeats_become_one_row(corpus, server, tab):
     source = corpus.root / "repeats.csv"
     rows = "\n".join(f"row{n},123-45-6789" for n in range(1, 8))
     source.write_text(f"Name,SSN\n{rows}\nrow8,234-56-6789\n")
+    # The page opens with full numbers chosen, though settings.ini says masked.
+    assert tab.locator("#show").is_checked()
     tab.set_input_files("#picker", source)
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert tab.locator("#results td.num:first-child").all_inner_texts() == ["123-45-6789", "234-56-6789"]
+    tab.uncheck("#show")
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    # "Done." is still there from the first run, so wait for what only this one has.
+    tab.locator("#results td", has_text="look-alike").first.wait_for(timeout=60_000)
     # One header row plus two data rows (one per distinct SSN).
     assert tab.locator("#results table tr").count() == 3
     table_rows = tab.locator("#results table tr")

@@ -279,7 +279,7 @@ def test_upload_and_run(page):
     # In the private temp folder, never in the (maybe shared) output folder.
     assert upload_folder.parent == Path(tempfile.gettempdir())
     assert upload_folder.name.startswith(ui.UPLOAD_PREFIX) and not page.out.exists()
-    status, data = page.run()
+    status, data = page.run(show_originals=False)
     assert status == 200 and data["exit_code"] == 3
     files = {f["name"]: f for f in data["files"]}
     csv_result = files["clients.csv"]
@@ -328,7 +328,7 @@ def test_suspects_in_results(page):
             page.upload(name, text.encode())
         return page.run(**options)[1]
 
-    data = run()
+    data = run(show_originals=False)
     assert data["readable_note"] == ("WARNING: 1 likely account number and 1 possible SSN are "
                                      "STILL READABLE in the scrubbed copies.")
     where = [{"file": "a.csv", "where": f"row {n}, column A (Note)"} for n in range(2, 9)]
@@ -346,7 +346,8 @@ def test_suspects_in_results(page):
 
 
 # Scenario: suspected numbers in the names of a scrubbed, a failed and a
-# skipped file, one of them also in a column header, written with a dash.
+# skipped file, one of them also in a column header, written with a dash;
+# run with originals masked.
 # Protects: no answer holds a full number in any form, and the download still
 # has the output's real name.
 # A failure means the browser gets account numbers through names or places, or
@@ -355,7 +356,7 @@ def test_names_masked_in_results(page):
     page.upload("Ref_99887766.csv", b"Ref 9988-7766\nref 0099887766\n")
     page.upload("Account ab7654321.docx", b"not a Word file")
     page.upload("55443322.txt", b"x")
-    _, data = page.run()
+    _, data = page.run(show_originals=False)
     assert [(f["name"], f["status"]) for f in data["files"]] == [
         ("Ref_*****766.csv", "ok"), ("Account ******321.docx", "failed"), ("*****322.txt", "skipped")]
     for number in ("99887766", "7654321", "55443322"):
@@ -455,6 +456,28 @@ def test_failed_file_has_zero_readable(page):
     # bad.docx failed: no copy produced, so readable must stay at the default 0.
     assert files["bad.docx"]["status"] == "failed"
     assert files["bad.docx"]["readable"] == 0
+
+
+# Scenario: runs that don't say whether to show originals, with settings.ini
+# saying no and then yes, and one that asks for masked numbers.
+# Protects: the page shows full numbers unless a run asks for masked ones; the
+# setting is only for the command line.
+# A failure means the page covers up digits the user needs to recognise an
+# account, or shows them after the user chose to mask them.
+def test_full_numbers_by_default(page):
+    text = page.settings.read_text()
+    for setting, options, original, suspect in (
+            ("no", {}, "123-45-6789", "44556677"),
+            ("yes", {}, "123-45-6789", "44556677"),
+            ("yes", {"show_originals": False}, "***-**-6789", "*****677")):
+        page.settings.write_text(f"{text}\n[report]\nshow_originals = {setting}\n")
+        page.new_batch()
+        page.upload("clients.csv", CSV)
+        status, data = page.run(**options)
+        assert status == 200, data
+        assert data["show_originals"] is not (options.get("show_originals") is False)
+        assert data["files"][0]["replacements"][0]["original"] == original
+        assert data["suspects"]["likely"]["items"][0]["number"] == suspect
 
 
 # Scenario: this run's options: last-3-digits mode and show originals.

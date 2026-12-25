@@ -18,7 +18,9 @@ numbers from files on the user's own computer.
    account number into code, tests, fixtures, logs, reports, error messages,
    commit messages or PR text. Tests build made-up numbers during the run;
    nothing real is committed. `settings.ini` and `data/` stay out of git.
-   Anything shown to the user shows the original numbers masked.
+   The command line's report shows the original numbers masked by default. The
+   page (`scrubber/ui.py`) runs only on the user's own computer and shows them
+   in full by default, with a checkbox to mask them.
 2. **Offline only.** The scrubber never connects to the internet. The page
    (`scrubber/ui.py`) listens on 127.0.0.1 only and loads nothing from
    outside. Don't add a library, call or asset that reaches the network. The

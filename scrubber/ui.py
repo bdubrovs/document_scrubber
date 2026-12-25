@@ -22,9 +22,9 @@ DATA FLOW
     4. The page shows a warning above everything else, so it is there on
        every tab. Then come the Overview, with one list of the suspected
        numbers still readable in the copies, and a tab per file with its
-       replacements, warnings and failures (numbers masked unless "show
-       originals"). A run of one file has no tabs. Each output is offered for
-       download (GET /api/download/<run ID>/<n>).
+       replacements, warnings and failures (numbers in full unless
+       "show originals" is unticked). A run of one file has no tabs. Each
+       output is offered for download (GET /api/download/<run ID>/<n>).
     5. The Settings tab reads every setting as written in the settings file
        (GET /api/settings/edit) and saves changes (POST /api/settings/save),
        checked by settings.save_settings() with the same rules as a run.
@@ -65,15 +65,19 @@ KEY RULES (security)
     * Request lines are not logged (they carry the secret), and unexpected
       errors are answered with a cleaned message (safe_error() blanks out
       numbers) instead of a traceback.
-    * Suspected numbers reach the page masked, like replaced ones. The key
-      they are matched by is the full number, so it is never sent. File
-      names, places and messages have them masked too (report.shown_text), so
-      a download is named by the server, not by the page.
-    * Replaced numbers reach the page masked too, with a row number (0, 1,
-      2, ...) that says which entries belong in one row of its table. Only the
-      same number gets the same row, so look-alikes (different numbers whose
-      visible digits are equal) stay apart. The full number the rows are
-      matched by never leaves _row_numbers().
+    * The page shows numbers in FULL unless you untick "show originals", so
+      you can recognise them. They travel only between this program and your
+      browser, both on this computer; the scrubbed copies are what must hold
+      no original. The settings file's show_originals has no say here: it is
+      for the command line's report.
+    * Unticked, replaced and suspected numbers reach the page masked, and the
+      full number they are matched by is never sent. File names, places and
+      messages have them masked too (report.shown_text), so a download is
+      named by the server, not by the page.
+    * Replaced numbers come with a row number (0, 1, 2, ...) that says
+      which entries belong in one row of the page's table. Only the same
+      number gets the same row, so masked look-alikes (different numbers
+      whose visible digits are equal) stay apart.
 """
 
 from __future__ import annotations
@@ -546,7 +550,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {
             "settings_file": clean(str(s.settings_file)), "dictionary": clean(str(s.dictionary)),
             "output_folder": clean(str(s.output_folder)), "mode": s.mode,
-            "show_originals": s.show_originals, "review_numbers": s.review_numbers,
+            "review_numbers": s.review_numbers,
             "supported": supported_extensions(),
             "limits": {"file_bytes": MAX_FILE_BYTES, "run_bytes": MAX_RUN_BYTES, "files": MAX_FILES}})
 
@@ -680,20 +684,20 @@ class Handler(BaseHTTPRequestHandler):
         """Scrub the current batch with this run's options; return the results.
 
         Body: {"batch": ID, "mode": "dictionary"|"last3", "show_originals":
-        true|false}. Exactly the batch's uploaded files are scrubbed, and
-        the copies are deleted afterwards whatever happens.
+        true|false}. Without show_originals, numbers are shown in full,
+        whatever the settings file says. Exactly the batch's uploaded files
+        are scrubbed, and the copies are deleted afterwards whatever happens.
         """
         options = self._read_json()
         if options is None:
             return
         mode = options.get("mode")
-        show = options.get("show_originals")
-        if mode not in (None, "dictionary", "last3") or not (show is None or isinstance(show, bool)):
+        show = options.get("show_originals", True)
+        if mode not in (None, "dictionary", "last3") or not isinstance(show, bool):
             return self._error(400, "bad options")
         self._locked(lambda: self._scrub_batch(options.get("batch"), mode, show))
 
-    def _scrub_batch(self, batch: Optional[str], mode: Optional[str],
-                     show: Optional[bool]) -> Tuple[int, Dict]:
+    def _scrub_batch(self, batch: Optional[str], mode: Optional[str], show: bool) -> Tuple[int, Dict]:
         """Scrub the batch with checked options (lock held); return the answer."""
         app = self.app
         self._check_batch(batch)
@@ -701,8 +705,8 @@ class Handler(BaseHTTPRequestHandler):
             settings = app.settings()
         except SettingsError as exc:
             return 500, {"error": f"settings problem: {clean(exc)}"}
-        changes = {k: v for k, v in (("mode", mode), ("show_originals", show)) if v is not None}
-        settings = replace(settings, **changes)
+        if mode is not None:
+            settings = replace(settings, mode=mode)
         if not app.uploaded:
             return 400, {"error": "no files uploaded"}
         files = [app.uploads / name for name in app.uploaded]
@@ -716,7 +720,7 @@ class Handler(BaseHTTPRequestHandler):
         app.outputs = result.outputs if result.exit_code != EXIT_NOTHING_DONE else []
         app.output_folder = settings.output_folder
         app.run_id = secrets.token_hex(8)
-        return 200, result_json(result, settings.show_originals, settings.output_folder, app.run_id)
+        return 200, result_json(result, show, settings.output_folder, app.run_id)
 
     def _download(self, rest: str):
         """Send an output of the latest run, as an attachment.

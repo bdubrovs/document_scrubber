@@ -25,6 +25,10 @@ resolves: []
   **What:** the results are readable in a narrow window and in dark mode.
   **How:** make the window about half as wide as the screen, then switch the system to dark mode.
   **Expected:** the list of files moves above the results and scrolls by itself. The page doesn't scroll sideways, and all text is easy to read.
+- [ ] **RC-20-04** · verify: manual · areas: page, results
+  **What:** the page shows full numbers unless you choose to mask them.
+  **How:** open the page and scrub a file with an SSN and an account number that isn't in the dictionary. Then untick **Show original numbers in the results** and scrub it again.
+  **Expected:** the box is ticked when the page opens, and both numbers show in full. The second time both are masked. Neither run's scrubbed copy holds the SSN. The command line still masks them.
 
 ## Known limits
 - The page still lists at most 1,000 suspected numbers per group, then says how many more there are. The count on a file's tab includes the ones past that limit.

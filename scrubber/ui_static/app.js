@@ -80,7 +80,6 @@ async function loadSettings() {
     $("s-output").textContent = s.output_folder;
     $("s-file").textContent = s.settings_file;
     document.querySelector(`input[name="mode"][value="${s.mode}"]`).checked = true;
-    $("show").checked = s.show_originals;
     limits = s.limits;
     $("supported").textContent = `Supported: ${s.supported.join(", ")}. Up to ${limits.files} files, ` +
       `${megabytes(limits.file_bytes)} each, ${megabytes(limits.run_bytes)} in all.`;
@@ -626,8 +625,8 @@ const FIELDS = [
   { section: "ssn", key: "keywords", label: "SSN words", kind: "list",
     help: "Words that mark a plain 9-digit number as an SSN, separated by commas." },
   { group: "Results" },
-  { section: "report", key: "show_originals", label: "Show full original numbers in results", kind: "yesno",
-    help: "Masked otherwise. The default for each run; you can still change it on the Scrub tab." },
+  { section: "report", key: "show_originals", label: "Show full original numbers in the command line's report", kind: "yesno",
+    help: "Masked otherwise. On this page, use the checkbox on the Scrub tab instead." },
   { section: "report", key: "review_numbers", label: "Also list long numbers with no label", kind: "yesno" },
 ];
 const YES = ["yes", "true", "on", "1"];
