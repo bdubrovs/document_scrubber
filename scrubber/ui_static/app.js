@@ -254,6 +254,87 @@ function renderSuspects(suspects) {
   $("suspects").append(box);
 }
 
+// How many places are shown directly; the rest open with a click.
+const PLACES_SHOWN = 5;
+
+// Build a table cell listing every place a repeated replacement was found.
+// places is a Map of location string to how many times it appeared there.
+function placesCell(places) {
+  const td = el("td");
+  const all = [];
+  for (const [where, times] of places) {
+    all.push(times > 1 ? `${where} (${times} times)` : where);
+  }
+  const shown = all.slice(0, PLACES_SHOWN);
+  const rest = all.slice(PLACES_SHOWN);
+  td.append(shown.join("; "));
+  if (rest.length) {
+    const details = el("details");
+    const summary = el("summary", plural(rest.length, "more place"));
+    details.append(summary, el("div", rest.join("; ")));
+    td.append(details);
+  }
+  return td;
+}
+
+// Build the replacements table with one row per distinct number.
+// Groups replacements by r.row (the server's row number), so a number
+// replaced many times becomes one table row with a count and its places.
+function renderReplacements(replacements) {
+  // Group by row number, keeping the order of first appearance.
+  const groups = new Map();
+  for (const r of replacements) {
+    if (!groups.has(r.row)) {
+      groups.set(r.row, { first: r, times: 0, places: new Map() });
+    }
+    const g = groups.get(r.row);
+    g.times++;
+    g.places.set(r.location, (g.places.get(r.location) || 0) + 1);
+  }
+
+  // Find look-alikes: groups that share [kind, original, replacement].
+  // Two different numbers can mask to the same visible digits, so we label
+  // each group with its position among groups that look the same.
+  const lookAlikeMap = new Map();
+  for (const g of groups.values()) {
+    const key = JSON.stringify([g.first.kind, g.first.original, g.first.replacement]);
+    if (!lookAlikeMap.has(key)) lookAlikeMap.set(key, []);
+    lookAlikeMap.get(key).push(g);
+  }
+
+  const table = el("table");
+  const header = el("tr");
+  ["Original", "Replaced with", "Type", "Times", "Where"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+
+  for (const g of groups.values()) {
+    const { first, times, places } = g;
+    const row = el("tr");
+    const origCell = el("td", first.original, "num");
+    const key = JSON.stringify([first.kind, first.original, first.replacement]);
+    const siblings = lookAlikeMap.get(key);
+    if (siblings.length > 1) {
+      const i = siblings.indexOf(g) + 1;
+      origCell.append(el("span", ` look-alike ${i} of ${siblings.length}`, "hint"));
+    }
+    row.append(
+      origCell,
+      el("td", first.replacement, "num"),
+      el("td", first.kind === "ssn" ? "SSN" : "account"),
+      el("td", String(times)),
+      placesCell(places)
+    );
+    table.append(row);
+  }
+
+  const div = el("div", null, "wide");
+  div.append(table);
+  if ([...lookAlikeMap.values()].some((v) => v.length > 1)) {
+    div.append(el("p", "Look-alikes are different numbers whose visible digits are the same.", "hint"));
+  }
+  return div;
+}
+
 // run: the run's ID; download links name it, so they stop working (404)
 // after a newer run instead of fetching another run's file.
 function renderFile(file, run) {
@@ -278,19 +359,7 @@ function renderFile(file, run) {
     section.append(line, problem);
   }
   if (file.status === "ok" && file.replacements.length === 0) section.append(el("p", "Nothing replaced."));
-  if (file.replacements.length) {
-    const table = el("table");
-    const header = el("tr");
-    ["Where", "Type", "Original", "Replaced with"].forEach((h) => header.append(el("th", h)));
-    table.append(header);
-    for (const r of file.replacements) {
-      const row = el("tr");
-      row.append(el("td", r.location), el("td", r.kind === "ssn" ? "SSN" : "account"),
-                 el("td", r.original, "num"), el("td", r.replacement, "num"));
-      table.append(row);
-    }
-    section.append(table);
-  }
+  if (file.replacements.length) section.append(renderReplacements(file.replacements));
   if (file.warnings.length) {
     const list = el("ul", null, "warnings");
     file.warnings.forEach((w) => list.append(el("li", w)));

@@ -297,6 +297,39 @@ def test_settings_by_keyboard(corpus, server, tab):
     assert re.search(r"\*{3,}\d{3}", (corpus.out / "clients.csv").read_text(encoding="utf-8"))
 
 
+# Scenario: a CSV with one SSN repeated seven times then another SSN once;
+# both share their last four digits when masked, so they are look-alikes.
+# Protects: the results table has one row per distinct number (not one per
+# occurrence), the Times cell counts how often each was replaced, look-alike
+# labels appear on both rows, and the "more places" detail expands correctly.
+# A failure means repeated replacements appear as separate rows, two
+# different numbers are merged into one row, or the detail expansion fails.
+def test_repeats_become_one_row(corpus, server, tab):
+    source = corpus.root / "repeats.csv"
+    rows = "\n".join(f"row{n},123-45-6789" for n in range(1, 8))
+    source.write_text(f"Name,SSN\n{rows}\nrow8,234-56-6789\n")
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    # One header row plus two data rows (one per distinct SSN).
+    assert tab.locator("#results table tr").count() == 3
+    table_rows = tab.locator("#results table tr")
+    # First SSN replaced 7 times; second replaced once.  Times is column index 3.
+    assert table_rows.nth(1).locator("td").nth(3).inner_text() == "7"
+    assert table_rows.nth(2).locator("td").nth(3).inner_text() == "1"
+    # Both SSNs mask to the same visible digits; each is labelled as a look-alike.
+    for n in (1, 2):
+        cell_text = table_rows.nth(n).locator("td").first.inner_text()
+        assert "***-**-6789" in cell_text, n
+        assert "look-alike" in cell_text, n
+    # 7 occurrences, PLACES_SHOWN=5 shown directly, 2 in the detail.
+    summary = tab.locator("#results details summary")
+    assert summary.inner_text() == "2 more places"
+    summary.click()
+    # After expanding, the last of the seven rows (row 8 of the CSV) is visible.
+    assert "row 8, column B (SSN)" in table_rows.nth(1).inner_text()
+
+
 # Scenario: the settings file gets a bad value while the page is open.
 # Protects: the Settings tab opens, names the bad value at its field, and
 # saving a good one repairs the file.
