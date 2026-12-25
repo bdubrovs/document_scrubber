@@ -67,6 +67,11 @@ KEY RULES (security)
       they are matched by is the full number, so it is never sent. File
       names, places and messages have them masked too (report.shown_text), so
       a download is named by the server, not by the page.
+    * Replaced numbers reach the page masked too, with a row number (0, 1,
+      2, ...) that says which entries belong in one row of its table. Only the
+      same number gets the same row, so look-alikes (different numbers whose
+      visible digits are equal) stay apart. The full number the rows are
+      matched by never leaves _row_numbers().
 """
 
 from __future__ import annotations
@@ -86,8 +91,9 @@ import webbrowser
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from scrubber.detectors import account_key, digits_only
 from scrubber.handlers import supported_extensions
 from scrubber.report import (
     clean,
@@ -105,6 +111,7 @@ from scrubber.run import (
     remove_leftovers,
     run_scrub,
 )
+from scrubber.scrub import Replacement
 from scrubber.settings import (
     DEFAULT_SETTINGS_FILE,
     Settings,
@@ -315,31 +322,73 @@ def _suspect_json(suspect: Suspect, show_originals: bool, shown: Callable[[str],
             "more_places": suspect.count - len(places)}
 
 
+def _row_numbers(records: Sequence[Replacement], show_originals: bool) -> List[int]:
+    """Return one int per record: same int means same row on the page's table.
+
+    Two different numbers can look identical once masked (e.g. two SSNs that
+    share their last four digits show as the same "***-**-XXXX"). The page
+    can't group by what it shows, so the server does it here using the full
+    number. The key is never sent to the page; only the resulting int is.
+
+    The int counts from 0 in order of first appearance in this file.
+    """
+    rows: Dict[tuple, int] = {}
+    result = []
+    for record in records:
+        # One number can be written in several ways. An SSN stored as a number
+        # has lost its leading zeros (12345678 is 012-34-5678), so put them
+        # back; account_key() is how accounts are compared everywhere.
+        if record.kind == "ssn":
+            number = digits_only(record.original).zfill(9)
+        else:
+            number = account_key(record.original)
+        key = (record.kind, number, shown_original(record, show_originals), clean(record.replacement))
+        result.append(rows.setdefault(key, len(rows)))
+    return result
+
+
 def result_json(result: RunResult, show_originals: bool, output_folder: Path,
                 run_id: Optional[str] = None) -> Dict:
     """A run's results in the shape the page shows them (all text cleaned).
 
     "suspects" has every group, each with its total and at most PAGE_ROWS
     items; the page says how many more there are.
+
+    "row" in each replacement entry is an int assigned by _row_numbers():
+    entries with the same int belong in one row of the page's table.
+
+    "readable" is how many of this file's per-file suspects are also in the
+    run-wide suspects list (i.e. still readable in the scrubbed copy or its
+    name). Failed and skipped files have 0.
     """
     shown = shown_text(result.reports, show_originals)
+    # Build the set of account keys that the run-wide suspects list contains,
+    # so each file's "readable" count can be computed by intersection.
+    listed: Set[str] = {s.key for s in result.suspects}
     files = []
     for index, report in enumerate(result.reports):
         entry = {"name": shown(report.name), "status": "ok", "message": "",
-                 "replacements": [], "warnings": [], "download": None}
+                 "replacements": [], "warnings": [], "download": None, "readable": 0}
         if report.error is not None:
             entry.update(status="failed", message=shown(safe_error(report.error)))
         elif report.result.skipped:
             entry.update(status="skipped", message=shown(report.result.skipped))
         else:
+            # Assign a row number to each replacement so the page can group
+            # repeated replacements of the same number into one table row.
+            rows = _row_numbers(report.result.replacements, show_originals)
             entry["replacements"] = [
                 {"location": shown(r.location), "kind": r.kind,
                  "original": shown_original(r, show_originals),
-                 "replacement": clean(r.replacement)}
-                for r in report.result.replacements]
+                 "replacement": clean(r.replacement), "row": row}
+                for r, row in zip(report.result.replacements, rows)]
             entry["warnings"] = [shown(w) for w in report.result.warnings]
             if result.outputs[index] is not None:
                 entry["download"] = index
+            # Count how many of this file's per-file suspects are also in the
+            # run-wide list (meaning they are still readable in the scrubbed
+            # copy or its name).  Each distinct account key counts once.
+            entry["readable"] = len({account_key(s.original) for s in report.suspects} & listed)
         files.append(entry)
     suspects = {}
     for group in GROUPS:

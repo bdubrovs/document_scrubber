@@ -26,7 +26,10 @@ import pytest
 
 from scrubber import run as run_module
 from scrubber import ui
+from scrubber.handlers import FileResult
+from scrubber.report import FileReport
 from scrubber.run import RunResult
+from scrubber.scrub import Replacement
 from scrubber.suspects import Sighting, collect_suspects
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
@@ -283,7 +286,9 @@ def test_upload_and_run(page):
     assert csv_result["status"] == "ok" and csv_result["download"] is not None
     assert [r["replacement"] for r in csv_result["replacements"]] == ["XXX-XX-XXXX", "ACCT1", "XXX-XX-XXXX"]
     assert csv_result["replacements"][0]["original"] == "***-**-6789"
-    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download"}
+    assert set(csv_result) == {"name", "status", "message", "replacements", "warnings", "download", "readable"}
+    assert csv_result["readable"] == 2
+    assert files["notes.txt"]["readable"] == 0
     assert data["suspects"]["unsure"] == {"total": 1, "items": [
         {"number": "*****432", "why": "long number with no label", "more_places": 0,
          "places": [{"file": "clients.csv", "where": "row 2, column D (Ref)"}]}]}
@@ -375,6 +380,65 @@ def test_suspects_limited_with_total():
     assert empty["suspects"] == {g: {"total": 0, "items": []} for g in ("likely", "possible_ssn", "unsure")}
 
 
+# Scenario: six replacements where two SSNs share their last four digits,
+# two accounts share their last three digits, and one SSN appears in two
+# different formats; show_originals changes grouping for the two-format SSN.
+# Protects: the row numbers group truly equal numbers together and keep
+# look-alikes (same visible digits, different actual numbers) separate;
+# no full number appears in the JSON output.
+# A failure means the page merges different numbers or splits the same one,
+# or a full account number reaches the browser in a row-number key.
+def test_rows_tell_numbers_apart():
+    records = [
+        Replacement(kind="ssn",     original="123-45-6789", replacement="XXX-XX-XXXX", location="r1"),
+        Replacement(kind="ssn",     original="234-56-6789", replacement="XXX-XX-XXXX", location="r2"),
+        Replacement(kind="ssn",     original="123456789",   replacement="XXX-XX-XXXX", location="r3"),
+        Replacement(kind="account", original="11122345",    replacement="*****345",    location="r4"),
+        Replacement(kind="account", original="99922345",    replacement="*****345",    location="r5"),
+        Replacement(kind="account", original="11122345",    replacement="*****345",    location="r6"),
+    ]
+    report = FileReport("a.csv", FileResult(replacements=records))
+    result = RunResult(0, reports=[report], outputs=[None])
+
+    # Masked: records 0 and 2 are the same SSN (123456789 == 123-45-6789 once
+    # digits-only-zfill(9) normalises them); records 3 and 5 are the same
+    # account; records 1 and 4 are look-alikes that must stay separate.
+    rows_masked = [r["row"] for r in
+                   ui.result_json(result, False, Path("out"))["files"][0]["replacements"]]
+    assert rows_masked == [0, 1, 0, 2, 3, 2]
+
+    # With originals shown: 123-45-6789 and 123456789 look different on screen
+    # (the shown_original differs), so they get separate rows.
+    rows_shown = [r["row"] for r in
+                  ui.result_json(result, True, Path("out"))["files"][0]["replacements"]]
+    assert rows_shown == [0, 1, 2, 3, 4, 3]
+
+    # Neither the full SSN nor any account number appears in the JSON output.
+    dumped = json.dumps(ui.result_json(result, False, Path("out")))
+    for number in ("123-45-6789", "123456789", "234-56-6789", "234566789", "11122345", "99922345"):
+        assert number not in dumped, number
+
+
+# Scenario: three files run together — one with two suspected accounts
+# (one repeated), one clean, one skipped — checking per-file readable counts.
+# Protects: a repeated suspect counts once; a skipped file always has 0.
+# A failure means the overview shows the wrong count for a file.
+def test_readable_count_per_file(page):
+    page.upload("a.csv", b"Note\nAccount 87654321\nAccount 87654321\nref 99887766\n")
+    page.upload("b.csv", b"Note\nhello\n")
+    page.upload("55443322.txt", b"x")
+    _, data = page.run()
+    files = {f["name"]: f for f in data["files"]}
+    # a.csv has two distinct suspected accounts (87654321 appears twice but
+    # counts once; 99887766 is a second one); both reach the run-wide list.
+    assert files["a.csv"]["readable"] == 2
+    # b.csv produces no suspects.
+    assert files["b.csv"]["readable"] == 0
+    # skipped files have no scrubbed copy, so readable stays 0.
+    skipped = [f for f in data["files"] if f["status"] == "skipped"]
+    assert len(skipped) == 1 and skipped[0]["readable"] == 0
+
+
 # Scenario: this run's options: last-3-digits mode and show originals.
 # Protects: the page's choices override settings.ini for that run only.
 # A failure means the page's options are ignored.
@@ -384,7 +448,7 @@ def test_run_options(page):
     assert status == 200 and data["show_originals"] is True
     first = data["files"][0]["replacements"]
     assert first[1] == {"location": "row 2, column C (Account Number)", "kind": "account",
-                        "original": "000012345", "replacement": "******345"}
+                        "original": "000012345", "replacement": "******345", "row": 1}
     assert read_dictionary(page.dictionary) == SAMPLE_ROWS  # a run never adds rows
 
 
