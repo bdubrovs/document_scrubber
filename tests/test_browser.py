@@ -25,6 +25,9 @@ import signal
 import subprocess
 import sys
 
+import docx
+import openpyxl
+import pymupdf
 import pytest
 
 from tests.conftest import read_dictionary
@@ -453,6 +456,100 @@ def test_decide_on_the_page(corpus, server, tab):
     assert tab.locator("h4", has_text="Possible SSNs (1)").is_visible()
     assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
     assert leaks(tab.content(), ["87654321", "234-56-7890", "345-67-8901", "99887766"]) == []
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+
+
+# Scenario: a number that looks like an SSN is really an account: click Change
+# to account, then scrub again.
+# Protects: the button says what will happen, the number goes into the
+# dictionary with its own ID, and the copy holds that ID, not the SSN text.
+# A failure means an account that looks like an SSN can't be added on the
+# page, or is hidden as an SSN instead.
+def test_change_to_account(corpus, server, tab):
+    show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    row_of(tab, "901").locator("button", has_text="Change to account").click()
+    assert "Will be added as an account" in row_of(tab, "901").inner_text()
+    again = tab.locator(".suspects button.primary")
+    assert again.inner_text() == "Scrub again: add 1 account"
+    again.click()
+    said = tab.locator("#confirmed")
+    said.locator("p").first.wait_for(timeout=60_000)
+    [(number, new_id)] = read_dictionary(corpus.root / "accounts.xlsx")[len(before):]
+    assert number == "345678901" and f"*****901 is {new_id}." in said.inner_text()
+    assert "SSN" not in said.inner_text()
+    assert (corpus.out / "listed.csv").read_text() == LISTED.replace("345678901", new_id)
+
+
+def make_listed(path):
+    """Write the lines of LISTED as this type of file: cells, paragraphs or a page.
+
+    The bare number comes first: right after a labelled account, a PDF's
+    number counts as the next one in a list of accounts, not as an SSN.
+    """
+    lines = LISTED.splitlines()
+    lines.insert(0, lines.pop(lines.index("345678901")))
+    if path.suffix == ".xlsx":
+        workbook = openpyxl.Workbook()
+        for line in lines:  # the bare number as Excel keeps it, not as text
+            workbook.active.append([int(line) if line.isdigit() else line])
+        workbook.save(path)
+    elif path.suffix == ".docx":
+        document = docx.Document()
+        for line in lines:
+            document.add_paragraph(line)
+        document.save(str(path))
+    else:
+        pdf = pymupdf.open()
+        sheet = pdf.new_page()
+        for n, line in enumerate(lines):
+            sheet.insert_text((60, 80 + 40 * n), line)
+        pdf.save(path)
+        pdf.close()
+
+
+# Scenario: an Excel, a Word and a PDF file, each with a new account, a number
+# that looks like an SSN and two others. Click Approve on the first two and
+# Deny on the others, scrub again and download the copy.
+# Protects: the buttons work for every type of file: the account becomes its
+# new ID, the SSN is replaced and not saved, the denied numbers stay, and the
+# original file is unchanged.
+# A failure means an approved number is still in the Excel, Word or PDF file
+# the person downloads.
+@pytest.mark.parametrize("kind", ["xlsx", "docx", "pdf"])
+def test_approve_in_every_type_of_file(corpus, server, tab, kind):
+    source = corpus.root / f"listed.{kind}"
+    make_listed(source)
+    original = source.read_bytes()
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    tab.locator(".suspects").wait_for(timeout=60_000)
+    first = everything_in(corpus.out / source.name)
+    assert "87654321" in first and "345678901" in first  # readable until approved
+
+    for number, name in (("87654321", "Approve"), ("345678901", "Approve"),
+                         ("234567890", "Deny"), ("99887766", "Deny")):
+        row_of(tab, number).locator("button", has_text=name).click()
+        tab.wait_for_timeout(PAUSE)
+    assert "Will be hidden as an SSN" in row_of(tab, "345678901").inner_text()
+    again = tab.locator(".suspects button.primary")
+    assert again.inner_text() == "Scrub again: add 1 account, hide 1 SSN"
+    again.click()
+    said = tab.locator("#confirmed")
+    said.locator("p", has_text="1 SSN replaced").wait_for(timeout=60_000)
+    [(number, new_id)] = read_dictionary(corpus.root / "accounts.xlsx")[len(before):]
+    assert number == "87654321" and f"87654321 is {new_id}." in said.inner_text()
+
+    with tab.expect_download() as waiting:
+        tab.locator("#results a").click()
+    copy = corpus.root / f"downloaded.{kind}"
+    waiting.value.save_as(copy)
+    text = everything_in(copy)
+    assert leaks(text, ["87654321", "345-67-8901"]) == []
+    for expected in (new_id, "XXX-XX-XXXX", "234567890", "99887766"):
+        assert expected in text, expected
+    assert source.read_bytes() == original
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
 
 

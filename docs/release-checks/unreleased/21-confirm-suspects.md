@@ -11,7 +11,7 @@ resolves: [RC-19-06]
 - **Approved SSN in every format:** one made-up number in several layouts, in a CSV and its file name, a workbook, a Word file (split over runs, and in a workbook inside it) and a PDF. All were readable before and gone after, in both modes. A phone and an amount beside them stayed.
 - **The tests can fail:** the code was broken on purpose in 21 ways, 12 in the server and 9 in the page and whole program. A test failed each time.
 - **The page:** looked at in Chrome, wide and as narrow as a phone.
-- **Together with PRs 20 and 22 (the merge of dev):** the full suite passes on macOS with 99% coverage, and the 18 browser tests pass in Chrome. They cover approving in a run of several files. Scrub again keeps the checkbox's choice of full or masked numbers, and a file's "still readable" count leaves out denied numbers.
+- **Together with PRs 20 and 22 (the merge of dev):** the full suite passes on macOS with 99% coverage, and the 22 browser tests pass in Chrome. They click every button, and approve in CSV, Excel, Word and PDF files and in a run of several files. Scrub again keeps the checkbox's choice of full or masked numbers, and a file's "still readable" count leaves out denied numbers.
 
 ## Check before merge to main
 - [ ] **RC-21-01** · verify: manual · areas: dictionary
