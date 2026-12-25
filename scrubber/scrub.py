@@ -255,7 +255,8 @@ class TextScrubber:
             normalised,
             covered=replaced + [f for f in suspected if f.reason not in _NOT_FINAL],
             parts=[f for f in suspected if f.reason in _NOT_FINAL],
-            listing=[f for f in findings + suspected if f.reason not in NO_LABEL],
+            listing=[f for f in findings + suspected if f.kind != "ssn" and f.reason not in NO_LABEL],
+            ssns=[f for f in findings if f.kind == "ssn"],
             ssn_label=ssn_label,
             digits_label=lambda f: not excluded and self._has_label(normalised, f, column_header, columns),
             letters_label=lambda f: not excluded and self._has_letters_label(
@@ -263,9 +264,10 @@ class TextScrubber:
             is_known=self._is_known, min_digits=s.min_digits, max_digits=s.max_digits,
             breaks=[*cell_starts, *(at for c in columns for at in (c.start, c.end + 1))]))
         # A whole number stands in for the part of it that was listed.
-        suspected = _joined(suspected, whole)
+        beside = s.with_letters in ("review", "keyword") and not excluded
+        suspected = _joined(suspected, [f for f in whole if beside or f.reason != "beside"])
         # Last, because it needs to know every number replaced or listed.
-        if s.with_letters in ("review", "keyword") and not excluded:
+        if beside:
             suspected += [f for f in find_beside_lettered(
                 normalised, covered=findings + suspected, is_known=self._is_known,
                 is_id=self._is_id, min_digits=s.min_digits, max_digits=s.max_digits)

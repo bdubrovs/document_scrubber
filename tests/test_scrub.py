@@ -896,6 +896,21 @@ def test_whole_number_stays_in_its_cell(make_settings, dictionary_path):
         (s.original, s.reason) for s in scrubber.take_suspects()]
 
 
+# Scenario: other numbers in a list after an SSN, alone and in a list of accounts.
+# Protects: an SSN starts no list of accounts, so an amount after it is no
+# likely account; a dictionary account, a possible SSN and a value with letters
+# are still listed, and a list of accounts goes on after an SSN in it.
+# A failure means made-up accounts on the list, or a real one left out.
+@pytest.mark.parametrize("text, listed", [
+    ("SSN 123-45-6789, 8765.4321", []),
+    ("SSNs 123-45-6789, 987.65.4321", [("987.65.4321", "ssn_label")]),
+    ("SSN 123-45-6789, 4433/2211", [("4433/2211", "contains")]),
+    ("SSN 123-45-6789, CD8800113/", [("CD8800113", "beside")]),
+    ("Accounts 87654321, 123-45-6789, 9988/7766", [("87654321", "label"), ("9988/7766", "unclear")])])
+def test_after_an_ssn(scrub_text, text, listed):
+    assert scrub_text("dictionary", text)[1] == listed
+
+
 # Scenario: dates, times, phones, ZIP codes and amounts in many layouts after an
 # account word or "SSN", under such headings, and after an exclude word.
 # Protects: the safety net leaves them out.

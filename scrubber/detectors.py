@@ -1282,7 +1282,7 @@ _SMALL_DECIMAL = re.compile(r"(\d+)[.,]\d{1,2}|\d{1,3}\.\d+")
 
 
 def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable[Finding],
-                       listing: Iterable[Finding],
+                       listing: Iterable[Finding], ssns: Iterable[Finding],
                        ssn_label: Callable[[Finding], bool],
                        digits_label: Callable[[Finding], bool],
                        letters_label: Callable[[Finding], bool],
@@ -1295,7 +1295,11 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable
     parts      what is listed, but may be only a part of a longer number: the
                "332211" of "Account 44 332211". A finding here that overlaps
                one of them stands in for it
-    listing    those of them that a list of accounts can go on from
+    listing    the accounts among them, which a list of accounts can go on from
+    ssns       the SSNs among them. What follows one of them in a list is
+               listed only if it is a dictionary account, has 9 digits, so may
+               be an SSN, or is a value with letters ("beside", as in
+               find_beside_lettered)
     ssn_label / digits_label / letters_label  whether a number is labelled as an
                SSN, or as an account without or with letters: by a word before
                it or a heading above
@@ -1313,11 +1317,12 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable
     to 9 digits labelled as an SSN.
 
     Returns findings of kind "review", never to be replaced. The reason is
-    "ssn_label", "contains" for a dictionary account, "too_long", or "unclear"
+    "ssn_label", "contains" for a dictionary account, "too_long", "beside", or "unclear"
     when nobody can say where the number starts and ends.
     """
     parts, breaks = list(parts), list(breaks)
-    accounts = SpanLookup(listing)
+    accounts = _account_list(text, listing, ssns, digits_label)
+    after_ssn = SpanLookup(ssns)
     found: List[Finding] = []
 
     def without_plain(rest: str, seen: str, patterns: Sequence[Pattern[str]] = _PLAIN_THINGS) -> str:
@@ -1357,6 +1362,9 @@ def find_labelled_rest(text: str, *, covered: Iterable[Finding], parts: Iterable
             if in_list or (letters_label if letters else digits_label)(item):
                 item = replace(item, reason="contains" if known
                                else "too_long" if too_long else "unclear")
+            elif (known or digits == 9 or letters and plain_layout) and follows(
+                    after_ssn.last_end(start) or -1, start):
+                item = replace(item, reason="contains" if known else "beside" if letters else "ssn_label")
             else:
                 return False
         found.append(item)
@@ -1413,6 +1421,20 @@ def _cut_at(text: str, breaks: Iterable[int]) -> str:
         if 0 < at < len(text) and text[at - 1].isspace():
             text = text[:at - 1] + "\0" + text[at:]
     return text
+
+
+def _account_list(text: str, listing: Iterable[Finding], ssns: Iterable[Finding],
+                  digits_label: Callable[[Finding], bool]) -> SpanLookup:
+    """What a list of accounts can go on from: listing, and SSNs inside such a list.
+
+    "Accounts 87654321, 123-45-6789, 8765/4322" is one. An SSN by itself starts none.
+    """
+    out: List[Finding] = []
+    for item in sorted([*listing, *ssns], key=lambda f: f.start):
+        if item.kind != "ssn" or digits_label(item) or out and LIST_CONNECTOR.fullmatch(
+                text, min(out[-1].end, item.start), item.start):
+            out.append(item)
+    return SpanLookup(out)
 
 
 # Joined to a digit by a sign, on the left or on the right.
