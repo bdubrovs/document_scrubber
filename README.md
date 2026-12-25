@@ -157,14 +157,18 @@ Download them first, then scrub the downloaded file:
 - Written as `123-45-6789` or `123 45 6789`: always. Look-alike characters
   Word and PDFs use (non-breaking hyphens and spaces, en dashes) count too.
 - Written as 9 digits in a row (`123456789`): when a word like "SSN" or
-  "Social Security" is just before it, or it's in a column headed "SSN". In such
-  a column 7 or 8 digits alone in a cell count too, since spreadsheets drop
-  leading zeros (`78051120` for `078051120`).
+  "Social Security" is just before it, or it's in a column whose heading has such
+  a word.
+- 7 or 8 digits alone in a cell (`78051120` for `078051120`, since spreadsheets
+  drop leading zeros): only under a heading that names the SSN and nothing else
+  ("SSN", "SSN #", "Social Security Number", "Employee SSN"). Under "SSN / Phone",
+  "Account or SSN" or "SSN Verified Date" they are listed instead.
 - An SSN joined to more digits or letters (`123-45-6789-01`, `ID-123-45-6789`)
   may be something else: it is left as it is and listed as a possible SSN.
 - Numbers that can't be real SSNs (starting 000, 666 or 9, or with an all-zero
   group) are left alone. Under an SSN heading, or right after a word like "SSN",
-  a number of 7 or more digits that isn't replaced is listed as a possible SSN.
+  a number of 7 or more digits that isn't replaced is listed as a possible SSN,
+  whatever stands between its digits (`123.45.6789`, `123 456 789`).
 
 **Account numbers**
 - Any number already in your dictionary, written with at least 6 digits
@@ -181,9 +185,9 @@ Download them first, then scrub the downloaded file:
   so it is left as it is and listed.
 - A dash counts as part of a number only when it joins two parts of it. At the
   edge of a word (`44332211- closed`), or as a long dash before a word
-  (`44332211—closed`), it is punctuation: the number is replaced or listed by
-  itself, SSNs too. With an ordinary hyphen (`44332211-closed`) the whole is
-  listed.
+  (`44332211—closed`) or after one (`INV—44332211`), it is punctuation: the number is replaced or listed by
+  itself, SSNs too. With an ordinary hyphen (`44332211-closed`, `INV-44332211`)
+  the whole is listed.
 - An underscore ends a number just as a space does (`ref_44332211`), for SSNs too. It never joins
   digits into one number, except for an account already in the dictionary
   (`AB_7654321` is `AB7654321`).
@@ -214,8 +218,14 @@ Download them first, then scrub the downloaded file:
 - Not when an exclude word sits between the keyword and the number
   (`Account holder phone: 5551234567`).
 
-- A labelled number with a slash (`Account 87654321/01`) is listed too, unless it
-  is a date.
+- Last, **a safety net**: a number after an account word, under an account
+  heading or in a list of accounts is listed whatever sign stands beside it or
+  between its groups (`Account 87654321/01`, `Account 87654321.01`,
+  `Account 8765_4321`), with no suggested ID. Left out are dates, times, US phone
+  numbers, ZIP codes, amounts with a currency sign or thousands separators
+  (unless a dictionary account has the same digits) and small decimals
+  (`1234.56`). An amount of 6 or more digits before the decimal point and no such
+  sign (`Account fee 123456.78`) is listed.
 
 **Account numbers with letters** (`AB1234567`, `12-AB-34567`)
 
@@ -443,7 +453,7 @@ with the reason and where it is:
 
 | Group | Reasons shown | What it means |
 |---|---|---|
-| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP; labelled as an account, with a slash in it or beside it | Probably an account. Gives the warning and exit code `3` |
+| **Likely accounts** | contains an account number from your dictionary; under an account heading; after an account word; in a list of account numbers; the letters before it may be part of the number; under an account heading, but looks like a phone or ZIP; labelled as an account, but it is not clear where the number starts or ends | Probably an account. Gives the warning and exit code `3` |
 | **Possible SSNs** | the same digits were replaced as an SSN elsewhere in this run (whatever label this one has); looks like an SSN inside a longer number; labelled as an SSN, but not written like one (these three give exit code `3`); 9 digits with no label | Could be an SSN. Gives the warning. Never add it to the dictionary as an account |
 | **Unsure** | right after another number; labelled as an account, but longer than one usually is (`max_digits`, 17); long number with no label; no label, and the letters before it may be part of the number | Usually something else, such as an order number |
 
@@ -464,6 +474,8 @@ with the reason and where it is:
 - With up to 3 **capitals before it that may be part of the number** (`AB 7654321`, labelled or
   not), only the digits are listed, with no suggested ID: look at the document to see
   whether the account is `7654321` or `AB7654321`, and add that one.
+- **An account with a word joined to it** (`87654321-paid`) gets no suggested ID either:
+  add only the number.
 - `review_numbers = no` leaves out only the long numbers with no label.
 - **What is not listed:** phone numbers (`555-123-4567`), dates, money and
   decimals (unless the digits are those of a dictionary account), numbers right after an exclude word (phone, date, zip, amount,
