@@ -499,6 +499,30 @@ def test_change_to_account(corpus, server, tab):
     assert (corpus.out / "listed.csv").read_text() == LISTED.replace("345678901", new_id)
 
 
+# Scenario: a long number without a label is listed as Unsure: click Approve,
+# then scrub again.
+# Protects: it is added as an account and replaced by its own ID, and the
+# numbers nobody decided about stay as they were.
+# A failure means a number the scrubber was unsure of can't be approved, or
+# stays readable after it was.
+def test_approve_an_unsure_number(corpus, server, tab):
+    show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    assert tab.locator("h4", has_text="Unsure (1)").is_visible()
+    assert names_in(row_of(tab, "766")) == ["Approve", "Deny"]
+    row_of(tab, "766").locator("button", has_text="Approve").click()
+    assert "Will be added as an account" in row_of(tab, "766").inner_text()
+    again = tab.locator(".suspects button.primary")
+    assert again.inner_text() == "Scrub again: add 1 account"
+    again.click()
+    said = tab.locator("#confirmed")
+    said.locator("p").first.wait_for(timeout=60_000)
+    [(number, new_id)] = read_dictionary(corpus.root / "accounts.xlsx")[len(before):]
+    assert number == "99887766" and f"*****766 is {new_id}." in said.inner_text()
+    assert (corpus.out / "listed.csv").read_text() == LISTED.replace("99887766", new_id)
+    assert tab.locator("h4", has_text="Unsure").is_hidden()
+
+
 def make_listed(path):
     """Write the lines of LISTED as this type of file: cells, paragraphs or a page.
 
