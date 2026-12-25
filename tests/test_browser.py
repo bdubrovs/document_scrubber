@@ -399,6 +399,8 @@ def test_results_by_file(corpus, server, tab):
     assert len(cells[0][0].split("\n")) > 1 and len(cells[1][0].split("\n")) > 1  # their messages
     assert cells[0][2:] == cells[1][2:] == ["", "", "", "", ""]
     assert cells[2][2:] == ["1", "0", "1", "0", "Download"]
+    # The columns count in two ways, and the page says so.
+    assert "Still readable counts each number once" in tab.locator("#files-overview .hint").first.inner_text()
     assert "1 skipped" in tab.locator("#summary").inner_text()
     assert "1 failed" in tab.locator("#summary").inner_text()
     # A name opens that file's tab, not the tab at the row's place.

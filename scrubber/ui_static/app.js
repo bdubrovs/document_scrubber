@@ -487,7 +487,9 @@ function renderOverview(files, names, run) {
   box.setAttribute("aria-label", "Files in this run");
   box.tabIndex = 0;
   box.append(table);
-  $("files-overview").append(el("h3", "Files"), box);
+  // The columns count in two ways, so say which.
+  $("files-overview").append(el("h3", "Files"),
+    el("p", "SSNs and Accounts count every replacement. Still readable counts each number once.", "hint"), box);
 }
 
 // Build the vertical tab list. Panels are the Overview and each file section.
