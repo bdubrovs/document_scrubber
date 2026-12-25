@@ -4,8 +4,8 @@
   Flow: load settings -> user picks files -> Scrub: check sizes against the
   server's limits, start a batch (the server returns its ID), upload each
   file with that ID, ask for a run with the ID -> show the results: a warning,
-  then the Overview with the suspected numbers, then one tab per file; a
-  single file has no tabs.
+  then the Overview (a table of the files, then the suspected numbers), then
+  one tab per file; a single file has no tabs.
 
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
@@ -190,7 +190,7 @@ function clearResults() {
   $("results-section").hidden = true;
   $("run-error").hidden = true;
   $("readable").hidden = true;
-  for (const id of ["suspects", "results", "summary", "result-tabs"]) $(id).replaceChildren();
+  for (const id of ["files-overview", "suspects", "results", "summary", "result-tabs"]) $(id).replaceChildren();
   $("progress").textContent = "";
   // Reset the tab state so a one-file run after a multi-file run looks right.
   resultTabs = [];
@@ -217,22 +217,27 @@ function showResults(result) {
   }
   const tabbed = result.files.length > 1;
   const names = resultNames(result.files);
-  let ssn = 0, accounts = 0, failed = 0, skipped = 0;
+  let ssn = 0, accounts = 0, failed = 0, skipped = 0, warned = 0;
   result.files.forEach((file, index) => {
     for (const r of file.replacements) (r.kind === "ssn" ? ssn++ : accounts++);
     if (file.status === "failed") failed++;
     if (file.status === "skipped") skipped++;
+    if (file.warnings.length) warned++;
     box.append(renderFile(file, result.run, names[index], tabbed));
   });
   const parts = [`${plural(result.files.length, "file")}`, `${plural(ssn, "SSN")} and ${plural(accounts, "account number")} replaced`];
   if (skipped) parts.push(`${skipped} skipped`);
   if (failed) parts.push(`${failed} failed`);
+  if (warned) parts.push(`${plural(warned, "file")} with warnings`);
   const summary = $("summary");
   summary.replaceChildren(el("span", parts.join(" · ") + ". "));
   summary.append(el("span", `Saved in ${result.output_folder}.`));
   if (result.show_originals) summary.append(el("br"), el("strong", "Full original numbers are shown below."));
   renderSuspects(result.suspects);
-  if (tabbed) setUpResultTabs(result.files, names);
+  if (tabbed) {
+    renderOverview(result.files, names, result.run);
+    setUpResultTabs(result.files, names);
+  }
 }
 
 // The groups of suspected numbers, in the order they are shown.
@@ -349,31 +354,38 @@ function renderReplacements(replacements) {
   return div;
 }
 
-// run: the run's ID; download links name it, so they stop working (404)
-// after a newer run instead of fetching another run's file.
-// name: the display name (from resultNames, may have a disambiguation suffix).
-// tabbed: true when the run had more than one file, so the hint can point to the right place.
+// The line with a file's download link, and the hidden line under it that says
+// why a download failed. run: the run's ID, which the link names, so that it
+// stops working (404) after a newer run instead of fetching another run's file.
+// label: what a screen reader says instead of text, when text needs context.
+function downloadLink(file, run, text, label) {
+  const link = el("a", text);
+  if (label) link.setAttribute("aria-label", label);
+  link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
+  // No "download" name here: file.name may be masked, and an empty one made
+  // the WebKit test build on Windows save the file as "0" (not seen in
+  // Safari itself). The server sends it as an attachment, with its real
+  // name, so the page stays open.
+  const line = el("p");
+  const problem = el("p", null, "error");
+  problem.hidden = true;
+  problem.setAttribute("role", "alert");
+  link.addEventListener("click", (event) => checkDownload(event, link, problem));
+  line.append(link);
+  return [line, problem];
+}
+
+// One file's results: status, message, download, replacements and warnings.
+// run: the run's ID, for the download link. name: the file's name as
+// resultNames() gives it. tabbed: whether this run has tabs, so the hint can
+// say where the list of suspected numbers is.
 function renderFile(file, run, name, tabbed) {
   const section = el("section", null, "file");
   const head = el("div", null, "file-head");
   head.append(el("h3", name), el("span", file.status, `status ${file.status}`));
   section.append(head);
   if (file.message) section.append(el("p", file.message));
-  if (file.download !== null) {
-    const link = el("a", "Download scrubbed copy");
-    link.href = `/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`;
-    // No "download" name here: file.name may be masked, and an empty one made
-    // the WebKit test build on Windows save the file as "0" (not seen in
-    // Safari itself). The server sends it as an attachment, with its real
-    // name, so the page stays open.
-    const line = el("p");
-    const problem = el("p", null, "error");
-    problem.hidden = true;
-    problem.setAttribute("role", "alert");
-    link.addEventListener("click", (event) => checkDownload(event, link, problem));
-    line.append(link);
-    section.append(line, problem);
-  }
+  if (file.download !== null) section.append(...downloadLink(file, run, "Download scrubbed copy"));
   // Tell the user how many numbers are still readable and where to find the list.
   if (file.readable > 0) {
     section.append(el("p",
@@ -427,6 +439,55 @@ function tabNote(file) {
   if (file.warnings.length > 0) parts.push(plural(file.warnings.length, "warning"));
   if (file.readable > 0) parts.push(`${file.readable} still readable`);
   return parts.join(" \u00b7 ");
+}
+
+// Where a file goes in the Overview's table: failed files first, then skipped
+// ones, then those with warnings, then the rest.
+function problemRank(file) {
+  if (file.status === "failed") return 0;
+  if (file.status === "skipped") return 1;
+  return file.warnings.length ? 2 : 3;
+}
+
+// The Overview's table: one row per file, problem files first, so nobody has
+// to open every tab to find them. A file's name opens its tab.
+function renderOverview(files, names, run) {
+  const table = el("table");
+  const header = el("tr");
+  ["File", "Status", "SSNs", "Accounts", "Still readable", "Warnings", "Copy"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+  // index is the file's place in the run, which its tab goes by. The sort is
+  // stable: files of one rank keep the run's order.
+  const order = files.map((file, index) => ({ file, index }))
+    .sort((a, b) => problemRank(a.file) - problemRank(b.file));
+  for (const { file, index } of order) {
+    const open = el("button", names[index], "link");
+    open.type = "button";
+    open.addEventListener("click", () => showResult(index + 1, true));
+    const nameCell = el("td");
+    nameCell.append(open);
+    if (file.message) nameCell.append(el("div", file.message, "hint"));
+    const statusCell = el("td");
+    statusCell.append(el("span", file.status, `status ${file.status}`));
+    // Every replacement counts, also repeats that share a row on the file's
+    // tab. Files without a scrubbed copy have nothing to count.
+    const ssns = file.replacements.filter((r) => r.kind === "ssn").length;
+    const counts = [ssns, file.replacements.length - ssns, file.readable, file.warnings.length];
+    const copyCell = el("td");
+    if (file.download !== null) {
+      copyCell.append(...downloadLink(file, run, "Download", `Download scrubbed copy of ${names[index]}`));
+    }
+    const row = el("tr");
+    row.append(nameCell, statusCell, ...counts.map((n) => el("td", file.status === "ok" ? String(n) : "")), copyCell);
+    table.append(row);
+  }
+  // A long table scrolls in its own box, which the keyboard can reach.
+  const box = el("div", null, "files-list");
+  box.setAttribute("role", "region");
+  box.setAttribute("aria-label", "Files in this run");
+  box.tabIndex = 0;
+  box.append(table);
+  $("files-overview").append(el("h3", "Files"), box);
 }
 
 // Build the vertical tab list. Panels are the Overview and each file section.

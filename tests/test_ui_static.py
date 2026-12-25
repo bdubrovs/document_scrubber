@@ -100,7 +100,7 @@ def test_page_shows_suspects():
     html, js = text("index.html"), text("app.js")
     order = [html.index(part) for part in (
         'id="run-error"', '<p id="readable" class="error" role="alert" hidden></p>',
-        'id="result-view"', 'id="suspects"', 'id="results"')]
+        'id="result-view"', 'id="files-overview"', 'id="suspects"', 'id="results"')]
     assert order == sorted(order)
     # The warning is above the tab container so it stays visible on every tab.
     assert html.index('id="readable"') < html.index('id="result-view"')
@@ -108,7 +108,7 @@ def test_page_shows_suspects():
     # Everything old goes first: when a run starts, before anything can fail,
     # and when its results arrive.
     clear = js[js.index("function clearResults"):js.index("function showResults")]
-    assert '$("readable").hidden = true;' in clear and '["suspects", "results", "summary", "result-tabs"]' in clear
+    assert '$("readable").hidden = true;' in clear and '["files-overview", "suspects", "results", "summary", "result-tabs"]' in clear
     run = js[js.index("async function scrub()"):js.index("function clearResults")]
     assert run.index("clearResults();") < run.index("limitProblem(chosen)")
     assert show.index("clearResults();") < show.index("if (result.error)")
@@ -152,6 +152,19 @@ def test_page_groups_by_the_servers_row():
     assert "Look-alikes are different numbers" in render
     places = js[js.index("function placesCell"):js.index("function renderReplacements")]
     assert '"more place"' in places
+
+
+# Scenario: the script's part that draws the Overview's table of files.
+# Protects: it has every column, puts problem files first, and is emptied with
+# the other results before a new run.
+# A failure means a failed file is easy to miss, or an old table stays.
+def test_overview_lists_every_file():
+    js = text("app.js")
+    overview = js[js.index("function renderOverview"):js.index("function setUpResultTabs")]
+    assert '["File", "Status", "SSNs", "Accounts", "Still readable", "Warnings", "Copy"]' in overview
+    assert "problemRank(a.file) - problemRank(b.file)" in overview
+    clear = js[js.index("function clearResults"):js.index("function showResults")]
+    assert '"files-overview"' in clear
 
 
 # Scenario: compare the Settings tab's list of fields with every setting the

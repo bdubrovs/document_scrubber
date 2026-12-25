@@ -360,7 +360,9 @@ def test_broken_settings_file_is_repaired(corpus, server, tab):
 # Protects: a tab per file appears; each tab's note says the right status;
 # clicking a tab shows only that file's section; the warning stays visible on
 # every tab; the arrow, Home and End keys move between tabs; the Settings tab
-# leaves the chosen file alone; a one-file run after this one has no tabs.
+# leaves the chosen file alone; the Overview lists problem files first, with
+# their messages, and opens and downloads files; a missing copy gives an error
+# beside its link; a one-file run after this one has no tabs.
 # A failure means a file's results can't be reached, or a tab hides the warning.
 def test_results_by_file(corpus, server, tab):
     good_csv = corpus.root / "a.csv"
@@ -382,6 +384,33 @@ def test_results_by_file(corpus, server, tab):
 
     # The warning is visible from the start (a.csv has a readable number).
     assert "STILL READABLE" in tab.locator("#readable").inner_text()
+
+    # The Overview's table: failed, then skipped, then the rest, though a.csv
+    # was added first. A file without a copy has no counts and no link.
+    rows = tab.locator("#files-overview tr")
+    cells = [rows.nth(n).locator("td").all_inner_texts() for n in range(1, rows.count())]
+    assert [row[0].split("\n")[0] for row in cells] == ["bad.docx", "notes.txt", "a.csv"]
+    assert [row[1].lower() for row in cells] == ["failed", "skipped", "ok"]
+    assert len(cells[0][0].split("\n")) > 1 and len(cells[1][0].split("\n")) > 1  # their messages
+    assert cells[0][2:] == cells[1][2:] == ["", "", "", "", ""]
+    assert cells[2][2:] == ["1", "0", "1", "0", "Download"]
+    assert "1 skipped" in tab.locator("#summary").inner_text()
+    assert "1 failed" in tab.locator("#summary").inner_text()
+    # A name opens that file's tab, not the tab at the row's place.
+    tab.locator("#files-overview button", has_text="a.csv").click()
+    assert tab.evaluate("document.activeElement.id") == "result-tab-1"
+    assert tab.locator("#result-panel-1").is_visible()
+    # Its download link works; with the copy gone, the error shows beside it.
+    tab.click("#result-tab-0")
+    link = tab.locator("#files-overview a")
+    with tab.expect_download() as waiting:
+        link.click()
+    waiting.value.save_as(corpus.root / "from-overview.csv")
+    assert (corpus.root / "from-overview.csv").read_bytes() == (corpus.out / "a.csv").read_bytes()
+    (corpus.out / "a.csv").unlink()
+    link.click()
+    tab.locator("#files-overview .error", has_text="Can't download this file").wait_for()
+    assert tab.url == server.url
 
     all_panels = tab.locator("#overview, #results > section")
     for tab_index in range(4):
@@ -436,6 +465,7 @@ def test_many_files_stay_usable(corpus, server, tab):
     files = [{"name": n, "status": s, "message": "read error" if s == "failed" else "",
               "replacements": [], "warnings": [], "download": None, "readable": 0}
              for n, s in zip(names, statuses)]
+    files[250]["warnings"] = ["check this one"]
     result = {
         "exit_code": 0, "error": None, "files": files,
         "readable_note": "WARNING: test", "suspects": {"likely": {"total": 0, "items": []},
@@ -453,6 +483,12 @@ def test_many_files_stay_usable(corpus, server, tab):
 
     # 500 files → 501 tabs (Overview + 500 files).
     assert tab.locator("#result-tabs button").count() == 501
+    # The Overview lists them all: the failed file, the one with a warning, the
+    # rest in the run's order.
+    listed = tab.locator("#files-overview button").all_inner_texts()
+    assert len(listed) == 500
+    assert listed[:3] == ["failed_file.csv", "file250.csv", names[0]]
+    assert "1 file with warnings" in tab.locator("#summary").inner_text()
     # XSS name shown as text: no img element injected; the payload appears as
     # literal characters in the tab text (angle brackets visible, not parsed).
     assert tab.locator("#result-view img").count() == 0
