@@ -27,6 +27,7 @@ import sys
 
 import pytest
 
+from tests.conftest import read_dictionary
 from tests.test_end_to_end import START_PAGE, Page, build_corpus, everything_in, leaks
 
 BROWSERS = [b.strip() for b in os.environ.get("SCRUBBER_BROWSERS", "").split(",") if b.strip()]
@@ -311,3 +312,173 @@ def test_broken_settings_file_is_repaired(corpus, server, tab):
     tab.click("#edit-save")
     tab.locator("#edit-status", has_text="Saved 1 change.").wait_for()
     assert path.read_bytes() == good
+
+
+# ---------------------------------------------------------------------------
+# Approving, changing and denying suspected numbers
+# ---------------------------------------------------------------------------
+
+LISTED = "Note\nAccount 87654321\nAccount 234567890\n345678901\nref 99887766\n"
+PAUSE = 450  # ms; the page ignores a second click in the list within 400
+
+
+def show_list(corpus, tab, text=LISTED):
+    """Scrub a file with four suspected numbers, so the page lists them."""
+    source = corpus.root / "listed.csv"
+    source.write_text(text)
+    tab.set_input_files("#picker", source)
+    tab.click("#scrub")
+    tab.locator(".suspects").wait_for(timeout=60_000)
+    return source
+
+
+def row_of(tab, ending):
+    """The row of the number that ends with these digits."""
+    return tab.locator(".suspects tr", has=tab.locator("td.num", has_text=ending))
+
+
+def names_in(row):
+    """The texts of a row's buttons."""
+    return row.locator("button").all_inner_texts()
+
+
+def focused(tab):
+    """What the focused element is called, for people and screen readers alike."""
+    return tab.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent")
+
+
+# Scenario: decide every listed number with the keyboard, taking one decision
+# back, then scrub again.
+# Protects: nothing is decided in advance; each button does what it says and
+# the focus goes to the next step; the main button counts the decisions;
+# afterwards the page names the new ID, the copy and dictionary match, and the
+# denied number is folded away but still there.
+# A failure means numbers can't be approved in this browser or without a
+# mouse, or another number is added than the one chosen.
+def test_decide_on_the_page(corpus, server, tab):
+    show_list(corpus, tab)
+    again = tab.locator(".suspects button.primary")
+    assert again.inner_text() == "Scrub again" and again.is_disabled()
+    assert tab.get_by_role("button", name="Undo").count() == 0 and tab.locator(".denied").is_hidden()
+    assert names_in(row_of(tab, "321")) == ["Approve", "Deny"]
+    assert names_in(row_of(tab, "890")) == ["Approve", "Change to SSN", "Deny"]
+    assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
+
+    def press(ending, name):
+        """Press Enter on a row's button."""
+        tab.wait_for_timeout(PAUSE)
+        row_of(tab, ending).locator("button", has_text=name).press("Enter")
+
+    press("321", "Approve")
+    assert focused(tab) == "Undo *****321, row 2, column A (Note)"
+    assert again.inner_text() == "Scrub again: add 1 account" and again.is_enabled()
+    press("321", "Undo")
+    assert focused(tab) == "Approve *****321, row 2, column A (Note), as an account"
+    assert again.is_disabled()
+    press("321", "Approve")
+    press("890", "Change to SSN")
+    assert "Will be hidden as an SSN" in row_of(tab, "890").inner_text()
+    press("901", "Deny")
+    assert focused(tab) == "Denied (1): still readable in the copies"  # none left in its group
+    assert row_of(tab, "901").is_hidden() and tab.locator("h4", has_text="Possible SSNs").is_hidden()
+    assert again.inner_text() == "Scrub again: add 1 account, hide 1 SSN"
+
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    again.press("Enter")
+    said = tab.locator("#confirmed")
+    said.locator("p").first.wait_for(timeout=60_000)
+    [(number, new_id)] = read_dictionary(corpus.root / "accounts.xlsx")[len(before):]
+    assert number == "87654321" and f"*****321 is {new_id}." in said.inner_text()
+    assert "1 SSN replaced" in said.inner_text()
+    assert (corpus.out / "listed.csv").read_text() == (
+        f"Note\nAccount {new_id}\nAccount XXX-XX-XXXX\n345678901\nref 99887766\n")
+    assert tab.evaluate("document.activeElement.id") == "confirmed"
+
+    # The denied one is still denied, and can be taken back.
+    tab.click(".denied summary")
+    tab.wait_for_timeout(PAUSE)  # scrubbing again can take less than that
+    row_of(tab, "901").locator("button", has_text="Undo").click()
+    assert tab.locator("h4", has_text="Possible SSNs (1)").is_visible()
+    assert names_in(row_of(tab, "901")) == ["Approve", "Change to account", "Deny"]
+    assert leaks(tab.content(), ["87654321", "234-56-7890", "345-67-8901", "99887766"]) == []
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+
+
+# Scenario: double-click Approve, then double-click Deny on the first of two
+# numbers in one group.
+# Protects: the second click doesn't press Undo, or the row that moved up.
+# A failure means a double click undoes itself or decides another number.
+def test_double_click_decides_one_row(corpus, server, tab):
+    show_list(corpus, tab)
+    row_of(tab, "321").locator("button", has_text="Approve").dblclick()
+    assert names_in(row_of(tab, "321")) == ["Undo"]
+    tab.wait_for_timeout(PAUSE)
+    row_of(tab, "321").locator("button", has_text="Undo").click()
+    tab.wait_for_timeout(PAUSE)
+    row_of(tab, "321").locator("button", has_text="Deny").dblclick()
+    assert tab.locator(".denied summary").first.inner_text().startswith("Denied (1)")
+    assert names_in(row_of(tab, "890")) == ["Approve", "Change to SSN", "Deny"]
+
+
+# Scenario: the page has only just opened when the first button is clicked.
+# Protects: that click counts.
+# A failure means the first decision is silently lost.
+def test_first_click_counts(corpus, server, tab):
+    tab.add_init_script("performance.now = () => 50;")  # as right after opening
+    tab.reload()
+    show_list(corpus, tab)
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    assert names_in(row_of(tab, "321")) == ["Undo"]
+
+
+# Scenario: double-click Scrub again.
+# Protects: it is sent once: one row in the dictionary, no error.
+# A failure means the second click adds the account again or shows an error
+# in place of the results.
+def test_double_click_scrubs_once(corpus, server, tab):
+    show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    tab.locator(".suspects button.primary").dblclick()
+    tab.locator("#confirmed p").first.wait_for(timeout=60_000)
+    assert len(read_dictionary(corpus.root / "accounts.xlsx")) == len(before) + 1
+    assert sum(a.split("?")[0].endswith("/api/confirm") for a in tab.addresses) == 1
+
+
+# Scenario: the dictionary is open in Excel when Scrub again is clicked; it
+# is closed and the button is clicked again.
+# Protects: the reason stands beside the button, the decisions stay, and the
+# second click works.
+# A failure means everything has to be decided again.
+def test_refused_click_keeps_the_decisions(corpus, server, tab):
+    show_list(corpus, tab)
+    lock = corpus.root / "~$accounts.xlsx"
+    lock.write_text("x")
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    again = tab.locator(".suspects button.primary")
+    again.click()
+    tab.locator(".suspects p.error", has_text="open in Excel").wait_for()
+    assert names_in(row_of(tab, "321")) == ["Undo"]
+    assert again.inner_text() == "Scrub again: add 1 account" and again.is_enabled()
+    lock.unlink()
+    again.click()
+    tab.locator("#confirmed p").first.wait_for(timeout=60_000)
+
+
+# Scenario: the file is changed on disk between the scrub and Scrub again.
+# Protects: browsers that refuse to send it say so and nothing is added;
+# others send the new content, which is then scrubbed as a whole.
+# A failure means the dictionary changes although the copy wasn't made again.
+def test_changed_file_adds_nothing_or_all(corpus, server, tab):
+    source = show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    source.write_text(LISTED + "more 87654321\n")
+    tab.locator(".suspects button.primary").click()
+    failed = tab.locator(".suspects p.error", has_text="Couldn't send listed.csv")
+    failed.or_(tab.locator("#confirmed p").first).first.wait_for(timeout=60_000)
+    if failed.count():
+        assert read_dictionary(corpus.root / "accounts.xlsx") == before
+        assert "87654321" in (corpus.out / "listed.csv").read_text()
+    else:
+        assert "87654321" not in (corpus.out / "listed.csv").read_text()

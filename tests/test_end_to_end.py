@@ -65,6 +65,7 @@ from tests.conftest import (
     read_dictionary,
     write_dictionary,
 )
+from tests.test_word_handler import _add_parts
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = Path(__file__).resolve().parent / "offline_guard"
@@ -1021,3 +1022,98 @@ def test_mixed_ssn_headings_in_every_format(make_settings, tmp_path):
     assert {s.number for s in result.suspects} == set(rows[1][1:])
     assert {(s.reason, s.suggested_id) for s in result.suspects} == {("ssn_label", "")}
     assert result.exit_code == EXIT_STILL_READABLE
+
+
+# Scenario: one number, in several layouts, in the places every format has:
+# cells as text and as a number, a sentence, a Word number split over runs, a
+# workbook inside a Word file, a PDF table and sentence, a file name.
+# It is confirmed as an SSN.
+# Protects: before that it is listed and readable; afterwards it is gone from
+# every file and name, a phone and an amount stay, and scrubbing the copies
+# again changes nothing.
+# A failure means an SSN the person approved is still in one of the formats.
+@pytest.mark.parametrize("mode", ["dictionary", "last3"])
+def test_confirmed_ssn_in_every_format(make_settings, tmp_path, mode):
+    forms = ("234567890", "234 56 7890", "234.56.7890", "23456-7890", "234-56-7890")
+    kept = ("(555) 123-4567", "$234,567.89")
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "ref 234567890.csv").write_text("Note\n" + "".join(f"phone {f} x\n" for f in forms)
+                                              + "".join(f'"{k}"\n' for k in kept))
+    workbook = openpyxl.Workbook()
+    for value in (234567890, *forms, *kept):
+        workbook.active.append([value])
+    workbook.save(folder / "b.xlsx")
+    document = docx.Document()
+    paragraph = document.add_paragraph("Number ")
+    for part in ("234", "56", "7890"):
+        paragraph.add_run(part)
+    document.add_paragraph(" and ".join(kept))
+    document.add_table(rows=1, cols=1).rows[0].cells[0].text = forms[3]
+    document.save(str(folder / "c.docx"))
+    _add_parts(folder / "c.docx", {"word/embeddings/Sheet1.xlsx": (folder / "b.xlsx").read_bytes()})
+    pdf = pymupdf.open()
+    sheet = pdf.new_page()
+    draw_table(sheet, [("Name", "Contact"), ("Ann", forms[0]), ("Bob", kept[0])], (60, 200))
+    sheet.insert_text((60, 300), f"Paid {kept[1]}, ref {forms[3]}.")
+    pdf.save(folder / "d.pdf")
+    pdf.close()
+
+    def text_of(output):
+        """Everything in a copy, with a Word file's runs joined and its workbook opened."""
+        texts = [output.name, everything_in(output)]
+        if output.suffix == ".docx":
+            made = docx.Document(str(output))
+            texts += [p.text for p in made.paragraphs]
+            with zipfile.ZipFile(output) as archive:
+                inner = tmp_path / "inner.xlsx"
+                inner.write_bytes(archive.read("word/embeddings/Sheet1.xlsx"))
+            texts.append(everything_in(inner))
+        return "\n".join(texts)
+
+    before = run_scrub([folder], make_settings(mode=mode, output_folder=tmp_path / "before"))
+    assert "234567890" in {suspect.ssn for suspect in before.suspects}
+    for output in before.outputs:
+        assert leaks(text_of(output), forms), output.name
+
+    settings = make_settings(mode=mode)
+    result = run_scrub([folder], settings, confirmed_ssns={"234567890"})
+    assert [r.error for r in result.reports] == [None] * 4
+    for output in result.outputs:
+        text = text_of(output)
+        assert leaks(text, forms) == [], output.name
+        assert all(k in text for k in kept), output.name
+    assert "ref XXX-XX-XXXX.csv" in [output.name for output in result.outputs]
+    again = run_scrub([settings.output_folder], make_settings(mode=mode, output_folder=tmp_path / "again"),
+                      confirmed_ssns={"234567890"})
+    assert [r.result.replacements for r in again.reports] == [[]] * 4
+
+
+# Scenario: on the real page server, with the network blocked: scrub a file,
+# approve an account and an SSN, deny a third number, scrub again, stop.
+# Protects: the whole job works in the real program; the copy and the
+# dictionary are right; no answer and nothing in the terminal holds a full
+# number; no uploaded copy is left behind.
+# A failure means approving on the page only works in the tests, or leaks.
+def test_confirm_through_the_page(corpus, page):
+    source = corpus.root / "listed.csv"
+    source.write_text("Note\nAccount 87654321\n234567890\nref 99887766\n")
+    numbers = ["87654321", "234-56-7890", "99887766"]
+    first = _scrub_through_page(page, [source])
+    picks = {name: [i["pick"] for i in group["items"]] for name, group in first["suspects"].items()}
+
+    batch = page.post_json("/api/clear", {})[1]["batch"]
+    page.request("POST", f"/api/upload?name=listed.csv&batch={batch}", source.read_bytes())
+    status, second = page.post_json("/api/confirm", {
+        "batch": batch, "run": first["run"], "accounts": picks["likely"],
+        "ssns": picks["possible_ssn"], "denied": picks["unsure"]})
+    assert status == 200
+    [added] = second["confirmed"]["accounts"]
+    assert (corpus.out / "listed.csv").read_text() == f"Note\nAccount {added['id']}\nXXX-XX-XXXX\nref 99887766\n"
+    assert ("87654321", added["id"]) in read_dictionary(corpus.root / "accounts.xlsx")
+    assert len(second["denied"]) == 1 and leaks(json.dumps([first, second]), numbers) == []
+
+    page.interrupt()
+    assert page.process.wait(timeout=60) == 0
+    assert leaks("".join(iter(lambda: page.lines.get(timeout=5), None)), numbers) == []
+    assert not list((corpus.root / "tmp").iterdir())
