@@ -1,19 +1,23 @@
 """
 WHAT IS UNDER TEST
     scrubber/suspects.py: collect_suspects, better_reason, in_group,
-    suspects_path, and the REASON_TEXT dictionary.
+    suspects_path, the REASON_TEXT dictionary, and Suspect.can_be_account.
 
 HOW IT WORKS
-    Pure functions on made-up numbers and strings. No files, no dictionary.
-    Every account number is made up.
+    Pure-function tests use made-up numbers and strings with no files.
+    test_what_can_be_approved goes through a real run_scrub so the reasons
+    and suggested IDs come from the same detection rules the page uses.
+    Every account number and SSN is made up.
 """
 
 from __future__ import annotations
 
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
+from scrubber.run import run_scrub
 from scrubber.suspects import (
     GROUPS,
     MAX_PLACES,
@@ -26,6 +30,7 @@ from scrubber.suspects import (
     in_group,
     suspects_path,
 )
+from tests.conftest import write_dictionary
 
 
 def _sightings(*triples):
@@ -181,3 +186,157 @@ def test_better_reason():
     assert better_reason("beside", "nine_digits") == "nine_digits"
     # Same reason: returns the same string.
     assert better_reason("list", "list") == "list"
+
+
+# Scenario: Suspect.ssn is excluded from repr so it cannot appear in error
+# messages, debug output or logs.
+# Protects: a full SSN is never shown to anyone or written to disk through
+# an inadvertent str(suspect) call.
+# A failure means a full SSN appears in an error message or test output.
+def test_ssn_not_in_repr():
+    # key and number are made-up, different from the SSN value so the repr
+    # check is meaningful (key and number do appear in repr).
+    s = Suspect(key="99887766", number="99887766", reason="nine_digits",
+                ssn="234567890")
+    # repr must not contain the SSN value.
+    assert "234567890" not in repr(s), repr(s)
+    # key and number do appear, confirming repr is functional.
+    assert "99887766" in repr(s)
+    # The field itself is excluded from repr.
+    ssn_field = next(f for f in fields(Suspect) if f.name == "ssn")
+    assert not ssn_field.repr
+
+
+# Scenario: can_be_account is True for a number with a suggested ID or with
+# reason nine_digits; False for every other reason in NO_ID_REASONS.
+# Protects: the page shows an Approve button only for numbers that can be
+# added to the dictionary as they stand.
+# A failure means a button is shown for a number whose format can't be added,
+# or hidden for a plain 9-digit number whose status isn't known.
+def test_can_be_account():
+    def make(reason, suggested_id=""):
+        return Suspect(key="x", number="12345678", reason=reason,
+                       suggested_id=suggested_id)
+
+    # A suggested ID: always approvable.
+    assert make("label", "ACCT1").can_be_account is True
+    assert make("column", "ACCT2").can_be_account is True
+    # nine_digits: approvable even without an ID.
+    assert make("nine_digits").can_be_account is True
+    # Every other NO_ID_REASONS code: not approvable.
+    for reason in ("contains", "after_letters", "unclear",
+                   "ssn_elsewhere", "ssn_inside", "ssn_label",
+                   "unlabelled_letters"):
+        assert make(reason).can_be_account is False, f"reason={reason!r}"
+    # An unsure number without a suggested ID: not approvable.
+    assert make("unlabelled").can_be_account is False
+
+
+# Scenario: every row of the spec table, through a real run_scrub.
+# Protects: can_be_account and ssn use the same reasons and IDs the page
+# and report will see, so the buttons and approvals will work correctly.
+# A failure means the page would show the wrong buttons, or approving a
+# number as an SSN would not replace it.
+def test_what_can_be_approved(tmp_path, make_settings):
+    # Dictionary holds the two accounts needed for specific test cases.
+    # 44332211 is used to test "longer number holding a dictionary account".
+    # Every number is made up.
+    dict_path = write_dictionary(tmp_path / "accounts.xlsx",
+                                 [("44332211", "ACCT1")])
+    settings = make_settings(dictionary=dict_path)
+
+    def run_one(text: str):
+        """Scrub one CSV cell; return all resulting suspects."""
+        f = tmp_path / "input.csv"
+        f.write_text(text, encoding="utf-8")
+        return run_scrub([f], settings).suspects
+
+    # -----------------------------------------------------------
+    # Rows 1-7 of the spec table.  Each is a separate run so the
+    # suggested IDs start from ACCT2 each time (ACCT1 is taken).
+    # -----------------------------------------------------------
+
+    # Row 1: "Account 44556677" — an 8-digit account label; not an SSN.
+    suspects = run_one("Account 44556677")
+    assert len(suspects) == 1, suspects
+    s = suspects[0]
+    assert s.can_be_account, f"Account flag wrong: reason={s.reason!r}, suggested_id={s.suggested_id!r}"
+    assert not s.ssn, f"SSN flag wrong: {s.ssn!r}"
+
+    # Row 2: "Account 234567890" — 9-digit valid SSN and account.
+    suspects = run_one("Account 234567890")
+    assert len(suspects) == 1, suspects
+    s = suspects[0]
+    assert s.can_be_account, f"Account flag wrong: reason={s.reason!r}"
+    assert s.ssn == "234567890", f"SSN value wrong: {s.ssn!r}"
+
+    # Row 3: plain "234567890" — nine_digits reason; approvable as account or SSN.
+    suspects = run_one("234567890")
+    assert len(suspects) == 1, suspects
+    s = suspects[0]
+    assert s.can_be_account, f"Account flag wrong: reason={s.reason!r}"
+    assert s.ssn == "234567890", f"SSN value wrong: {s.ssn!r}"
+
+    # Row 4: "ID-234-56-7890" — ssn_inside; SSN only, not account.
+    suspects = run_one("ID-234-56-7890")
+    assert len(suspects) >= 1, suspects
+    # The main suspect is the one with ssn_inside reason.
+    main = next((s for s in suspects if s.reason == "ssn_inside"), None)
+    assert main is not None, f"ssn_inside suspect not found: {[s.reason for s in suspects]}"
+    assert not main.can_be_account, f"Account flag wrong: reason={main.reason!r}, suggested_id={main.suggested_id!r}"
+    assert main.ssn == "234567890", f"SSN value wrong: {main.ssn!r}"
+
+    # Row 5: "AB 7654321" — 7 digits with letter prefix; neither account nor SSN.
+    suspects = run_one("AB 7654321")
+    assert suspects, "expected at least one suspect"
+    # None should be approvable as account or SSN.
+    for s in suspects:
+        assert not s.ssn, f"SSN should be empty for AB 7654321, got {s.ssn!r}"
+        assert not s.can_be_account, f"Account flag wrong for AB 7654321: reason={s.reason!r}"
+
+    # Row 6: "SSN 1234567890" — 10 digits; labelled but can't be normalised to 9.
+    suspects = run_one("SSN 1234567890")
+    assert suspects, "expected at least one suspect"
+    for s in suspects:
+        assert not s.ssn, f"SSN should be empty for 10-digit number, got {s.ssn!r}"
+        assert not s.can_be_account, f"Account flag wrong for 10-digit: reason={s.reason!r}"
+
+    # Row 7: "44332211-2026" — longer number holding dictionary account ACCT1.
+    suspects = run_one("44332211-2026")
+    assert suspects, "expected at least one suspect"
+    s = suspects[0]
+    assert s.reason == "contains", f"Expected reason 'contains', got {s.reason!r}"
+    assert not s.can_be_account, f"Account flag wrong for contains: {s.suggested_id!r}"
+    assert not s.ssn, f"SSN should be empty for contains, got {s.ssn!r}"
+
+
+# Scenario: a number that is already an account in the dictionary stands
+# inside something longer, written so that it also looks like an SSN.
+# Protects: it isn't offered as an SSN, in any of those layouts.
+# A failure means one click turns a known account into XXX-XX-XXXX everywhere.
+@pytest.mark.parametrize("text", ["234567890-2026", "SSN: 234567890-2026", "234-56-7890-2026"])
+def test_known_account_is_not_offered_as_ssn(tmp_path, make_settings, text):
+    source = tmp_path / "input.csv"
+    source.write_text(text, encoding="utf-8")
+    known = write_dictionary(tmp_path / "known.xlsx", [("234567890", "ACCT1")])
+    other = write_dictionary(tmp_path / "other.xlsx", [("44332211", "ACCT1")])
+
+    # With another dictionary the same text is offered, so the check below
+    # is about the dictionary and nothing else.
+    assert [s.ssn for s in run_scrub([source], make_settings(dictionary=other)).suspects] == ["234567890"]
+    assert [s.ssn for s in run_scrub([source], make_settings(dictionary=known)).suspects] == [""]
+
+
+# Scenario: an SSN is replaced in one file; another file holds the same
+# digits without the leading zero, as Excel leaves them.
+# Protects: that short form can be approved as the full 9-digit SSN, and
+# isn't offered as an account.
+# A failure means the page lists part of a known SSN with no way to hide it.
+def test_ssn_that_lost_its_zero_can_be_approved(tmp_path, make_settings):
+    labelled, short = tmp_path / "a.csv", tmp_path / "b.csv"
+    labelled.write_text("SSN 034567890", encoding="utf-8")
+    short.write_text("34567890", encoding="utf-8")
+    dictionary = write_dictionary(tmp_path / "d.xlsx", [("44332211", "ACCT1")])
+
+    [suspect] = run_scrub([labelled, short], make_settings(dictionary=dictionary)).suspects
+    assert (suspect.reason, suspect.ssn, suspect.can_be_account) == ("ssn_elsewhere", "034567890", False)

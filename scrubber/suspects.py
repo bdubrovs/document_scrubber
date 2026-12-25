@@ -18,6 +18,10 @@ DATA FLOW
 KEY RULES
     * No full number outside the Excel list file: Sighting.original holds the
       original text; callers mask it with mask_account before showing it.
+    * Suspect.ssn holds a 9-digit value the person can confirm as an SSN.  It
+      is a full number and must NEVER reach a CSV report, the Excel list,
+      printed output or a dataclass repr. field(repr=False) keeps it out of
+      repr; report.py and save_suspects_list must never read it.
     * "Best" reason = earliest in REASONS (contains is best; unlabelled ones are worst).
     * No ID is suggested for a number that shouldn't simply be added to the
       dictionary (NO_ID_REASONS).
@@ -33,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from scrubber.detectors import account_chars, account_key
+from scrubber.detectors import account_chars, account_key, ssn_to_confirm
 
 # Reason codes, ordered best-to-worst within each group.
 REASONS: Tuple[str, ...] = (
@@ -121,7 +125,12 @@ class Suspect:
     places       up to MAX_PLACES (file, location) pairs, in sighting order
     count        total number of sightings (may exceed len(places))
     suggested_id the ID it would get, for the Excel list; set by run.py, empty
-                 for the reasons in NO_ID_REASONS
+                 for the reasons in NO_ID_REASONS.  Always a str, never None.
+    ssn          9-digit string to replace if approved as an SSN, or "".
+                 Set by collect_suspects from the sightings; cleared by run.py
+                 when the number is already a dictionary account.
+                 NEVER shown or logged: field(repr=False) keeps it out of repr,
+                 and report.py never reads this field.
     """
 
     key: str
@@ -130,11 +139,24 @@ class Suspect:
     places: List[Tuple[str, str]] = field(default_factory=list)
     count: int = 0
     suggested_id: str = ""
+    ssn: str = field(default="", repr=False)
 
     @property
     def group(self) -> str:
         """Which display group this suspect belongs to (likely / possible_ssn / unsure)."""
         return _REASON_GROUP.get(self.reason, "unsure")
+
+    @property
+    def can_be_account(self) -> bool:
+        """True when this suspect can be added to the dictionary as an account.
+
+        A number with a suggested ID can always be added.  A nine_digits number
+        can too: it may be an account number, not an SSN, and the person is best
+        placed to decide.  Every other reason either means the number can't be
+        added alone (contains, ssn_inside) or that it shouldn't be (ssn_label
+        while invalid, unlabelled_letters …).
+        """
+        return bool(self.suggested_id) or self.reason == "nine_digits"
 
 
 def better_reason(a: str, b: str) -> str:
@@ -197,9 +219,19 @@ def collect_suspects(
             s.count += 1
             if len(s.places) < MAX_PLACES:
                 s.places.append((file_name, sighting.location))
+            # First sighting that yields an SSN value wins; later ones don't
+            # override it, so a "label" sighting can't erase an earlier hit.
+            if not s.ssn:
+                s.ssn = ssn_to_confirm(sighting.original,
+                                       sighting.reason in SURE_SSN_REASONS)
 
     for key in {account_key(ssn) for ssn in ssns} & suspects.keys():
-        suspects[key].reason = "ssn_elsewhere"
+        s = suspects[key]
+        s.reason = "ssn_elsewhere"
+        # ssn_elsewhere is a SURE_SSN_REASONS code, so try again with the
+        # longest form seen and labelled=True if the loop didn't find one.
+        if not s.ssn:
+            s.ssn = ssn_to_confirm(s.number, True)
 
     # Sort: by group index first, then by reason rank within unsure only.
     # Likely ones preserve first-seen (reading) order.

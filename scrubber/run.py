@@ -256,6 +256,12 @@ def run_scrub(inputs: List[Path], settings: Settings, report: Optional[Path] = N
     replaced += [x for r in reports if r.result for x in r.result.replacements]
     suspects = collect_suspects(((r.name, r.suspects) for r in reports if r.copied),
                                 ssns=[x.original for x in replaced if x.kind == "ssn"])
+    # Digits that are an account in the dictionary are never offered as an SSN,
+    # also not when they stand inside something longer ("234567890-2026"):
+    # approving them would replace that known account with the SSN text.
+    for s in suspects:
+        if s.ssn and scrubber.dictionary.is_known(s.ssn):
+            s.ssn = ""
     # IDs for the ones that could be added to the dictionary as they are.
     accounts = [s for s in suspects if s.reason not in NO_ID_REASONS]
     for suspect, new_id in zip(accounts, scrubber.dictionary.next_ids(len(accounts))):
