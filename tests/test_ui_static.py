@@ -167,6 +167,25 @@ def test_overview_lists_every_file():
     assert '"files-overview"' in clear
 
 
+# Scenario: the script's parts that show per-file readable numbers: in the
+# file panel and in the tab note.
+# Protects: when a file has readable numbers, its own section says so and
+# points to where the suspect list is; the tab note also counts them.
+# A failure means a user opening a file's tab sees no sign that some numbers
+# in its scrubbed copy are still readable, and nothing points to the Overview.
+def test_render_file_readable_hint():
+    js = text("app.js")
+    # renderFile ends just before checkDownload.
+    render = js[js.index("function renderFile"):js.index("async function checkDownload")]
+    assert "file.readable" in render
+    assert '"on the Overview tab"' in render
+    assert '"above"' in render
+    # tabNote also shows the readable count on the tab strip.
+    note = js[js.index("function tabNote"):js.index("function problemRank")]
+    assert "file.readable" in note
+    assert "still readable" in note
+
+
 # Scenario: compare the Settings tab's list of fields with every setting the
 # program knows, and each choice field's options with the allowed values.
 # Protects: a setting added to settings.py is also added to the page, with

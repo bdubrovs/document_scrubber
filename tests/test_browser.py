@@ -382,6 +382,11 @@ def test_results_by_file(corpus, server, tab):
     assert "failed" in tab.locator("#result-tab-2").inner_text()
     assert "skipped" in tab.locator("#result-tab-3").inner_text()
 
+    # a.csv's tab and its own page say that a number is still readable there.
+    assert tab.locator("#result-tab-1 .tab-note").inner_text() == "1 replaced \u00b7 1 still readable"
+    hint = tab.locator("#result-panel-1 > .hint").text_content()
+    assert hint == "1 suspected number still readable in this copy or its name; see the list on the Overview tab."
+
     # The warning is visible from the start (a.csv has a readable number).
     assert "STILL READABLE" in tab.locator("#readable").inner_text()
 

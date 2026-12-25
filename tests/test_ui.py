@@ -439,6 +439,24 @@ def test_readable_count_per_file(page):
     assert len(skipped) == 1 and skipped[0]["readable"] == 0
 
 
+# Scenario: a run with one file that has a suspected number left readable
+# and a second file that fails to process entirely.
+# Protects: a failed file always gets readable=0 because it has no scrubbed
+# copy in which a number could be readable.
+# A failure means the overview might show a non-zero readable count for a
+# file the scrubber could not open.
+def test_failed_file_has_zero_readable(page):
+    page.upload("a.csv", b"Note\nAccount 87654321\n")
+    page.upload("bad.docx", b"not a Word file")
+    _, data = page.run()
+    files = {f["name"]: f for f in data["files"]}
+    # a.csv's suspected number reaches the run-wide list → readable is 1.
+    assert files["a.csv"]["readable"] > 0
+    # bad.docx failed: no copy produced, so readable must stay at the default 0.
+    assert files["bad.docx"]["status"] == "failed"
+    assert files["bad.docx"]["readable"] == 0
+
+
 # Scenario: this run's options: last-3-digits mode and show originals.
 # Protects: the page's choices override settings.ini for that run only.
 # A failure means the page's options are ignored.
