@@ -501,6 +501,35 @@ def test_change_to_account(corpus, server, tab):
     assert (corpus.out / "listed.csv").read_text() == LISTED.replace("345678901", new_id)
 
 
+# Scenario: look at a row's buttons in light and in dark mode.
+# Protects: Approve is green, Deny is red, the others keep the plain colour,
+# and the words on both are easy to read (contrast 4.5 or more).
+# A failure means the colours are gone or swapped, or a button can't be read.
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_approve_is_green_and_deny_is_red(corpus, server, tab, scheme):
+    tab.emulate_media(color_scheme=scheme)
+    show_list(corpus, tab)
+
+    def colours(name):
+        """The button's background and text colour, each as (red, green, blue)."""
+        found = row_of(tab, "890").locator("button", has_text=name).evaluate(
+            "b => [getComputedStyle(b).backgroundColor, getComputedStyle(b).color]")
+        return [tuple(int(n) for n in re.findall(r"\d+", value)[:3]) for value in found]
+
+    def light(colour):
+        """How bright a colour is, from 0 to 1 (the WCAG formula)."""
+        parts = [c / 255 / 12.92 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in colour]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    (approve, approve_text), (deny, deny_text) = colours("Approve"), colours("Deny")
+    assert approve[1] == max(approve) and approve[1] > approve[0] + 40
+    assert deny[0] == max(deny) and deny[0] > deny[1] + 40
+    for back, words in ((approve, approve_text), (deny, deny_text)):
+        dark, bright = sorted((light(back), light(words)))
+        assert (bright + 0.05) / (dark + 0.05) >= 4.5
+    assert colours("Change to SSN")[0] not in (approve, deny)
+
+
 # Scenario: one number stands in 30 rows of a CSV; open its row in the list.
 # Protects: every place is there, none is summed up as "more places".
 # A failure means the person can't see everywhere a number is.

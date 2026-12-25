@@ -143,6 +143,8 @@ details summary { cursor: pointer; color: var(--accent); }
 .decision { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .decision button { padding: 2px 10px; font-size: 0.95em; }
 .decision span { margin-right: 4px; }
+.decision .approve { background: var(--ok); border-color: var(--ok); color: var(--accent-text); }
+.decision .deny { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
 .denied { margin-top: 12px; }
 /* Spoken by screen readers, not shown */
 .read-aloud {

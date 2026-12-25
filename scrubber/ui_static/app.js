@@ -348,8 +348,8 @@ function renderSuspects(result) {
     table.insertBefore(row, next ? next.row : null);
     cell.replaceChildren();
     const about = `${item.number}, ${placeText(item.places[0], oneFile)}`;
-    const add = (text, label, choice) =>
-      cell.append(button(text, label, () => { if (!running && !tooSoon()) decide(entry, choice); }));
+    const add = (text, label, choice, className) =>
+      cell.append(button(text, label, () => { if (!running && !tooSoon()) decide(entry, choice); }, className));
     if (decision) {
       cell.append(el("span", DECIDED[decision]));
       add("Undo", `Undo ${about}`, null);
@@ -358,12 +358,12 @@ function renderSuspects(result) {
     const names = { account: "an account", ssn: "an SSN" };
     const suggested = group.key === "possible_ssn" ? "ssn" : "account";
     const other = suggested === "ssn" ? "account" : "ssn";
-    if (item[suggested]) add("Approve", `Approve ${about}, as ${names[suggested]}`, suggested);
+    if (item[suggested]) add("Approve", `Approve ${about}, as ${names[suggested]}`, suggested, "approve");
     if (item[other]) {
       const text = other === "ssn" ? "Change to SSN" : "Change to account";
       add(text, `${text}: ${about}`, other);
     }
-    add("Deny", `Deny ${about}`, "denied");
+    add("Deny", `Deny ${about}`, "denied", "deny");
   }
 
   // Carry out a click, say what it did, and keep the focus in the row: on Undo,
