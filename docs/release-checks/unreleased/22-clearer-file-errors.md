@@ -1,13 +1,13 @@
 ---
 pr: 22
 title: Say in plain words why a Word or Excel file can't be read
-commits: [734301f]
+commits: [734301f, 0637863]
 areas: [scrubber/run.py, README.md]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated, on 734301f: the full test suite passes on macOS with Python 3.12, 98.59% coverage. It covers plain text, an empty file, the first bytes of an old or password-protected Office file, and a file with one damaged part.
+- Automated, on 0637863: the full test suite passes on macOS with Python 3.12, 99% coverage. It covers plain text, an empty file, the first bytes of an old or password-protected Office file, a file with one damaged part, and a damaged workbook embedded in a Word file.
 
 ## Check before merge to main
 - [ ] **RC-22-01** · verify: manual · areas: word, excel, error messages
