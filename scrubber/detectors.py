@@ -1274,7 +1274,7 @@ _PLAIN_THINGS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     # Only blanks between: "01 15 2024", "15 2024".
     rf"{_APART}(?<!\d )(?:{_YEAR} {_M} {_D}|(?:{_M} {_D}|{_D} {_M}|{_D}) {_YEAR}){_ENDED}(?! \d)",
     rf"(?<!\d[./\\:,])(?:{PHONE_SHAPE.pattern}){_ENDED}",
-    rf"{_APART}{_ZIP_PLUS_4.pattern}{_ENDED}(?! \d)",
+    rf"{_APART}(?<!-){_ZIP_PLUS_4.pattern}{_ENDED}(?!-| \d)",
     r"[$€£¥] ?\d[\d.,]*(?![\d.,]|[-/\\]\d)|(?<![\d.,])\d[\d.,]* ?[$€£¥](?! ?\d)",
     r"(?<![^\W_])(?<!\*)(?<!\*[ \-])\*(?:[*\- ]*\*)?[^\W_]{1,3}(?![^\W_])"))  # a masked account: ***789
 # 1234.56 and 0.4375: a small decimal, not an account.

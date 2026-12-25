@@ -252,7 +252,7 @@ class TextScrubber:
 
         suspected += self._outside_ids(written or normalised, find_labelled_rest(
             normalised, covered=findings + suspected,
-            listing=[f for f in findings + suspected if f.reason not in (*NO_LABEL, "nine_digits")],
+            listing=[f for f in findings + suspected if f.reason not in NO_LABEL],
             ssn_label=ssn_label,
             digits_label=lambda f: not excluded and self._has_label(normalised, f, column_header, columns),
             letters_label=lambda f: not excluded and self._has_letters_label(

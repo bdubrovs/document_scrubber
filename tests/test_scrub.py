@@ -856,6 +856,9 @@ def test_net_limits(scrub_text, make_settings, tmp_path):
         ("87654321", "unclear"), ("99887766", "unclear")]
     assert scrub_text("dictionary", "Accounts 87654321/1, 99887766/2 and 1/5/2024")[1] == [
         ("87654321/1", "unclear"), ("99887766/2", "unclear")]
+    # Part of it is written like a ZIP code or a phone number.
+    for text in ("12345-6789-CD8800113", "CD-12345-6789/1", "12345-6789 1/2"):
+        assert "12345-6789" in str(scrub_text("dictionary", f"Account {text}")[1]), text
     assert scrub_text("dictionary", "Account 44,332,211")[1] == [("44,332,211", "contains")]
     path = write_dictionary(tmp_path / "cell.xlsx", [("44332211", "ACCT1")])
     scrubber = TextScrubber(make_settings(dictionary=path), AccountDictionary.load(path))
