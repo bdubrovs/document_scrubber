@@ -16,7 +16,8 @@
   The Dictionary tab lists the account numbers in the dictionary, filtered
   by a search box. It reloads when the tab opens, on each key press (200 ms
   delay), and when the Show checkbox or Try again is clicked. Numbers are
-  masked until Show is ticked.
+  masked until Show is ticked. Add, Remove and Undo each send the version of
+  the list on screen, then load it again; their messages are always masked.
 
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
@@ -1041,8 +1042,8 @@ function setUpEdit() {
 
 // ------------------------------------------------------------- dictionary
 // State for the dictionary tab: version for optimistic concurrency,
-// asked to discard answers from stale requests, and busy to block
-// concurrent changes.
+// asked to discard answers from stale requests, and busy to block concurrent
+// changes.
 let dictVersion = null;
 let dictAsked = 0;
 let dictBusy = false;
@@ -1066,6 +1067,10 @@ async function loadDictionary() {
     $("dict-list").hidden = false;
     $("dict-file").textContent = data.dictionary;
     dictVersion = data.version;
+    // Hint tells the user what ID the next account gets.
+    $("dict-hint").textContent = `Gets the ID ${data.next_id}. Leading zeros and dashes don't matter. Never add an SSN.`;
+    // Enable Add only when we have a version and no change is running.
+    $("dict-add").disabled = dictBusy;
     const { found, total, entries } = data;
     // Build the count message in four forms: no accounts, all shown,
     // filtered, and filtered with more out of view.
@@ -1092,28 +1097,129 @@ async function loadDictionary() {
     // the version of a list that the person can see.
     $("dict-entries").replaceChildren();
     dictVersion = null;
+    // Disable Add: without a version the server would refuse the request.
+    $("dict-add").disabled = true;
   }
 }
 
 // Draw the account list as a table with one row per entry. The number
 // column uses class "num" for the fixed-width font. replaceChildren drops
 // whatever was there; every string goes through textContent, never parsed.
+// Remove buttons are disabled when dictBusy, so a reload during a change
+// never re-enables them while the change is still running.
 function renderEntries(entries) {
   const table = el("table");
   const header = el("tr");
-  ["Account number", "Account ID"].forEach((h) => header.append(el("th", h)));
+  ["Account number", "Account ID", ""].forEach((h) => header.append(el("th", h)));
   table.append(header);
   for (const entry of entries) {
     const row = el("tr");
-    row.append(el("td", entry.number, "num"), el("td", entry.id));
+    // The Remove handler captures dictVersion at click time, so a list that
+    // reloads between render and click can't pair an old row with a new version.
+    const removeBtn = button("Remove", `Remove ${entry.number}, ${entry.id}`,
+      () => removeAccount(entry));
+    removeBtn.disabled = dictBusy;
+    const actionCell = el("td");
+    actionCell.append(removeBtn);
+    row.append(el("td", entry.number, "num"), el("td", entry.id), actionCell);
     table.append(row);
   }
   $("dict-entries").replaceChildren(table);
 }
 
-// Wire the search box, the Show checkbox and the Try again button.
+// Guard a dictionary change: take the busy lock, disable the form and row
+// buttons, run work(), reload the list, then release. Focus goes to focusId.
+// If work() throws, its message is shown in #dict-error; the list still
+// reloads so the tab stays consistent. The status bar is never touched here,
+// so callers set it themselves.
+async function changeDictionary(work, focusId) {
+  if (dictBusy) return;
+  dictBusy = true;
+  $("dict-add").disabled = true;
+  for (const btn of $("dict-entries").querySelectorAll("button")) btn.disabled = true;
+  $("dict-error").hidden = true;
+  try {
+    await work();
+  } catch (error) {
+    $("dict-error").textContent = error.message;
+    $("dict-error").hidden = false;
+  }
+  // Always reload so the list reflects what was changed (or wasn't).
+  await loadDictionary();
+  dictBusy = false;
+  // Re-enable everything: renderEntries made buttons disabled (dictBusy was true).
+  $("dict-add").disabled = dictVersion === null;
+  for (const btn of $("dict-entries").querySelectorAll("button")) btn.disabled = false;
+  // After a refused Remove there is no Undo to go to, and the clicked button
+  // was redrawn: the search box keeps a keyboard user near the list.
+  ($(focusId) || $("dict-search")).focus();
+}
+
+// A number for a message: only its last 3 characters, like the server masks
+// it. Messages stay after "Show full account numbers" is unticked, so they
+// never hold a full number, whatever the list shows.
+function masked(number) {
+  return "*".repeat(Math.max(0, number.length - 3)) + number.slice(-3);
+}
+
+// Submit the Add form: send the number and version, show what was added.
+// The number is cleared on success; the text and focus stay after an error.
+async function addAccount(event) {
+  event.preventDefault();
+  const number = $("dict-number").value.trim();
+  const version = dictVersion;  // capture at submit time
+  await changeDictionary(async () => {
+    const data = await api("/api/dictionary/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version, number }),
+    });
+    // Build the status: number and ID, an optional note, an optional backup.
+    let statusText = `Added: ${data.number} is ${data.id}. Later runs replace it in every file.`;
+    if (data.note) statusText += ` ${data.note}`;
+    if (data.backup) statusText += ` Backup of the dictionary as it was: ${data.backup}.`;
+    $("dict-number").value = "";
+    $("dict-status").replaceChildren(el("p", statusText));
+  }, "dict-number");
+}
+
+// Click Remove on a row: send the row number and version captured at click
+// time, so a list reload between render and click can't mismatch them.
+function removeAccount(entry) {
+  if (tooSoon()) return;
+  const version = dictVersion;  // capture at click time
+  const number = masked(entry.number);
+  changeDictionary(async () => {
+    const data = await api("/api/dictionary/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version, row: entry.row }),
+    });
+    const undoBtn = button("Undo", `Undo removing ${number}`, () => undoRemoval(data.undo));
+    undoBtn.id = "dict-undo";
+    let statusText = `Removed ${number} (${entry.id}). Later runs leave this number readable. Its ID won't be given to another account.`;
+    if (data.backup) statusText += ` Backup of the dictionary as it was: ${data.backup}.`;
+    $("dict-status").replaceChildren(el("p", statusText), undoBtn);
+  }, "dict-undo");
+}
+
+// Click the Undo button after a Remove: put the file back; on error, the
+// Undo button stays so the click can be repeated after closing Excel.
+function undoRemoval(token) {
+  if (tooSoon()) return;
+  changeDictionary(async () => {
+    const data = await api("/api/dictionary/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ undo: token }),
+    });
+    $("dict-status").replaceChildren(el("p", `Put back: ${data.id}.`));
+  }, "dict-search");
+}
+
+// Wire the search box, the Show checkbox, the form and the Try again button.
 // The search debounces to 200 ms so we don't send on every keystroke;
-// the other two reload at once.
+// the Show checkbox, retry and form submit fire at once.
 function setUpDictionary() {
   let searchTimer = null;
   $("dict-search").addEventListener("input", () => {
@@ -1122,6 +1228,7 @@ function setUpDictionary() {
   });
   $("dict-show").addEventListener("change", loadDictionary);
   $("dict-retry").addEventListener("click", loadDictionary);
+  $("dict-form").addEventListener("submit", addAccount);
 }
 
 // ------------------------------------------------------------------ start

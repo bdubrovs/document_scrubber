@@ -94,8 +94,8 @@ KEY RULES (security)
     * The latest list and the SSNs approved so far (LastRun) hold full numbers.
       They live in memory only, until the next Scrub or until the page stops.
     * Dictionary numbers are masked by default (show_originals defaults to
-      False on list and add); shown_number applies the same rule as the
-      Scrub tab.
+      False on list); shown_number applies the same rule as the Scrub tab.
+      The answer to an add is always masked.
     * version_of identifies a particular on-disk state of the dictionary; the
       tab echoes it back on each write so any concurrent change is detected
       before saving.
@@ -1023,15 +1023,12 @@ class Handler(BaseHTTPRequestHandler):
     def _dictionary_add(self):
         """Add an account number to the dictionary (busy lock required).
 
-        Body: {"version": str, "number": str, "show_originals": bool}.
-        show_originals defaults to False; the reply's number is masked accordingly.
+        Body: {"version": str, "number": str}. The number in the answer is
+        always masked: the page puts it in a message that stays on screen.
         """
         data = self._read_json()
         if data is None:
             return
-        show = data.get("show_originals", False)
-        if not isinstance(show, bool):
-            return self._error(400, "bad options")
         version = data.get("version")
         typed = data.get("number")
         app = self.app
@@ -1049,7 +1046,7 @@ class Handler(BaseHTTPRequestHandler):
             self._remember_version(settings, result.version)
             app.undo = None
             return {
-                "number": shown_number(result.number, show),
+                "number": shown_number(result.number, False),
                 "id": clean(result.account_id),
                 "note": result.note,
                 "backup": clean(result.backup.name) if result.backup else None,

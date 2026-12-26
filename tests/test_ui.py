@@ -1818,7 +1818,7 @@ def test_dictionary_add_remove_undo(page):
     status, add_data = page.dict_tab("add", version=version, number="55566677")
     assert status == 200
     assert add_data["id"] == "ACCT4"
-    assert add_data["number"].startswith("*")  # masked by default
+    assert add_data["number"] == "*****677"  # always masked
     assert page.app.undo is None
     assert page.app.own_version is not None
 
@@ -2018,13 +2018,8 @@ def test_dictionary_bad_requests(page):
     status, data = page.dict_tab("list", show_originals=5)
     assert status == 400 and "bad options" in data["error"]
 
-    # add: show_originals not a bool → 400
-    _, ld = page.dict_tab("list")
-    status, data = page.dict_tab("add", version=ld["version"],
-                                   number="55566677", show_originals=5)
-    assert status == 400 and "bad options" in data["error"]
-
     # remove: row is True (bool, not int) → 400
+    _, ld = page.dict_tab("list")
     status, data = page.dict_tab("remove", version=ld["version"], row=True)
     assert status == 400 and "bad choice" in data["error"]
 

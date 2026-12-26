@@ -73,7 +73,9 @@ def test_script_requests_use_secret():
     assert js.count("fetch(") == 1  # every request goes through api()
     assert re.findall(r'api\("(/api/[a-z/]+)', js) == ["/api/settings", "/api/clear", "/api/run",
                                                         "/api/confirm", "/api/settings/edit",
-                                                        "/api/settings/save", "/api/dictionary/list"]
+                                                        "/api/settings/save", "/api/dictionary/list",
+                                                        "/api/dictionary/add", "/api/dictionary/remove",
+                                                        "/api/dictionary/undo"]
     assert "`/api/upload?name=${encodeURIComponent(files[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
@@ -236,3 +238,28 @@ def test_dictionary_tab_is_masked_at_first():
     load = js[js.index("async function loadDictionary"):js.index("function renderEntries")]
     assert 'body: JSON.stringify' in load
     assert 'show_originals' in load and 'search' in load
+
+
+# Scenario: what Remove sends to the server when the user clicks its button.
+# Protects: account numbers never travel in a URL or a log line; only the
+# version and the Excel row number are sent, never the account number itself.
+# A failure means an account number could appear in a request log.
+def test_dictionary_sends_rows_not_numbers():
+    js = text("app.js")
+    # Find the stringify call for the remove route and check its keys.
+    section = js[js.index('"/api/dictionary/remove"'):js.index('"/api/dictionary/undo"')]
+    stringify = section[section.index("JSON.stringify"):section.index("JSON.stringify") + 80]
+    assert "row" in stringify and "version" in stringify
+    assert "number" not in stringify
+
+
+# Scenario: the messages after Add and Remove, which stay on screen.
+# Protects: they only ever hold the masked number, so unticking "Show full
+# account numbers" really hides every number.
+# A failure means a full number stays readable in a message after it was hidden.
+def test_dictionary_messages_are_masked():
+    js = text("app.js")
+    add = js[js.index("async function addAccount"):js.index("function removeAccount")]
+    assert "show_originals" not in add
+    remove = js[js.index("function removeAccount"):js.index("function undoRemoval")]
+    assert remove.count("entry.number") == 1 and "masked(entry.number)" in remove
