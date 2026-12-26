@@ -312,11 +312,12 @@ function suspectTable() {
 // The server sends only the first items of a very long group, so say how many
 // more there are.
 function renderSuspects(result) {
-  const rows = [];  // {item, group, decision, folded, row, cell, type} for every number shown
+  const rows = [];  // {item, group, decision, folded, row, cell, type, ownId} for every number shown
   if (!result.denied.length && !SUSPECT_GROUPS.some(([key]) => result.suspects[key].total)) return;
   const oneFile = result.files.length === 1;
   const box = el("div", null, "suspects");
-  box.append(el("h3", "Suspected numbers: not replaced"), el("p", "Nothing changes until you click Scrub again."));
+  box.append(el("h3", "Suspected numbers: not replaced"), el("p", "Nothing changes until you click Scrub again. " +
+    "An account you approve gets the next ACCT ID, unless you type one, such as SMITH-1."));
 
   const groups = SUSPECT_GROUPS.map(([key, title]) => {
     const { total, items } = result.suspects[key];
@@ -364,6 +365,7 @@ function renderSuspects(result) {
     if (decision) {
       cell.append(el("span", DECIDED[decision]));
       add("Undo", `Undo ${about}`, null);
+      if (decision === "account") cell.append(ownIdField(entry, about));
       return;
     }
     const names = { account: "an account", ssn: "an SSN" };
@@ -413,6 +415,21 @@ function renderSuspects(result) {
   $("suspects").append(box);
 }
 
+// The field for an ID of the person's own. What is typed is kept in the row,
+// so it is still there after an error, or after Undo and Approve.
+function ownIdField(entry, about) {
+  const label = el("label", "ID (optional)");
+  const input = el("input");
+  input.type = "text";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.value = entry.ownId;
+  input.setAttribute("aria-label", `ID (optional) for ${about}`);
+  input.addEventListener("input", () => { entry.ownId = input.value; });
+  label.append(input);
+  return label;
+}
+
 // The file is only named when there are several.
 function placeText(place, oneFile) {
   return oneFile ? place.where : `${place.file}: ${place.where}`;
@@ -447,7 +464,7 @@ function suspectRow(item, group, oneFile, decision) {
   const type = el("td");  // place() fills it in
   row.append(el("td", item.number, "num"), type, where, last);
   // folded: it came denied from the server, so it sits in the folded list.
-  return { item, group, decision, folded: decision === "denied", row, cell, type };
+  return { item, group, decision, folded: decision === "denied", row, cell, type, ownId: "" };
 }
 
 // Send the same files again with every decision, and show the new results.
@@ -462,8 +479,9 @@ async function confirmDecisions(run, rows, box, again, status, problem, update) 
   running = true;
   renderChosen();
   problem.hidden = true;
-  box.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  box.querySelectorAll("button, input").forEach((b) => { b.disabled = true; });
   const picks = (choice) => rows.filter((r) => r.decision === choice).map((r) => r.item.pick);
+  const ids = rows.filter((r) => r.decision === "account").map((r) => r.ownId.trim());  // same order as the accounts
   let result = null;
   try {
     status.textContent = "Scrubbing again…";
@@ -472,7 +490,7 @@ async function confirmDecisions(run, rows, box, again, status, problem, update) 
     result = await api("/api/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ batch, run, accounts: picks("account"), ssns: picks("ssn"), denied: picks("denied") }),
+      body: JSON.stringify({ batch, run, accounts: picks("account"), ids, ssns: picks("ssn"), denied: picks("denied") }),
     });
   } catch (error) {
     status.textContent = "";
@@ -486,7 +504,7 @@ async function confirmDecisions(run, rows, box, again, status, problem, update) 
     showResults(result);
     $("confirmed").focus();
   } else {
-    box.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+    box.querySelectorAll("button, input").forEach((b) => { b.disabled = false; });
     update();
     again.focus();
   }

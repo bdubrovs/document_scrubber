@@ -46,9 +46,13 @@ resolves: []
   **What:** an account can be added with an ID of your own.
   **How:** on the Dictionary tab add a made-up number with the ID `SMITH-1`, and scrub a file that holds the number. Add another number with the ID `smith1`, then without an ID.
   **Expected:** the copy shows `SMITH-1`. `smith1` is refused because it is taken, and both fields keep what you typed. Without an ID the account gets the next `ACCT` number.
+- [ ] **RC-23-09** · verify: manual · areas: page
+  **What:** an ID of your own can be typed for an account approved on the Scrub tab.
+  **How:** scrub a file with two made-up accounts that aren't in the dictionary. Approve both, type `ACCT1` as the ID of the first and click Scrub again. Change it to `LEE-1`, leave the other ID empty and click again.
+  **Expected:** the first click is refused, names the number by its last 3 digits, adds nothing and keeps your decisions. The second adds both; the copy shows `LEE-1` and the next `ACCT` ID.
 
 ## Known limits
-- IDs you type yourself aren't remembered after a removal, so the page can't stop you from using one again. The Scrub tab still gives `ACCT` IDs only.
+- IDs you type yourself aren't remembered after a removal, so the page can't stop you from using one again.
 - An account can't be edited. To change its ID, remove it and add it again with the new one.
 - Undo goes back one step only.
 - The highest ID used is stored in the workbook's properties. If another program saves the file without them, the ID of a removed last account can be given out again.

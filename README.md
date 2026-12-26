@@ -431,7 +431,7 @@ masked until you tick **Show full account numbers**.
   - an SSN: one written `123-45-6789`, or one you approved as an SSN on the Scrub
     tab. Nine plain digits are accepted with a warning, as they can be either;
   - an ID of your own that another account has (`smith1` counts as `SMITH-1`), that
-    contains an account number from the dictionary, or that is `ACCT` and a number.
+    contains an account number from the dictionary or an SSN you approved, or that is `ACCT` and a number.
     It starts with a letter and has at most 30 letters, digits, dashes and
     underscores, with at most 8 digits.
 - **Remove:** happens at once, with an **Undo** beside the message. Later runs leave
@@ -587,7 +587,9 @@ Nothing changes until you click **Scrub again**. Until then the row stays where 
 and **Undo** beside it takes the decision back, also after **Deny**. **Scrub again** scrubs the same files again and says which IDs the accounts got.
 
 - **Approved accounts** are saved in the dictionary, so every later run replaces
-  them too. **Approved SSNs** are never saved: they are replaced in these files, and
+  them too. Each gets the next `ACCT` ID, unless you type your own in **ID (optional)**
+  in its row, with the same rules as [on the Dictionary tab](#on-the-dictionary-tab).
+  If one ID can't be used, nothing is added and the page says which number it is about. **Approved SSNs** are never saved: they are replaced in these files, and
   a new **Scrub** lists them again.
 - **Denied numbers** stay denied while you scrub the same files again. To take one
   back after that, open **Denied** below the list and click **Undo**. A new

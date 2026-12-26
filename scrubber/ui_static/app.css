@@ -149,6 +149,13 @@ details summary { cursor: pointer; color: var(--accent); }
 .decision span { margin-right: 4px; }
 .decision .approve { background: var(--ok); border-color: var(--ok); color: var(--accent-text); }
 .decision .deny { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+/* The optional ID of an approved account, on a line of its own. */
+.decision label { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; flex-basis: 100%; font-size: 0.95em; }
+/* width: a text field is wide by itself, and would push a narrow screen's list out of view. */
+.decision input {
+  flex: 1 1 80px; width: 80px; min-width: 0; max-width: 200px; padding: 2px 6px; font: inherit;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+}
 .denied { margin-top: 12px; }
 /* Spoken by screen readers, not shown */
 .read-aloud {

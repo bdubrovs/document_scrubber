@@ -754,6 +754,53 @@ def test_decide_on_the_page(corpus, server, tab):
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
 
 
+# Scenario: two accounts are approved with IDs typed in their rows. One ID is
+# refused; after Undo and Approve it is still there, and is corrected.
+# Protects: each ID goes to its own number; a refusal says which number it is
+# about and keeps both decisions and both IDs; the fields fit a narrow screen.
+# A failure means IDs are swapped between accounts, or everything has to be
+# typed again after a mistake.
+def test_own_ids_on_the_scrub_tab(corpus, server, tab):
+    show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    row_of(tab, "901").locator("button", has_text="Change to account").click()
+    tab.wait_for_timeout(PAUSE)
+    assert tab.locator(".suspects input").count() == 1
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    tab.keyboard.press("Tab")  # from Undo to the ID field
+    tab.keyboard.type("ACCT1")
+    row_of(tab, "901").locator("input").fill(" LEE-1 ")
+    again = tab.locator(".suspects button.primary")
+    again.click()
+    tab.locator(".suspects .error", has_text="the ID for the number ending 321").wait_for(timeout=60_000)
+    assert read_dictionary(corpus.root / "accounts.xlsx") == before
+    assert again.inner_text() == "Scrub again: add 2 accounts"
+    # The ID fields fit on a phone-size screen too, without scrolling sideways.
+    size = tab.viewport_size
+    tab.set_viewport_size({"width": 380, "height": 760})
+    assert tab.evaluate("[...document.querySelectorAll('.suspects table')]"
+                        ".every((t) => t.getBoundingClientRect().right <= innerWidth)")
+    tab.set_viewport_size(size)
+
+    tab.wait_for_timeout(PAUSE)  # scrubbing can be refused in less than that
+    row_of(tab, "321").locator("button", has_text="Undo").click()
+    assert row_of(tab, "321").locator("input").count() == 0
+    tab.wait_for_timeout(PAUSE)
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    assert row_of(tab, "321").locator("input").input_value() == "ACCT1"
+    row_of(tab, "321").locator("input").fill("SMITH-1")
+    again.click()
+    said = tab.locator("#confirmed")
+    said.locator("p").first.wait_for(timeout=60_000)
+    assert "*****321 is SMITH-1" in said.inner_text() and "is LEE-1" in said.inner_text()
+    assert dict(read_dictionary(corpus.root / "accounts.xlsx")[len(before):]) == {
+        "87654321": "SMITH-1", "345678901": "LEE-1"}
+    copy = (corpus.out / "listed.csv").read_text()
+    assert "Account SMITH-1\n" in copy and "\nLEE-1\n" in copy
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico") and "/api/confirm" not in p] == []
+
+
 # Scenario: a number that looks like an SSN is really an account: click Change
 # to account, then scrub again.
 # Protects: the button says what will happen, the number goes into the

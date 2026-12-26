@@ -14,8 +14,7 @@ DATA FLOW
       -> is_known() / known_id(): is this number listed, and its ID
     Adding accounts (confirm.py and manage.py, only after a person approved):
       -> id_for(): known number -> its ID; new number -> the ID the person
-         typed (Dictionary tab only) or the next ACCT ID (ACCT4), remembered
-         in memory only
+         typed or the next ACCT ID (ACCT4), remembered in memory only
       -> save(): safety checks, reload verification, backup copy, then new
          rows appended and the file replaced in one step
     Removing an account (manage.py, via Dictionary tab):

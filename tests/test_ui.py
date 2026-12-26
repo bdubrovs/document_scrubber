@@ -20,6 +20,7 @@ import re
 import tempfile
 import threading
 import urllib.parse
+from dataclasses import replace
 from pathlib import Path
 
 import pymupdf
@@ -1360,6 +1361,30 @@ def test_confirm_account(listed):
     assert listed.app.uploads is None and not listed.app.busy.locked()
 
 
+# Scenario: an account is approved with an ID that is taken, with one that
+# isn't text, then with a good one.
+# Protects: the first two add nothing, scrub nothing and leave the list usable;
+# the good one is saved, used in the copy and named in the answer.
+# A failure means a typed ID is ignored, or a refused one costs all decisions.
+def test_confirm_with_own_id(listed):
+    before = copy_text(listed)
+    status, data = listed.confirm(accounts=[ACCOUNT], ids=["acct-2"])
+    assert status == 400 and data["error"].startswith("the ID for the number ending 677: ")
+    assert listed.confirm(accounts=[ACCOUNT], ids=[5]) == (400, {"error": "bad choice"})
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS and copy_text(listed) == before
+    assert listed.app.uploads is None and not listed.app.busy.locked()
+
+    # An SSN approved in an earlier round, here without its zero.
+    listed.app.last = replace(listed.app.last, ssns=frozenset({"034991122"}))
+    status, data = listed.confirm(accounts=[ACCOUNT], ids=["REF-34991122"])
+    assert status == 400 and "digits of an SSN you approved" in data["error"]
+
+    status, data = listed.confirm(accounts=[ACCOUNT], ids=["SMITH-1"])
+    assert status == 200 and data["confirmed"]["accounts"] == [{"number": "*****677", "id": "SMITH-1"}]
+    assert read_dictionary(listed.dictionary) == SAMPLE_ROWS + [("44556677", "SMITH-1")]
+    assert "SMITH-1,234567890" in copy_text(listed)
+
+
 # Scenario: the 9 digits are approved as an SSN.
 # Protects: they are replaced everywhere, also after "phone"; the dictionary
 # isn't touched and nothing on disk holds them.
@@ -1668,7 +1693,7 @@ def test_twins_are_marked(page):
 
 
 # Scenario: a request larger than thousands of decisions could ever be.
-# Protects: 413, before it is read; a list of 10,000 still fits.
+# Protects: 413, before it is read; a list of 10,000 with the longest IDs still fits.
 # A failure means a request can fill the memory, or a long list can't be sent.
 def test_confirm_body_limit(listed):
     listed.new_batch()
@@ -1676,7 +1701,8 @@ def test_confirm_body_limit(listed):
     status, data = listed.json("POST", "/api/confirm", b"",
                                headers={"Content-Length": str(ui.MAX_CONFIRM_BYTES + 1)})
     assert status == 413 and data["error"] == "request too large"
-    assert len(json.dumps(list(range(10_000)))) < ui.MAX_CONFIRM_BYTES
+    longest = {"accounts": list(range(10_000)), "ids": ["X" * 30] * 10_000}
+    assert len(json.dumps(longest)) < ui.MAX_CONFIRM_BYTES
 
 
 # Scenario: the list comes from a run that keeps the last 3 digits.

@@ -184,7 +184,7 @@ MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
-MAX_CONFIRM_BYTES = 256 * 1024  # /api/confirm: one position for every decided number
+MAX_CONFIRM_BYTES = 512 * 1024  # /api/confirm: a position, and maybe an ID, for every decided number
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 PAGE_ROWS = 1000              # suspected numbers sent to the page per group
 CHUNK = 1024 * 1024
@@ -907,9 +907,10 @@ class Handler(BaseHTTPRequestHandler):
         """Carry out what was approved and denied, and scrub the files again.
 
         Body: {"batch": ID, "run": run ID, "accounts": [positions], "ssns":
-        [positions], "denied": [positions]}. "denied" is the complete set, so
-        taking a denial back works too. Mode and "show originals" are those
-        of the run whose list the page shows.
+        [positions], "denied": [positions], "ids": [texts]}. "ids" holds the ID
+        typed for each of "accounts", "" for the next ACCT ID; it may be left
+        out. "denied" is the complete set, so taking a denial back works too.
+        Mode and "show originals" are those of the run whose list the page shows.
         """
         options = self._read_json(MAX_CONFIRM_BYTES)
         if options is None:
@@ -933,18 +934,23 @@ class Handler(BaseHTTPRequestHandler):
                                    "nothing was added. Scrub the files again")
             try:
                 choice = read_choice(last.suspects, options.get("accounts"), options.get("ssns"),
-                                     options.get("denied"))
+                                     options.get("denied"), options.get("ids"))
                 settings = replace(app.settings(), mode=last.mode)
             except ValueError as exc:
                 raise Refused(400, str(exc)) from None
             except SettingsError as exc:
                 raise Refused(500, f"settings problem: {clean(exc)}") from None
             files = self._batch_files()
+            # The earlier SSNs too, or this scrub writes them back into the copies.
+            ssns = last.ssns | choice.ssns
             # Everything is checked and the files are here: only now save.
             # dictionary_lock keeps the tab's list read consistent with this save.
             try:
                 with app.dictionary_lock:
-                    added = add_accounts(choice.accounts, settings) if choice.accounts else Added([], None)
+                    added = (add_accounts(choice.accounts, settings, choice.own_ids, ssns)
+                             if choice.accounts else Added([], None))
+            except NotAccepted as exc:  # an ID that can't be used; holds no number
+                raise Refused(400, clean(exc)) from None
             except DictionaryError as exc:
                 raise Refused(400, safe_error(exc)) from None
             backup = clean(added.backup.name) if added.backup else None
@@ -952,8 +958,6 @@ class Handler(BaseHTTPRequestHandler):
             # nothing new, so the next answer can't name it any more.
             saved = "" if not added.ids else (
                 "the accounts are in the dictionary" + (f" (backup: {backup})" if backup else "") + ", but ")
-            # The earlier SSNs too, or this scrub writes them back into the copies.
-            ssns = last.ssns | choice.ssns
             try:
                 result = run_scrub(files, settings, confirmed_ssns=ssns)
             except Exception as exc:  # noqa: BLE001 (say that the accounts were saved)

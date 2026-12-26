@@ -561,7 +561,7 @@ def test_add_with_own_id(make_settings):
 def test_own_id_refusals(tmp_path, typed, message):
     path = write_dictionary(tmp_path / "a.xlsx", [("0044332211", "CUST-7"), ("12", "ACCT1")])
     with pytest.raises(NotAccepted, match=message) as refused:
-        check_id(typed, "AB-5556677", AccountDictionary.load(path))
+        check_id(typed, "AB-5556677", AccountDictionary.load(path), frozenset())
     assert not re.search(r"\d{4}", str(refused.value))
 
 
@@ -573,9 +573,23 @@ def test_own_id_refusals(tmp_path, typed, message):
 def test_own_id_and_its_number(tmp_path):
     d = AccountDictionary.load(write_dictionary(tmp_path / "a.xlsx", [("12", "ACCT1")]))
     with pytest.raises(NotAccepted, match="contains an account number"):
-        check_id("CUST-5556677", "000-5556677", d)
-    assert check_id("CUST-6677", "000-5556677", d) == "CUST-6677"
-    assert check_id("UNIT-128", "5556677", d) == "UNIT-128"
+        check_id("CUST-5556677", "000-5556677", d, frozenset())
+    assert check_id("CUST-6677", "000-5556677", d, frozenset()) == "CUST-6677"
+    assert check_id("UNIT-128", "5556677", d, frozenset()) == "UNIT-128"
+
+
+# Scenario: an SSN that starts with a zero was approved on the Scrub tab, and
+# an ID holds its other 8 digits; without that SSN the ID is fine.
+# Protects: an ID can't bring back an approved SSN, not even without its zero.
+# A failure means nearly all of an SSN is readable in every copy.
+def test_own_id_with_an_approved_ssn(make_settings):
+    settings = make_settings()
+    d = open_dictionary(settings)
+    version, before = version_of(d.path, d.stamp), d.path.read_bytes()
+    with pytest.raises(NotAccepted, match="digits of an SSN you approved") as refused:
+        add_account(settings, version, "55566677", frozenset({"034991122"}), False, "REF-3499-1122")
+    assert not re.search(r"\d", str(refused.value)) and d.path.read_bytes() == before
+    assert add_account(settings, version, "55566677", frozenset(), False, "REF-3499-1122").account_id == "REF-3499-1122"
 
 
 # Scenario: a number is replaced by an ID of the person's own that has many

@@ -3,8 +3,9 @@ The rules behind the page's Dictionary tab: list, search, add, remove, undo.
 
 WHERE IT SITS
     Called only by ui.py: for /api/dictionary/* routes, and to check a newly
-    chosen dictionary before the Settings tab saves its path (open_file). No
-    other module imports these functions.
+    chosen dictionary before the Settings tab saves its path (open_file).
+    confirm.py uses check_id(), so an ID typed on the Scrub tab follows the
+    same rules.
 
 DATA FLOW
     Every route call opens the dictionary from disk, verifies the caller's
@@ -70,7 +71,8 @@ MIN_DIGITS = 4
 MAX_CHARS = 30
 
 # Most characters, and most digits, an ID typed by a person may have. With at
-# most 8 digits it can't hold an SSN.
+# most 8 digits it can't hold a whole SSN; check_id also looks for approved SSNs
+# without their zeros at the start.
 MAX_ID = 30
 MAX_ID_DIGITS = 8
 
@@ -321,11 +323,12 @@ def check_number(
     return text
 
 
-def check_id(typed: object, number: str, dictionary: AccountDictionary) -> Optional[str]:
+def check_id(typed: object, number: str, dictionary: AccountDictionary,
+             ssns: AbstractSet[str]) -> Optional[str]:
     """The person's own ID for number, or None when they left it empty.
 
     The ID is written into every scrubbed copy, so it must not hold an account
-    number or an SSN. Raises NotAccepted with a reason; the message quotes an
+    number or an SSN (ssns: those approved on the Scrub tab). Raises NotAccepted with a reason; the message quotes an
     ID already in the file, never the typed text.
     """
     # 1. Nothing typed: the next ACCT ID is used.
@@ -361,6 +364,9 @@ def check_id(typed: object, number: str, dictionary: AccountDictionary) -> Optio
             "this ID contains an account number, which would then be readable"
             " in the scrubbed copies"
         )
+
+    if any(account_key(ssn) in digits_only(text) for ssn in ssns):
+        raise NotAccepted("this ID contains the digits of an SSN you approved")
 
     # 5. Taken by another account.
     known = dictionary.same_id(text)
@@ -422,7 +428,7 @@ def add_account(
     d = _open_shown(settings, version)
     text = check_number(typed, d, ssns)
     # Give it their ID or the next one; account_chars strips separators for storage.
-    account_id, _ = d.id_for(text, check_id(own_id, text, d))
+    account_id, _ = d.id_for(text, check_id(own_id, text, d, ssns))
     number = account_chars(text)
     note = _note(number, settings)
     try:
