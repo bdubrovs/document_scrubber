@@ -125,6 +125,7 @@ _LOST_ON_SAVE = (
     "xl/slicers/", "xl/timelines/",     # filter buttons
     "xl/activeX/", "xl/ctrlProps/",     # buttons and other form controls
     "xl/richData/",                     # pictures placed in a cell, linked data
+    "xl/metadata.xml",                  # marks formulas that spill, like =SORT()
     "xl/connections.xml", "xl/queryTables/",  # data from outside the workbook
 )
 # Not listed: xl/persons/ (Excel writes it without any comment too) and

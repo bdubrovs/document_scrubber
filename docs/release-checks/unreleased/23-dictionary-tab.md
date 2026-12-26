@@ -49,4 +49,4 @@ resolves: []
 - The highest ID used is stored in the workbook's properties. If another program saves the file without them, the ID of a removed last account can be given out again.
 - A removed row stays in the sheet as an empty row.
 - Only an `.xlsx` dictionary can be changed from the page. This now also goes for Scrub again, and so does the longer list of Excel features below.
-- A dictionary with macros, pictures, charts, comments with replies, slicers, form controls, data connections, sparklines, dropdown lists from another sheet, merged cells in the row, or formulas in the number or ID column has to be changed in Excel.
+- A dictionary with macros, pictures, charts, comments with replies, slicers, form controls, data connections, sparklines, formulas that fill several cells (such as =SORT), dropdown lists from another sheet, some conditional formatting (such as data bars), merged cells in the row, or formulas in the number or ID column has to be changed in Excel.

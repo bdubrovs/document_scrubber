@@ -1176,7 +1176,7 @@ def test_only_xlsx_is_saved(tmp_path, name):
 @pytest.mark.parametrize("part", [
     "xl/threadedComments/threadedComment1.xml", "xl/slicers/slicer1.xml", "xl/timelines/timeline1.xml",
     "xl/activeX/activeX1.xml", "xl/ctrlProps/ctrlProp1.xml", "xl/richData/rdrichvalue.xml",
-    "xl/connections.xml", "xl/queryTables/queryTable1.xml",
+    "xl/connections.xml", "xl/queryTables/queryTable1.xml", "xl/metadata.xml",
     b"<extLst><ext uri='{CCE6A557}'/></extLst>", b"<x:extLst xmlns:x='urn:x'/>"])
 def test_features_lost_on_save_are_refused(tmp_path, part):
     plain = write_dictionary(tmp_path / "plain.xlsx", SAMPLE_ROWS)

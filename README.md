@@ -447,7 +447,9 @@ masked until you tick **Show full account numbers**.
 - Nothing is saved if the dictionary is open in Excel, is read-only, isn't an `.xlsx`
   file, has changed since the page showed it, or holds something that saving would lose: macros,
   pictures, charts, comments with replies, slicers, form controls, data connections,
-  sparklines, or dropdown lists that take their values from another sheet. The tab
+  sparklines, formulas that fill several cells (such as `=SORT`), dropdown lists that
+  take their values from another sheet, or some conditional formatting (such as data
+  bars). The tab
   says which. You can look at the list during a scrub, but not change it.
 
 ## Settings
