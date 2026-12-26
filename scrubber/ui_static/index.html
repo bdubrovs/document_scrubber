@@ -92,9 +92,13 @@
           <div class="field">
             <label for="dict-number">Add an account number</label>
             <input type="text" id="dict-number" autocomplete="off" spellcheck="false" aria-describedby="dict-hint dict-error">
-            <button id="dict-add" class="primary" type="submit">Add</button>
-            <p id="dict-hint" class="hint"></p>
           </div>
+          <div class="field">
+            <label for="dict-id">Account ID (optional)</label>
+            <input type="text" id="dict-id" autocomplete="off" spellcheck="false" aria-describedby="dict-hint dict-error">
+          </div>
+          <button id="dict-add" class="primary" type="submit">Add</button>
+          <p id="dict-hint" class="hint"></p>
         </form>
         <p id="dict-error" class="error" role="alert" hidden></p>
         <div id="dict-status" role="status"></div>

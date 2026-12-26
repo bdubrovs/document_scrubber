@@ -42,9 +42,14 @@ resolves: []
   **What:** a new dictionary is checked before the Settings tab saves its path.
   **How:** remove an account on the Dictionary tab. On the Settings tab enter the path of a workbook with a wrong header and click Save. Then enter a good dictionary and save. Open the Dictionary tab.
   **Expected:** the first is refused beside the field and nothing is saved. The second is saved and says how many accounts it lists. The Dictionary tab shows the new file, with no message or Undo from the old one.
+- [ ] **RC-23-08** · verify: manual · areas: page
+  **What:** an account can be added with an ID of your own.
+  **How:** on the Dictionary tab add a made-up number with the ID `SMITH-1`, and scrub a file that holds the number. Add another number with the ID `smith1`, then without an ID.
+  **Expected:** the copy shows `SMITH-1`. `smith1` is refused because it is taken, and both fields keep what you typed. Without an ID the account gets the next `ACCT` number.
 
 ## Known limits
-- An account can't be edited, and you can't type an ID. Remove and add gives a new ID.
+- IDs you type yourself aren't remembered after a removal, so the page can't stop you from using one again. The Scrub tab still gives `ACCT` IDs only.
+- An account can't be edited. To change its ID, remove it and add it again with the new one.
 - Undo goes back one step only.
 - The highest ID used is stored in the workbook's properties. If another program saves the file without them, the ID of a removed last account can be given out again.
 - A removed row stays in the sheet as an empty row.

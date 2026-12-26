@@ -14,6 +14,7 @@ HOW IT WORKS
 
 from __future__ import annotations
 
+import re
 from typing import FrozenSet
 
 import pytest
@@ -23,6 +24,7 @@ from scrubber.manage import (
     NotAccepted,
     OutOfDate,
     add_account,
+    check_id,
     check_number,
     find_entries,
     open_dictionary,
@@ -516,3 +518,79 @@ def test_repr_holds_no_number(make_settings):
     # RemovedAccount itself must not leak the number either.
     r_removed = repr(removed)
     assert number not in r_removed
+
+
+# ---------------------------------------------------------------------------
+# An ID typed by the person
+# ---------------------------------------------------------------------------
+
+
+# Scenario: accounts are added with an ID of the person's own (one with Word's
+# non-breaking dash), then one without.
+# Protects: the typed ID is saved with the number, and the automatic numbering
+# goes on as if those accounts weren't there.
+# A failure means the ID the person chose is ignored, or ACCT numbers skip.
+def test_add_with_own_id(make_settings):
+    settings = make_settings()
+    d = open_dictionary(settings)
+    first = add_account(settings, version_of(d.path, d.stamp), "55566677", frozenset(), False, " SMITH-1 ")
+    second = add_account(settings, first.version, "66677788", frozenset(), False, "Lee\u2011savings_2")
+    third = add_account(settings, second.version, "77788899", frozenset(), False, "  ")
+    assert [first.account_id, second.account_id, third.account_id] == ["SMITH-1", "Lee-savings_2", "ACCT4"]
+    assert read_dictionary(d.path) == SAMPLE_ROWS + [
+        ("55566677", "SMITH-1"), ("66677788", "Lee-savings_2"), ("77788899", "ACCT4")]
+
+
+# Scenario: IDs that break one rule each, for the number AB-5556677, in a
+# dictionary that also holds 44332211 and the ID CUST-7.
+# Protects: an ID can't be a formula, carry an account number or SSN into the
+# copies, stand for two accounts, or bring back a removed ACCT ID. The message
+# doesn't quote a number.
+# A failure means one of those gets into the dictionary and every later copy.
+@pytest.mark.parametrize("typed, message", [
+    (7, "as text"), (["X"], "as text"),
+    ("=SMITH", "starts with a letter"), ("7SMITH", "starts with a letter"), ("12345", "starts with a letter"),
+    ("SMITH 1", "starts with a letter"), ("SMITH--1", "starts with a letter"), ("SMITH-", "starts with a letter"),
+    ("SM\u00cfTH", "starts with a letter"), ("SMITH\n1", "starts with a letter"), ("S" * 31, "at most 30"),
+    ("ACCT2", "automatically"), ("acct-0099", "automatically"), ("ACCT_5", "automatically"),
+    ("C-523-45-6789", "at most 8 digits"),
+    ("X-44332211", "contains an account number"), ("X4433-2211", "contains an account number"),
+    ("my-ab5556677", "contains an account number"),
+    ("CUST-7", "already has the ID CUST-7"), ("cust7", "already has the ID CUST-7"),
+])
+def test_own_id_refusals(tmp_path, typed, message):
+    path = write_dictionary(tmp_path / "a.xlsx", [("0044332211", "CUST-7"), ("12", "ACCT1")])
+    with pytest.raises(NotAccepted, match=message) as refused:
+        check_id(typed, "AB-5556677", AccountDictionary.load(path))
+    assert not re.search(r"\d{4}", str(refused.value))
+
+
+# Scenario: the ID holds the whole number it stands for, then only its last
+# four digits; and a 2-digit number in the file occurs in an ID.
+# Protects: the number itself never comes back through its ID, while a harmless
+# ID is accepted.
+# A failure means scrubbed copies show the account number, or useful IDs are refused.
+def test_own_id_and_its_number(tmp_path):
+    d = AccountDictionary.load(write_dictionary(tmp_path / "a.xlsx", [("12", "ACCT1")]))
+    with pytest.raises(NotAccepted, match="contains an account number"):
+        check_id("CUST-5556677", "000-5556677", d)
+    assert check_id("CUST-6677", "000-5556677", d) == "CUST-6677"
+    assert check_id("UNIT-128", "5556677", d) == "UNIT-128"
+
+
+# Scenario: a number is replaced by an ID of the person's own that has many
+# digits or the word "account" in it, and the copy is scrubbed again.
+# Protects: the second run changes nothing and lists nothing new.
+# A failure means a typed ID is itself taken for an account number.
+@pytest.mark.parametrize("own_id", ["CUST-1700123", "A7654321", "Account-Smith", "SSN-1", "ID-65-43-21"])
+def test_own_id_survives_a_second_scrub(make_settings, own_id):
+    from scrubber.scrub import TextScrubber
+
+    settings = make_settings()
+    d = open_dictionary(settings)
+    add_account(settings, version_of(d.path, d.stamp), "443322115566", frozenset(), False, own_id)
+    d = open_dictionary(settings)
+    once, _ = TextScrubber(settings, d).scrub("Account 443322115566, paid $1,234.56", "x")
+    again = TextScrubber(settings, d)
+    assert once == f"Account {own_id}, paid $1,234.56"
+    assert again.scrub(once, "x") == (once, []) and again.take_suspects() == []

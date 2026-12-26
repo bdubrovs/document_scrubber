@@ -236,10 +236,10 @@ button.link {
 #dict-status { border-left: 4px solid var(--ok); padding: 2px 12px; margin: 12px 0; }
 #dict-status:empty { display: none; }
 #dict-status p { margin: 4px 0; word-break: break-word; }
-/* Input and Add button sit side by side on the same row, wrapping on narrow screens. */
-#dict-form .field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-#dict-form .field > label { flex-basis: 100%; margin-bottom: 0; }
-#dict-form .field input[type="text"] { flex: 1 1 160px; width: auto; max-width: 400px; }
+/* Number, ID and Add button sit side by side on the same row, wrapping on narrow screens. */
+#dict-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 10px 0 14px; }
+#dict-form .field { flex: 1 1 200px; max-width: 320px; margin: 0; }
+#dict-form .field input[type="text"] { width: 100%; }
 #dict-hint { flex-basis: 100%; }
 /* A row's number and ID line up with its Remove button. */
 #dict-entries td { vertical-align: middle; }

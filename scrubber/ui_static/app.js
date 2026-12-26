@@ -1066,6 +1066,7 @@ function clearDictMessages() {
 function switchDictionary() {
   clearDictMessages();
   $("dict-number").value = "";
+  $("dict-id").value = "";
   $("dict-search").value = "";
   $("dict-entries").replaceChildren();
   loadDictionary();
@@ -1095,7 +1096,7 @@ async function loadDictionary() {
     $("dict-file").textContent = data.dictionary;
     dictVersion = data.version;
     // Hint tells the user what ID the next account gets.
-    $("dict-hint").textContent = `Gets the ID ${data.next_id}. Leading zeros and dashes don't matter. Never add an SSN.`;
+    $("dict-hint").textContent = `Leave the ID empty to get ${data.next_id}, or type your own, such as SMITH-1. Leading zeros and dashes in the number don't matter. Never add an SSN.`;
     // Enable Add only when we have a version and no change is running.
     $("dict-add").disabled = dictBusy;
     const { found, total, entries } = data;
@@ -1167,9 +1168,11 @@ async function changeDictionary(work, focusId) {
   $("dict-add").disabled = true;
   for (const btn of $("dict-entries").querySelectorAll("button")) btn.disabled = true;
   $("dict-error").hidden = true;
+  let refused = false;
   try {
     await work();
   } catch (error) {
+    refused = true;
     $("dict-error").textContent = error.message;
     $("dict-error").hidden = false;
   }
@@ -1183,6 +1186,8 @@ async function changeDictionary(work, focusId) {
   // box, stays there: moving them would send what they type to Undo.
   const focusNow = document.activeElement;
   if (focusNow && focusNow !== document.body && focusNow !== focusBefore) return;
+  // After a refused Add, the person stays in the field they pressed Enter in.
+  if (refused && focusNow === $("dict-id")) return;
   // After a refused Remove there is no Undo to go to, and the clicked button
   // was redrawn: the search box keeps a keyboard user near the list.
   ($(focusId) || $("dict-search")).focus();
@@ -1195,23 +1200,26 @@ function masked(number) {
   return "*".repeat(Math.max(0, number.length - 3)) + number.slice(-3);
 }
 
-// Submit the Add form: send the number and version, show what was added.
-// The number is cleared on success; the text and focus stay after an error.
+// Submit the Add form: send the number, the person's own ID if they typed one,
+// and the version; show what was added. Both fields are cleared on success;
+// the text and focus stay after an error.
 async function addAccount(event) {
   event.preventDefault();
   const number = $("dict-number").value.trim();
+  const id = $("dict-id").value.trim();
   const version = dictVersion;  // capture at submit time
   await changeDictionary(async () => {
     const data = await api("/api/dictionary/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ version, number }),
+      body: JSON.stringify({ version, number, id }),
     });
     // Build the status: number and ID, an optional note, an optional backup.
     let statusText = `Added: ${data.number} is ${data.id}. Later runs replace it in every file.`;
     if (data.note) statusText += ` ${data.note}`;
     if (data.backup) statusText += ` Backup of the dictionary as it was: ${data.backup}.`;
     $("dict-number").value = "";
+    $("dict-id").value = "";
     $("dict-status").replaceChildren(el("p", statusText));
   }, "dict-number");
 }
@@ -1230,7 +1238,12 @@ function removeAccount(entry) {
     });
     const undoBtn = button("Undo", `Undo removing ${number}`, () => undoRemoval(data.undo));
     undoBtn.id = "dict-undo";
-    let statusText = `Removed ${number} (${entry.id}). Later runs leave this number readable. Its ID won't be given to another account.`;
+    let statusText = `Removed ${number} (${entry.id}). Later runs leave this number readable.`;
+    // Only ACCT IDs are given out automatically, and never twice. Another ID
+    // can be typed again, so the person has to know not to.
+    statusText += /^ACCT\d+$/i.test(entry.id)
+      ? " Its ID won't be given to another account."
+      : " Don't give its ID to another account: copies you already made contain it.";
     if (data.backup) statusText += ` Backup of the dictionary as it was: ${data.backup}.`;
     $("dict-status").replaceChildren(el("p", statusText), undoBtn);
   }, "dict-undo");

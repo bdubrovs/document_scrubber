@@ -533,6 +533,36 @@ def test_change_the_dictionary(corpus, server, tab):
     assert tab.input_value("#dict-search") == ""
 
 
+# Scenario: an account is added with an ID of the person's own, then another with
+# the same ID in lower case; then the first is removed.
+# Protects: the typed ID is used; a refusal keeps both fields and the place of
+# the person who pressed Enter in the ID field; the message after the removal
+# doesn't promise what only holds for ACCT IDs.
+# A failure means the ID is lost or replaced by ACCT, or the page tells the
+# person something untrue.
+def test_add_with_own_id(corpus, server, tab):
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-hint", has_text="Leave the ID empty to get ACCT").wait_for()
+    tab.fill("#dict-number", "55566677890")
+    tab.fill("#dict-id", "SMITH-1")
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text="is SMITH-1.").wait_for()
+    tab.locator("#dict-number:focus").wait_for()
+    assert tab.input_value("#dict-number") == "" and tab.input_value("#dict-id") == ""
+    assert ("55566677890", "SMITH-1") in read_dictionary(corpus.root / "accounts.xlsx")
+
+    tab.fill("#dict-number", "44455566677")
+    tab.fill("#dict-id", "smith1")
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-error", has_text="another account already has the ID SMITH-1").wait_for()
+    tab.locator("#dict-add:enabled").wait_for()
+    assert tab.input_value("#dict-number") == "44455566677"
+    assert tab.locator("#dict-id:focus").input_value() == "smith1"
+
+    tab.locator("#dict-entries button").first.click()
+    tab.locator("#dict-status", has_text="Don't give its ID to another account").wait_for()
+
+
 # Scenario: an account is removed, and the list takes a while to load again;
 # meanwhile the person clicks into the search box and types two words.
 # Protects: the focus stays in the search box, so all of the text arrives there.

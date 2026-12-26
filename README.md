@@ -421,19 +421,25 @@ masked until you tick **Show full account numbers**.
 
 - **Find:** type part of a number or an ID. Dashes and leading zeros don't matter.
   At most 1,000 accounts are shown; search to find others.
-- **Add:** type the number and click **Add**. It gets the next `ACCT` ID and is
-  replaced in every later run. The tab refuses:
+- **Add:** type the number and click **Add**. It is replaced in every later run, by
+  the next `ACCT` ID or by an **Account ID** you type yourself, such as `SMITH-1`.
+  The tab refuses:
   - an account that is already there (it names its ID);
   - a number with a note or other signs beside it, with fewer than 4 digits
     (zeros at the start don't count), or with more than 30 letters and digits;
   - something that looks like an account ID;
   - an SSN: one written `123-45-6789`, or one you approved as an SSN on the Scrub
-    tab. Nine plain digits are accepted with a warning, as they can be either.
+    tab. Nine plain digits are accepted with a warning, as they can be either;
+  - an ID of your own that another account has (`smith1` counts as `SMITH-1`), that
+    contains an account number from the dictionary, or that is `ACCT` and a number.
+    It starts with a letter and has at most 30 letters, digits, dashes and
+    underscores, with at most 8 digits.
 - **Remove:** happens at once, with an **Undo** beside the message. Later runs leave
   that number readable; copies you already made don't change. Undo works until your
   next change on the tab, and only while nothing else has changed the file.
-- **A removed ID is never given to another account**, so an ID in an old copy always
-  means the same one. The highest number used is stored in the workbook's properties
+- **A removed `ACCT` ID is never given to another account**, so in an old copy it always
+  means the same one. IDs you typed yourself aren't remembered once removed: don't use
+  them again for another account. The highest number used is stored in the workbook's properties
   (`Scrubber last ACCT number`). If another program saves the file without them, it
   is lost, and numbering goes on from the highest ID in the file.
 - **In your workbook** the removed row is emptied, not deleted, together with your own

@@ -13,8 +13,9 @@ DATA FLOW
       -> load(): every row checked, numbers normalised, lookup table built
       -> is_known() / known_id(): is this number listed, and its ID
     Adding accounts (confirm.py and manage.py, only after a person approved):
-      -> id_for(): known number -> its ID; new number -> next ACCT ID
-         (ACCT4), remembered in memory only
+      -> id_for(): known number -> its ID; new number -> the ID the person
+         typed (Dictionary tab only) or the next ACCT ID (ACCT4), remembered
+         in memory only
       -> save(): safety checks, reload verification, backup copy, then new
          rows appended and the file replaced in one step
     Removing an account (manage.py, via Dictionary tab):
@@ -39,15 +40,16 @@ KEY RULES
     * A number cell with a note in it ("12345678 (closed)") stops the run.
       Read as a number with letters it would match nothing, and the account
       would silently stay in every document.
-    * New IDs are always ACCT plus a plain number with no leading zeros
-      (ACCT1, ACCT2 ... ACCT10), whatever the file's other IDs look like.
+    * The IDs this program makes are always ACCT plus a plain number with no
+      leading zeros (ACCT1, ACCT2 ... ACCT10), whatever the file's other IDs
+      look like. A person can type another ID; manage.py checks it.
       Numbering continues after the highest ACCT number ever used: the
       file (any case, any zero padding: acct12 and ACCT0012 both count as
       12) and the LAST_ID_PROPERTY custom document property (written by
-      remove() so the highest number survives a removal). An ID is never
+      remove() so the highest number survives a removal). An ACCT ID is never
       given to two accounts, even after the account with that ID is removed.
       IDs in other formats (ACC001, CUST-7) are kept as they are and don't
-      affect the numbering.
+      affect the numbering; once removed, they aren't remembered.
     * Adding never changes or reorders existing rows; new rows are appended.
     * New numbers are written as text so their leading zeros survive.
     * Problems in the file (missing columns, one number with two IDs, one ID
@@ -398,10 +400,11 @@ class AccountDictionary:
                    for a in range(first, start + 1)
                    if not (a and text[a - 1].isalnum() and text[a:a + 1].isalnum()) for b in ends)
 
-    def id_for(self, raw: str) -> Tuple[str, bool]:
+    def id_for(self, raw: str, own_id: Optional[str] = None) -> Tuple[str, bool]:
         """Return (ID, is_new) for an account number a person approved.
 
-        A new number gets the next ID; asked again, the same number keeps it.
+        A new number gets own_id, already checked by manage.check_id, or the
+        next ACCT ID without one; asked again, the same number keeps its ID.
         is_new is True for a number added since the file was loaded. Never
         call this for a number that was only found in a document.
         """
@@ -410,7 +413,7 @@ class AccountDictionary:
             return self._ids_by_key[key], key in self._new_keys
         # Never a reused ID: numbering starts past every ACCT ID in the
         # file (any case or padding), and other IDs can't look like ACCT<n>.
-        new_id = self._make_id()
+        new_id = own_id or self._make_id()
         self._ids_by_key[key] = new_id
         self._ids.add(new_id)
         self._note_long_id(new_id)
@@ -452,6 +455,25 @@ class AccountDictionary:
     def stamp(self) -> Tuple[int, int]:
         """(size, mtime_ns) of the file when it was last loaded or saved."""
         return self._stamp
+
+    def same_id(self, account_id: str) -> Optional[str]:
+        """The ID in the file that reads the same as account_id, or None.
+
+        Case, dashes and other signs are ignored: a person would take
+        SMITH-1 and smith1 for the same account.
+        """
+        wanted = account_chars(account_id).upper()
+        return next((known for known in self._ids if account_chars(known).upper() == wanted), None)
+
+    def holds_a_number(self, account_id: str) -> bool:
+        """True if account_id contains the number of an account in the file.
+
+        Such an ID would write that number into the scrubbed copies. Numbers
+        with fewer than 4 letters and digits are too short to tell.
+        """
+        chars, digits = account_chars(account_id).upper(), digits_only(account_id)
+        return any(key in (chars if has_letters(key) else digits)
+                   for key in self._ids_by_key if len(key) >= 4)
 
     def is_same_as_an_id(self, number: str) -> bool:
         """True if number looks like an ID rather than an account number.

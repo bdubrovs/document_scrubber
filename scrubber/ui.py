@@ -1057,8 +1057,9 @@ class Handler(BaseHTTPRequestHandler):
     def _dictionary_add(self):
         """Add an account number to the dictionary (busy lock required).
 
-        Body: {"version": str, "number": str}. The number in the answer is
-        always masked: the page puts it in a message that stays on screen.
+        Body: {"version": str, "number": str, "id": str}. An empty or missing
+        id gives the next ACCT ID. The number in the answer is always masked:
+        the page puts it in a message that stays on screen.
         """
         data = self._read_json()
         if data is None:
@@ -1075,7 +1076,7 @@ class Handler(BaseHTTPRequestHandler):
             result = add_account(
                 settings, version, typed,
                 app.last.ssns if app.last else frozenset(),
-                backup,
+                backup, data.get("id"),
             )
             self._remember_version(settings, result.version)
             app.undo = None

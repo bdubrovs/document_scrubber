@@ -14,7 +14,7 @@ DATA FLOW
     write to detect concurrent changes from another browser tab or a Scrub run.
 
 KEY RULES
-    * Errors never hold a number. check_number raises NotAccepted with a
+    * Errors never hold a number. check_number and check_id raise NotAccepted with a
       message that names the problem without quoting what was typed, so
       nothing a user typed ever reaches a log line or error display.
     * Search text and numbers are never logged or stored in an error message.
@@ -48,6 +48,7 @@ from scrubber.dictionary import (
     DictionaryError,
     Entry,
     has_note,
+    looks_like_new_id,
     restore,
 )
 from scrubber.settings import Settings, full_path
@@ -67,6 +68,16 @@ MIN_DIGITS = 4
 
 # Most alphanumeric characters (letters + digits) an account number may have.
 MAX_CHARS = 30
+
+# Most characters, and most digits, an ID typed by a person may have. With at
+# most 8 digits it can't hold an SSN.
+MAX_ID = 30
+MAX_ID_DIGITS = 8
+
+# An ID typed by a person: it starts with a letter (so Excel never reads it as
+# a formula or a number); single dashes or underscores may join its parts.
+# No spaces: a number next to the ID in a document would seem part of it.
+_OWN_ID = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)*")
 
 # Matches an SSN written as ddd-dd-dddd or ddd dd dddd.
 _SSN_FORMAT = re.compile(r"\d{3}([- ])\d{2}\1\d{4}")
@@ -231,7 +242,7 @@ def find_entries(dictionary: AccountDictionary, search: str) -> List[Entry]:
 
 
 # ---------------------------------------------------------------------------
-# Number validation
+# Checks of what was typed: the number, and the person's own ID
 # ---------------------------------------------------------------------------
 
 
@@ -310,6 +321,54 @@ def check_number(
     return text
 
 
+def check_id(typed: object, number: str, dictionary: AccountDictionary) -> Optional[str]:
+    """The person's own ID for number, or None when they left it empty.
+
+    The ID is written into every scrubbed copy, so it must not hold an account
+    number or an SSN. Raises NotAccepted with a reason; the message quotes an
+    ID already in the file, never the typed text.
+    """
+    # 1. Nothing typed: the next ACCT ID is used.
+    if typed is None or typed == "":
+        return None
+    if not isinstance(typed, str):
+        raise NotAccepted("type the account ID as text")
+    text = normalize_separators(typed).strip()
+    if not text:
+        return None
+
+    # 2. Length and format.
+    if len(text) > MAX_ID or not _OWN_ID.fullmatch(text):
+        raise NotAccepted(
+            "an account ID starts with a letter and has only letters, digits,"
+            f" dashes and underscores between them, at most {MAX_ID} in all"
+        )
+
+    # 3. ACCT and a number, however written: only the program gives those out,
+    #    so the ID of a removed account can't come back.
+    if looks_like_new_id(account_chars(text)):
+        raise NotAccepted(
+            "IDs with ACCT and a number are given automatically:"
+            " leave the ID empty, or type a different one"
+        )
+
+    # 4. An SSN or account number in the ID would end up in every copy.
+    if len(digits_only(text)) > MAX_ID_DIGITS:
+        raise NotAccepted(f"an account ID can have at most {MAX_ID_DIGITS} digits")
+    chars, key = account_chars(text).upper(), account_key(number)
+    if key in (chars if has_letters(key) else digits_only(text)) or dictionary.holds_a_number(text):
+        raise NotAccepted(
+            "this ID contains an account number, which would then be readable"
+            " in the scrubbed copies"
+        )
+
+    # 5. Taken by another account.
+    known = dictionary.same_id(text)
+    if known is not None:
+        raise NotAccepted(f"another account already has the ID {known}")
+    return text
+
+
 # ---------------------------------------------------------------------------
 # Note generator
 # ---------------------------------------------------------------------------
@@ -351,17 +410,19 @@ def add_account(
     typed: object,
     ssns: AbstractSet[str],
     backup: bool,
+    own_id: object = None,
 ) -> AddedAccount:
     """Add a new account number to the dictionary and return a result.
 
-    Raises NotAccepted if the number is invalid, OutOfDate if the file
+    own_id is the ID the person typed; empty or None gives the next ACCT ID.
+    Raises NotAccepted if the number or ID is invalid, OutOfDate if the file
     changed since version was computed, and DictionaryError for file I/O
     problems.
     """
     d = _open_shown(settings, version)
     text = check_number(typed, d, ssns)
-    # Assign the next ID; account_chars strips separators for storage.
-    account_id, _ = d.id_for(text)
+    # Give it their ID or the next one; account_chars strips separators for storage.
+    account_id, _ = d.id_for(text, check_id(own_id, text, d))
     number = account_chars(text)
     note = _note(number, settings)
     try:
