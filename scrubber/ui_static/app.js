@@ -819,7 +819,7 @@ function setUpTabs() {
 const FIELDS = [
   { group: "Files and folders" },
   { section: "paths", key: "dictionary", label: "Account dictionary", kind: "text",
-    help: "Excel file with Account Number and Account ID columns." },
+    help: "Excel file with Account Number and Account ID columns. It is checked before it is saved." },
   { section: "paths", key: "output_folder", label: "Output folder", kind: "text",
     help: "Where scrubbed copies are saved. Originals are never changed." },
   { group: "Account numbers" },
@@ -1014,8 +1014,14 @@ async function saveEdit(event) {
     });
     showProblems({});
     await loadEdit();
-    $("edit-status").textContent = result.changed.length
+    let saved = result.changed.length
       ? `Saved ${plural(result.changed.length, "change")}. The next run uses them.` : "Nothing to save.";
+    // Only there when another dictionary was chosen, checked and saved.
+    if (result.accounts !== undefined) {
+      saved += ` The dictionary lists ${plural(result.accounts, "account")}.`;
+      switchDictionary();
+    }
+    $("edit-status").textContent = saved;
     loadSettings();  // the Scrub tab shows the new paths and defaults
   } catch (error) {
     $("edit-status").textContent = "";
@@ -1047,6 +1053,23 @@ function setUpEdit() {
 let dictVersion = null;
 let dictAsked = 0;
 let dictBusy = false;
+let dictShown = null;  // path of the dictionary whose list was loaded last
+
+// Forget the last result, its Undo button and the last error.
+function clearDictMessages() {
+  $("dict-status").replaceChildren();
+  $("dict-error").hidden = true;
+}
+
+// Another dictionary was saved in the settings: drop everything typed or shown
+// for the old one, then load the new one.
+function switchDictionary() {
+  clearDictMessages();
+  $("dict-number").value = "";
+  $("dict-search").value = "";
+  $("dict-entries").replaceChildren();
+  loadDictionary();
+}
 
 // Load the dictionary from the server and render the account list. A counter
 // (dictAsked) lets a later call discard the answer from an earlier one that
@@ -1065,6 +1088,10 @@ async function loadDictionary() {
     $("dict-load-error").hidden = true;
     $("dict-retry").hidden = true;
     $("dict-list").hidden = false;
+    // Another dictionary than the one shown (settings.ini can also be edited
+    // outside the page): messages about the old one no longer apply.
+    if (dictShown !== null && dictShown !== data.dictionary) clearDictMessages();
+    dictShown = data.dictionary;
     $("dict-file").textContent = data.dictionary;
     dictVersion = data.version;
     // Hint tells the user what ID the next account gets.

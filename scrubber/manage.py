@@ -2,8 +2,9 @@
 The rules behind the page's Dictionary tab: list, search, add, remove, undo.
 
 WHERE IT SITS
-    Called only by ui.py for /api/dictionary/* routes. No other module
-    imports these functions.
+    Called only by ui.py: for /api/dictionary/* routes, and to check a newly
+    chosen dictionary before the Settings tab saves its path (open_file). No
+    other module imports these functions.
 
 DATA FLOW
     Every route call opens the dictionary from disk, verifies the caller's
@@ -158,7 +159,15 @@ def open_dictionary(settings: Settings) -> AccountDictionary:
     the real file, keeping version_of consistent across calls that go through
     a symlink. Raises DictionaryError for any read problem.
     """
-    path = full_path(settings.dictionary)
+    return open_file(full_path(settings.dictionary))
+
+
+def open_file(path: Path) -> AccountDictionary:
+    """Load the dictionary at path; every read problem is a DictionaryError.
+
+    The Settings tab uses this to check a dictionary before its path is
+    saved: that it exists, has both headers and has no bad rows.
+    """
     try:
         return AccountDictionary.load(path)
     except OSError as exc:

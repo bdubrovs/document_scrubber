@@ -30,7 +30,7 @@ import openpyxl
 import pymupdf
 import pytest
 
-from tests.conftest import read_dictionary
+from tests.conftest import read_dictionary, write_dictionary
 from tests.test_end_to_end import START_PAGE, Page, build_corpus, everything_in, leaks
 
 BROWSERS = [b.strip() for b in os.environ.get("SCRUBBER_BROWSERS", "").split(",") if b.strip()]
@@ -349,6 +349,38 @@ def test_dictionary_list(corpus, server, tab):
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
     # What was searched for is never part of an address.
     assert not any(number in address for address in tab.addresses)
+
+
+# Scenario: after a removal and a search on the Dictionary tab, the settings are
+# pointed at a workbook with a wrong header, then at a good one.
+# Protects: the wrong one is refused at its field; the good one's accounts are
+# listed, with nothing left of the old one: no message, Undo or search.
+# A failure means the tab mixes two dictionaries, or a wrong file is accepted.
+def test_change_the_dictionary(corpus, server, tab):
+    write_dictionary(corpus.root / "wrong.xlsx", [("00077788", "X1")], headers=("Account Number", "Code"))
+    write_dictionary(corpus.root / "new.xlsx", [("00077788", "ACCT8"), ("00088899", "ACCT9")])
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-entries button").first.click()
+    tab.locator("#dict-undo").wait_for()
+    tab.fill("#dict-search", "ACCT1")
+    tab.locator("#dict-count", has_text=" of ").wait_for()
+
+    tab.click("#tab-settings")
+    field = tab.locator("#set-paths-dictionary")
+    field.fill("wrong.xlsx")
+    tab.click("#edit-save")
+    tab.locator("#set-paths-dictionary-error", has_text="needs columns 'Account Number'").wait_for()
+    assert b"dictionary = accounts.xlsx" in (corpus.root / "settings.ini").read_bytes()
+    field.fill("new.xlsx")
+    tab.click("#edit-save")
+    tab.locator("#edit-status", has_text="The dictionary lists 2 accounts.").wait_for()
+
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=re.compile("^2 accounts$")).wait_for()
+    assert tab.locator("#dict-file").inner_text().endswith("new.xlsx")
+    assert tab.locator("#dict-entries td:nth-child(2)").all_inner_texts() == ["ACCT9", "ACCT8"]
+    assert tab.locator("#dict-status").inner_text() == "" and tab.locator("#dict-undo").count() == 0
+    assert tab.input_value("#dict-search") == ""
 
 
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;
