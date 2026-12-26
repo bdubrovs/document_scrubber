@@ -463,7 +463,9 @@ checks each value with the same rules as a run and writes only the lines
 that changed into `settings.ini` (or the `--settings` file), so its comments
 and layout stay. Only settings you changed on the page are saved, so edits
 made to the file elsewhere while the tab is open are kept. A bad value is named next to its field and nothing is
-saved. Saving is refused while a run is in progress; the next run, on the
+saved. A new `dictionary` path is saved only if that file can be used: it exists, its
+first sheet has the **Account Number** and **Account ID** headers, its rows have no
+problems and it isn't open in Excel. The **Dictionary** tab then shows the new file. Saving is refused while a run is in progress; the next run, on the
 page or the command line, uses the new values. If the file already has a
 bad value (say, from a typo in a text editor), the tab still opens and shows
 which setting to fix.

@@ -102,6 +102,8 @@ KEY RULES (security)
     * dictionary_lock is taken by any Dictionary tab write (under busy) and by
       confirm.py saving accounts; list takes it only briefly without busy, so
       the Dictionary tab stays readable during a scrub run.
+    * A new dictionary path is saved only after that file was read and found
+      usable (both headers, no bad rows); a refused one changes nothing.
     * app.undo holds the removed account's bytes in process memory only;
       nothing is written to disk until undo is called, and undo is set to
       None on stop so bytes are dropped.
@@ -138,6 +140,7 @@ from scrubber.manage import (
     add_account,
     find_entries,
     open_dictionary,
+    open_file,
     remove_account,
     undo_removal,
     version_of,
@@ -717,11 +720,42 @@ class Handler(BaseHTTPRequestHandler):
         self._locked(lambda: self._save(values))
 
     def _save(self, values: Dict) -> Tuple[int, Dict]:
-        """Save checked values (lock held); return the answer."""
+        """Save checked values (lock held); return the answer.
+
+        A new dictionary path is saved only if the file there can be used.
+        The answer then has "accounts", how many it lists.
+        """
+        app = self.app
         try:
-            return 200, {"changed": save_settings(self.app.settings_path, values)}
+            accounts = self._check_new_dictionary(values)
+            changed = save_settings(app.settings_path, values)
+        except DictionaryError as exc:
+            return 400, {"error": "some settings need fixing; nothing was saved",
+                         "problems": {"paths.dictionary": f"can't be used: {clean(exc)}"}}
         except SettingsError as exc:
             return 400, {"error": f"not saved: {clean(exc)}"}
+        if accounts is None:
+            return 200, {"changed": changed}
+        app.undo = None  # it belongs to the dictionary used until now
+        return 200, {"changed": changed, "accounts": accounts}
+
+    def _check_new_dictionary(self, values: Dict) -> Optional[int]:
+        """How many accounts the newly chosen dictionary lists; None if the
+        path doesn't change.
+
+        Raises DictionaryError if the file is missing, lacks a header, has bad
+        rows or is open in Excel. A path that stays the same isn't checked, so
+        the other settings can be saved while the dictionary has a problem.
+        """
+        path = self.app.settings_path
+        chosen = values.get("paths", {}).get("dictionary")
+        if chosen is None or chosen.strip() == read_raw_settings(path)["paths"]["dictionary"]:
+            return None
+        # Relative paths start from the settings file's folder, as in a run.
+        # Joining an absolute path gives just that path.
+        file = full_path(full_path(path).parent / Path(chosen.strip()).expanduser())
+        with self.app.dictionary_lock:
+            return len(open_file(file).entries())
 
     def _read_json(self, limit: int = MAX_JSON_BYTES) -> Optional[Dict]:
         """The request's JSON object body up to limit bytes, or None after sending an error."""

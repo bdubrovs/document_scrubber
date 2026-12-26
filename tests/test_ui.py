@@ -2117,3 +2117,55 @@ def test_scrub_again_follows_a_removal(page):
     assert page.dict_tab("remove", version=version, row=2)[0] == 200
     assert page.confirm(files=files, accounts=[0])[0] == 200
     assert copy_text(page).split() == ["Account", "Number", "000012345", "ACCT4"]
+
+
+# Scenario: the Settings tab is pointed at files that can't be the dictionary:
+# none there, a wrong header, not a workbook, a number with two IDs, open in Excel.
+# Protects: the reason is given at the field, without a full number, and
+# nothing is saved, not even another setting sent along.
+# A failure means a wrong path is saved and every later run stops.
+@pytest.mark.parametrize("make, reason", [
+    (lambda p: None, "not found"),
+    (lambda p: write_dictionary(p, SAMPLE_ROWS, headers=("Account Number", "Code")),
+     "needs columns 'Account Number' and 'Account ID'"),
+    (lambda p: p.write_text("Account Number,Account ID\n"), "cannot open dictionary"),
+    (lambda p: write_dictionary(p, SAMPLE_ROWS + [("12345", "ACCT7")]), "345"),
+    (lambda p: (write_dictionary(p, SAMPLE_ROWS), p.with_name("~$other.xlsx").write_text("")),
+     "open in Excel"),
+], ids=["missing", "header", "not-a-workbook", "two-ids", "open"])
+def test_unusable_dictionary_is_not_saved(page, make, reason):
+    make(page.root / "other.xlsx")
+    before = page.settings.read_bytes()
+    status, data = page.save_settings(paths={"dictionary": "other.xlsx"}, accounts={"mode": "last3"})
+    assert status == 400 and list(data["problems"]) == ["paths.dictionary"]
+    assert reason in data["problems"]["paths.dictionary"]
+    assert "12345" not in json.dumps(data)
+    assert page.settings.read_bytes() == before
+
+
+# Scenario: an account is removed, then another, good dictionary is saved in
+# the settings by a relative path.
+# Protects: the Dictionary tab lists the new file, and the old file's Undo ends.
+# A failure means the tab shows or changes the dictionary used before.
+def test_new_dictionary_is_loaded(page):
+    version = page.dict_tab("list")[1]["version"]
+    undo = page.dict_tab("remove", version=version, row=2)[1]["undo"]
+    other = write_dictionary(page.root / "other.xlsx", [("00077788", "ACCT8")])
+    status, data = page.save_settings(paths={"dictionary": "other.xlsx"})
+    assert (status, data) == (200, {"changed": ["paths.dictionary"], "accounts": 1})
+    listed = page.dict_tab("list")[1]
+    assert listed["dictionary"] == str(other.resolve())
+    assert [e["id"] for e in listed["entries"]] == ["ACCT8"] and listed["next_id"] == "ACCT9"
+    before = page.dictionary.read_bytes(), other.read_bytes()
+    assert page.dict_tab("undo", undo=undo)[0] == 409
+    assert (page.dictionary.read_bytes(), other.read_bytes()) == before
+
+
+# Scenario: the dictionary in use is missing, and another setting is saved.
+# Protects: only a changed dictionary path is checked.
+# A failure means a missing dictionary blocks every other setting.
+def test_other_settings_save_without_a_dictionary(page):
+    page.dictionary.unlink()
+    status, data = page.save_settings(paths={"dictionary": str(page.dictionary)},
+                                      accounts={"mode": "last3"})
+    assert (status, data) == (200, {"changed": ["accounts.mode"]})
