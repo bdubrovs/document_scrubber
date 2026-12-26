@@ -19,6 +19,10 @@
   color-scheme: light dark;
 }
 
+/* hidden always hides: without this, a rule that sets display (buttons do)
+   wins over the attribute and the element stays in view. */
+[hidden] { display: none !important; }
+
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #15171b;
@@ -145,6 +149,13 @@ details summary { cursor: pointer; color: var(--accent); }
 .decision span { margin-right: 4px; }
 .decision .approve { background: var(--ok); border-color: var(--ok); color: var(--accent-text); }
 .decision .deny { background: var(--bad); border-color: var(--bad); color: var(--accent-text); }
+/* The optional ID of an approved account, on a line of its own. */
+.decision label { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; flex-basis: 100%; font-size: 0.95em; }
+/* width: a text field is wide by itself, and would push a narrow screen's list out of view. */
+.decision input {
+  flex: 1 1 80px; width: 80px; min-width: 0; max-width: 200px; padding: 2px 6px; font: inherit;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+}
 .denied { margin-top: 12px; }
 /* Spoken by screen readers, not shown */
 .read-aloud {
@@ -159,7 +170,7 @@ details summary { cursor: pointer; color: var(--accent); }
 #confirmed:focus { outline: none; }
 #confirmed p { margin: 4px 0; word-break: break-word; }
 
-/* Tabs (Scrub / Settings) */
+/* Tabs (Scrub / Dictionary / Settings) */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .tabs button {
   border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0;
@@ -225,6 +236,20 @@ button.link {
   border: 0; padding: 0; background: none; color: var(--accent);
   text-align: left; text-decoration: underline; overflow-wrap: anywhere;
 }
+
+/* Dictionary tab */
+#dict-file { word-break: break-all; }
+/* Status bar mirrors #confirmed: green left border, hidden when empty. */
+#dict-status { border-left: 4px solid var(--ok); padding: 2px 12px; margin: 12px 0; }
+#dict-status:empty { display: none; }
+#dict-status p { margin: 4px 0; word-break: break-word; }
+/* Number, ID and Add button sit side by side on the same row, wrapping on narrow screens. */
+#dict-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 10px 0 14px; }
+#dict-form .field { flex: 1 1 200px; max-width: 320px; margin: 0; }
+#dict-form .field input[type="text"] { width: 100%; }
+#dict-hint { flex-basis: 100%; }
+/* A row's number and ID line up with its Remove button. */
+#dict-entries td { vertical-align: middle; }
 
 /* Settings form */
 .group { border-top: 1px solid var(--line); padding-top: 12px; margin: 0 0 16px; }

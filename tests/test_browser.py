@@ -30,7 +30,7 @@ import openpyxl
 import pymupdf
 import pytest
 
-from tests.conftest import read_dictionary
+from tests.conftest import read_dictionary, write_dictionary
 from tests.test_end_to_end import START_PAGE, Page, build_corpus, everything_in, leaks
 
 BROWSERS = [b.strip() for b in os.environ.get("SCRUBBER_BROWSERS", "").split(",") if b.strip()]
@@ -294,6 +294,7 @@ def test_settings_by_keyboard(corpus, server, tab):
     before = (corpus.root / "settings.ini").read_bytes()
     tab.focus("#tab-scrub")
     tab.keyboard.press("ArrowRight")
+    tab.keyboard.press("ArrowRight")
     shortest = tab.locator("#set-accounts-min_digits")
     shortest.wait_for()
     shortest.fill("2")
@@ -313,10 +314,284 @@ def test_settings_by_keyboard(corpus, server, tab):
 
     tab.focus("#tab-settings")
     tab.keyboard.press("ArrowLeft")
+    tab.keyboard.press("ArrowLeft")
     tab.set_input_files("#picker", corpus.inputs / "clients.csv")
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert re.search(r"\*{3,}\d{3}", (corpus.out / "clients.csv").read_text(encoding="utf-8"))
+
+
+# Scenario: the Dictionary tab is opened, searched, unmasked, then masked again.
+# Protects: it lists the accounts masked until the box is ticked, finds one by
+# its full number, and shows no error or Try again when nothing is wrong.
+# A failure means the tab shows full numbers unasked, the search finds nothing,
+# or the page looks broken when it isn't.
+def test_dictionary_list(corpus, server, tab):
+    accounts = read_dictionary(corpus.root / "accounts.xlsx")
+    number, account_id = accounts[0]
+    cells = tab.locator("#dict-entries td.num")
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=f"{len(accounts)} account").wait_for()
+    assert cells.count() == len(accounts)
+    assert all(re.fullmatch(r"\*+\w{3}", shown) for shown in cells.all_inner_texts())
+    assert not tab.locator("#dict-retry").is_visible()
+    assert not tab.locator("#dict-load-error").is_visible()
+
+    tab.fill("#dict-search", number)
+    tab.locator("#dict-count", has_text=f"1 of {len(accounts)}").wait_for()
+    assert tab.locator("#dict-entries tr").nth(1).locator("td").all_inner_texts()[1] == account_id
+    assert number not in cells.all_inner_texts()
+    tab.check("#dict-show")
+    tab.locator("#dict-entries td.num", has_text=number).wait_for()
+    tab.uncheck("#dict-show")
+    tab.locator("#dict-entries td.num", has_text="***").wait_for()
+    assert number not in cells.all_inner_texts()
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+    # What was searched for is never part of an address.
+    assert not any(number in address for address in tab.addresses)
+
+
+# Scenario: the Dictionary tab is opened by keyboard; a new account is added
+# (checked by status text, row order and the Excel file), a duplicate is refused
+# with the typed text kept, Remove moves focus to Undo, then the tab is left and
+# returned; Undo still works; with Show ticked, add and remove leave the full
+# number out of every message, and after unticking Show it is nowhere in the
+# page's text.
+# Protects: keyboard navigation reaches the tab; Add shows a masked status and
+# puts the new row on top; duplicates keep the typed text and show an error;
+# Remove focuses the Undo button; Undo survives switching to another tab;
+# full numbers never leak into messages or the page body.
+# A failure means a keyboard user can't add or remove accounts, or the page
+# exposes a full account number in a status message or the visible body text.
+def test_dictionary_tab(corpus, server, tab):
+    accounts = read_dictionary(corpus.root / "accounts.xlsx")
+    n_initial = len(accounts)
+    next_id = f"ACCT{n_initial + 1}"
+    next_id2 = f"ACCT{n_initial + 2}"
+    new_number = "55566677890"
+    new_number2 = "44455566677"
+
+    # Open the Dictionary tab from the keyboard (Scrub -> Dictionary).
+    tab.focus("#tab-scrub")
+    tab.keyboard.press("ArrowRight")
+    tab.locator("#dict-count", has_text=f"{n_initial} account").wait_for()
+
+    # Add a new account; status shows the masked number and the new ID.
+    tab.fill("#dict-number", new_number)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text=f"is {next_id}").wait_for()
+    assert new_number not in tab.locator("#dict-status p").inner_text()
+
+    # Count increases; the new row is on top of the list.
+    tab.locator("#dict-count", has_text=f"{n_initial + 1} account").wait_for()
+    assert tab.locator("#dict-entries tr").nth(1).locator("td").nth(1).inner_text() == next_id
+
+    # The row is in the Excel file on disk.
+    file_rows = [(r[0], r[1]) for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None]
+    assert (new_number, next_id) in file_rows
+
+    # Duplicate add: error appears and the typed text stays in the input.
+    tab.fill("#dict-number", new_number)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-error", has_text="already in the dictionary").wait_for()
+    assert tab.locator("#dict-number").input_value() == new_number
+
+    # Remove the new row with the keyboard; focus goes to the Undo button. The
+    # button is there a moment before the focus, so wait for the focus itself.
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").press("Enter")
+    tab.locator("#dict-undo:focus").wait_for()
+    assert new_number not in tab.locator("#dict-status p").inner_text()
+
+    # Switch to Settings and back; Undo is still present and works.
+    tab.click("#tab-settings")
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    tab.wait_for_timeout(PAUSE)  # guard: tooSoon() blocks a click within 400ms of a decision
+    tab.press("#dict-undo", "Enter")
+    tab.locator("#dict-status p", has_text="Put back").wait_for()
+    tab.locator("#dict-count", has_text=f"{n_initial + 1} account").wait_for()
+    tab.wait_for_timeout(PAUSE)  # guard: tooSoon() resets on every decision; Remove is blocked within 400ms of Undo
+
+    # With Show ticked: add then remove a second account; messages stay masked.
+    tab.check("#dict-show")
+    tab.fill("#dict-number", new_number2)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text=f"is {next_id2}").wait_for()
+    assert new_number2 not in tab.locator("#dict-status p").inner_text()
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").click()
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    assert new_number2 not in tab.locator("#dict-status p").inner_text()
+
+    # Untick Show; the full number is nowhere in the page's text.
+    tab.uncheck("#dict-show")
+    # new_number is still in the list (put back by Undo) and was visible as full
+    # text when Show was on; this waits for the reload to mask it.
+    tab.locator("#dict-entries td.num", has_text=new_number).wait_for(state="hidden")
+    assert new_number2 not in tab.locator("body").inner_text()
+
+    # The duplicate-add path returns 400; that is expected here.
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico")
+            and "/api/dictionary/add" not in p] == []
+
+
+# Scenario: the Remove button of a row is double-clicked; then a slower second
+# click lands on the next row's button, once the list was redrawn. The page's
+# clock is held still for that one, so the test doesn't depend on speed.
+# Protects: each time only one account is removed from the list and the Excel
+# file, and a later click works again.
+# A failure means a double click removes two accounts or misses the removal.
+def test_double_click_removes_one_account(corpus, server, tab):
+    accounts_before = len(read_dictionary(corpus.root / "accounts.xlsx"))
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=f"{accounts_before} account").wait_for()
+
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").dblclick()
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 1} account").wait_for()
+
+    def saved():
+        """How many accounts the Excel file holds now."""
+        return len([r for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None])
+
+    assert saved() == accounts_before - 1
+
+    # An hour later, so the clicks above no longer count.
+    now = tab.evaluate("performance.now() + 3600000")
+    tab.evaluate("now => { performance.now = () => now; }", now)
+    first = tab.locator("#dict-entries button").first
+    first.click()
+    tab.locator("#dict-undo:focus").wait_for()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 2} account").wait_for()
+    first.click()  # 0 ms later on the page's clock: ignored
+    tab.evaluate("now => { performance.now = () => now + 400; }", now)
+    # A search asks the server too, so a removal it let through would show here.
+    tab.fill("#dict-search", "ACCT")
+    tab.locator("#dict-count", has_text=f"{accounts_before - 2} of {accounts_before - 2} account").wait_for()
+    assert saved() == accounts_before - 2
+    first.click()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 3} of {accounts_before - 3} account").wait_for()
+
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+
+
+# Scenario: the Excel lock file exists when the Dictionary tab is opened, then
+# the lock is removed and Try again is clicked.
+# Protects: a locked dictionary gives a readable error with a Try again button;
+# removing the lock and clicking Try again loads the list normally.
+# A failure means the tab stays broken after the lock is gone, or gives no
+# message when the dictionary is locked.
+def test_dictionary_recovers_from_an_error(corpus, server, tab):
+    # Create the Excel lock file before opening the tab, so the first load fails.
+    lock = corpus.root / "~$accounts.xlsx"
+    lock.touch()
+
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-load-error", has_text="close it and try again").wait_for()
+    assert tab.locator("#dict-retry").is_visible()
+
+    # Remove the lock and retry; the list loads.
+    lock.unlink()
+    tab.click("#dict-retry")
+    tab.locator("#dict-count", has_text="account").wait_for()
+
+    # The first list request returns 400 (lock file present); that is expected here.
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico")
+            and "/api/dictionary/list" not in p] == []
+
+
+# Scenario: after a removal and a search on the Dictionary tab, the settings are
+# pointed at a workbook with a wrong header, then at a good one.
+# Protects: the wrong one is refused at its field; the good one's accounts are
+# listed, with nothing left of the old one: no message, Undo or search.
+# A failure means the tab mixes two dictionaries, or a wrong file is accepted.
+def test_change_the_dictionary(corpus, server, tab):
+    write_dictionary(corpus.root / "wrong.xlsx", [("00077788", "X1")], headers=("Account Number", "Code"))
+    write_dictionary(corpus.root / "new.xlsx", [("00077788", "ACCT8"), ("00088899", "ACCT9")])
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-entries button").first.click()
+    tab.locator("#dict-undo").wait_for()
+    tab.fill("#dict-search", "ACCT1")
+    tab.locator("#dict-count", has_text=" of ").wait_for()
+
+    tab.click("#tab-settings")
+    field = tab.locator("#set-paths-dictionary")
+    field.fill("wrong.xlsx")
+    tab.click("#edit-save")
+    tab.locator("#set-paths-dictionary-error", has_text="needs columns 'Account Number'").wait_for()
+    assert b"dictionary = accounts.xlsx" in (corpus.root / "settings.ini").read_bytes()
+    field.fill("new.xlsx")
+    tab.click("#edit-save")
+    tab.locator("#edit-status", has_text="The dictionary lists 2 accounts.").wait_for()
+
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=re.compile("^2 accounts$")).wait_for()
+    assert tab.locator("#dict-file").inner_text().endswith("new.xlsx")
+    assert tab.locator("#dict-entries td:nth-child(2)").all_inner_texts() == ["ACCT9", "ACCT8"]
+    assert tab.locator("#dict-status").inner_text() == "" and tab.locator("#dict-undo").count() == 0
+    assert tab.input_value("#dict-search") == ""
+
+
+# Scenario: an account is added with an ID of the person's own, then another with
+# the same ID in lower case; then the first is removed.
+# Protects: the typed ID is used; a refusal keeps both fields and the place of
+# the person who pressed Enter in the ID field; the message after the removal
+# doesn't promise what only holds for ACCT IDs.
+# A failure means the ID is lost or replaced by ACCT, or the page tells the
+# person something untrue.
+def test_add_with_own_id(corpus, server, tab):
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-hint", has_text="Leave the ID empty to get ACCT").wait_for()
+    tab.fill("#dict-number", "55566677890")
+    tab.fill("#dict-id", "SMITH-1")
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text="is SMITH-1.").wait_for()
+    tab.locator("#dict-number:focus").wait_for()
+    assert tab.input_value("#dict-number") == "" and tab.input_value("#dict-id") == ""
+    assert ("55566677890", "SMITH-1") in read_dictionary(corpus.root / "accounts.xlsx")
+
+    tab.fill("#dict-number", "44455566677")
+    tab.fill("#dict-id", "smith1")
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-error", has_text="another account already has the ID SMITH-1").wait_for()
+    tab.locator("#dict-add:enabled").wait_for()
+    assert tab.input_value("#dict-number") == "44455566677"
+    assert tab.locator("#dict-id:focus").input_value() == "smith1"
+
+    tab.locator("#dict-entries button").first.click()
+    tab.locator("#dict-status", has_text="Don't give its ID to another account").wait_for()
+
+
+# Scenario: an account is removed, and the list takes a while to load again;
+# meanwhile the person clicks into the search box and types two words.
+# Protects: the focus stays in the search box, so all of the text arrives there.
+# A failure means the focus jumps to Undo while typing: letters get lost, and a
+# space presses Undo and brings the removed account back.
+def test_typing_after_a_removal_keeps_the_focus(corpus, server, tab):
+    tab.click("#tab-dictionary")
+    remove = tab.locator("#dict-entries button").first
+    remove.wait_for()
+    held, holding = [], True
+    tab.route("**/api/dictionary/list",
+              lambda route: held.append(route) if holding else route.continue_())
+    with tab.expect_request("**/api/dictionary/list"):
+        remove.click()
+    tab.locator("#dict-undo").wait_for()
+    after_removal = read_dictionary(corpus.root / "accounts.xlsx")
+    tab.click("#dict-search")
+    tab.keyboard.type("AC")
+
+    # Let the held list through; its Remove buttons work again when it is done.
+    holding = False
+    for route in held:
+        route.continue_()
+    tab.locator("#dict-entries button:enabled").first.wait_for()
+    tab.keyboard.type("CT 1")
+
+    assert tab.input_value("#dict-search") == "ACCT 1"
+    assert tab.locator("#dict-undo").count() == 1
+    assert read_dictionary(corpus.root / "accounts.xlsx") == after_removal
 
 
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;
@@ -477,6 +752,53 @@ def test_decide_on_the_page(corpus, server, tab):
     assert tab.locator(".denied").is_hidden()
     assert leaks(tab.content(), ["87654321", "234-56-7890", "345-67-8901", "99887766"]) == []
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+
+
+# Scenario: two accounts are approved with IDs typed in their rows. One ID is
+# refused; after Undo and Approve it is still there, and is corrected.
+# Protects: each ID goes to its own number; a refusal says which number it is
+# about and keeps both decisions and both IDs; the fields fit a narrow screen.
+# A failure means IDs are swapped between accounts, or everything has to be
+# typed again after a mistake.
+def test_own_ids_on_the_scrub_tab(corpus, server, tab):
+    show_list(corpus, tab)
+    before = read_dictionary(corpus.root / "accounts.xlsx")
+    row_of(tab, "901").locator("button", has_text="Change to account").click()
+    tab.wait_for_timeout(PAUSE)
+    assert tab.locator(".suspects input").count() == 1
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    tab.keyboard.press("Tab")  # from Undo to the ID field
+    tab.keyboard.type("ACCT1")
+    row_of(tab, "901").locator("input").fill(" LEE-1 ")
+    again = tab.locator(".suspects button.primary")
+    again.click()
+    tab.locator(".suspects .error", has_text="the ID for the number ending 321").wait_for(timeout=60_000)
+    assert read_dictionary(corpus.root / "accounts.xlsx") == before
+    assert again.inner_text() == "Scrub again: add 2 accounts"
+    # The ID fields fit on a phone-size screen too, without scrolling sideways.
+    size = tab.viewport_size
+    tab.set_viewport_size({"width": 380, "height": 760})
+    assert tab.evaluate("[...document.querySelectorAll('.suspects table')]"
+                        ".every((t) => t.getBoundingClientRect().right <= innerWidth)")
+    tab.set_viewport_size(size)
+
+    tab.wait_for_timeout(PAUSE)  # scrubbing can be refused in less than that
+    row_of(tab, "321").locator("button", has_text="Undo").click()
+    assert row_of(tab, "321").locator("input").count() == 0
+    tab.wait_for_timeout(PAUSE)
+    row_of(tab, "321").locator("button", has_text="Approve").click()
+    assert row_of(tab, "321").locator("input").input_value() == "ACCT1"
+    row_of(tab, "321").locator("input").fill("SMITH-1")
+    again.click()
+    said = tab.locator("#confirmed")
+    said.locator("p").first.wait_for(timeout=60_000)
+    assert "*****321 is SMITH-1" in said.inner_text() and "is LEE-1" in said.inner_text()
+    assert dict(read_dictionary(corpus.root / "accounts.xlsx")[len(before):]) == {
+        "87654321": "SMITH-1", "345678901": "LEE-1"}
+    copy = (corpus.out / "listed.csv").read_text()
+    assert "Account SMITH-1\n" in copy and "\nLEE-1\n" in copy
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico") and "/api/confirm" not in p] == []
 
 
 # Scenario: a number that looks like an SSN is really an account: click Change
