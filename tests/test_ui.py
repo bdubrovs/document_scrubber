@@ -124,6 +124,12 @@ class Page:
         return self.json("POST", "/api/confirm", json.dumps(body).encode(),
                          headers={"Content-Type": "application/json"})
 
+    def dict_tab(self, action, **body):
+        """Call a Dictionary tab route; return (status, decoded JSON)."""
+        return self.json("POST", f"/api/dictionary/{action}",
+                         json.dumps(body).encode(),
+                         headers={"Content-Type": "application/json"})
+
 
 @pytest.fixture(autouse=True)
 def temp_folder(tmp_path, monkeypatch):
@@ -170,6 +176,8 @@ def test_listens_on_loopback_only(page):
     ("POST", "/api/clear"), ("POST", "/api/upload?name=a.csv"), ("POST", "/api/run"),
     ("POST", "/api/confirm"),
     ("GET", "/api/settings/edit"), ("POST", "/api/settings/save"),
+    ("POST", "/api/dictionary/list"), ("POST", "/api/dictionary/add"),
+    ("POST", "/api/dictionary/remove"), ("POST", "/api/dictionary/undo"),
 ])
 @pytest.mark.parametrize("bad", ["missing", "wrong"])
 def test_secret_required(page, method, path, bad):
@@ -209,14 +217,19 @@ def test_localhost_allowed(page):
 # Protects: other websites can't submit to the page, even with the secret.
 # A failure means cross-site requests could start runs.
 @pytest.mark.parametrize("origin", [None, "http://evil.example", "null"])
-@pytest.mark.parametrize("path", ["/api/clear", "/api/confirm", "/api/settings/save"])
+@pytest.mark.parametrize("path", ["/api/clear", "/api/confirm", "/api/settings/save",
+                                   "/api/dictionary/add", "/api/dictionary/remove"])
 def test_cross_site_post_refused(page, origin, path):
     headers = {"Origin": origin} if origin else {}
-    before = page.settings.read_bytes()
-    status, _, body = page.request("POST", path, b'{"values": {"accounts": {"mode": "last3"}}}',
+    before = page.settings.read_bytes(), page.dictionary.read_bytes()
+    # The body would be a valid change on each of these addresses.
+    version = page.dict_tab("list")[1]["version"]
+    body = json.dumps({"values": {"accounts": {"mode": "last3"}},
+                       "version": version, "number": "55566677", "row": 2}).encode()
+    status, _, body = page.request("POST", path, body,
                                    headers=headers, origin=False)
     assert status == 403 and b"did not come from the scrubber page" in body
-    assert page.settings.read_bytes() == before
+    assert (page.settings.read_bytes(), page.dictionary.read_bytes()) == before
 
 
 # Scenario: any response.
@@ -1223,7 +1236,10 @@ def test_answers_are_sent_when_free(page, monkeypatch):
     page.new_batch()
     page.upload(".hidden", CSV)
     page.save_settings(accounts={"mode": "last3"})
-    assert [status for status, _ in sent] == [200, 200, 200, 200, 400, 200]
+    # list (no busy lock) and add (busy lock released before _json) also free.
+    _, list_data = page.dict_tab("list")
+    page.dict_tab("add", version=list_data["version"], number="55566677")
+    assert [status for status, _ in sent] == [200, 200, 200, 200, 400, 200, 200, 200]
     assert not any(locked for _, locked in sent)
 
 
@@ -1622,9 +1638,14 @@ def test_stop_forgets_the_list(tmp_path):
     page = Page(tmp_path)
     scrub(page)
     assert page.app.last is not None
+    # Remove an entry to put bytes in app.undo.
+    _, list_data = page.dict_tab("list")
+    page.dict_tab("remove", version=list_data["version"], row=2)
+    assert page.app.undo is not None
     ui.stop(page.server)
     page.server.server_close()
     assert page.app.last is None
+    assert page.app.undo is None
 
 
 # Scenario: one PDF page with two accounts of the same length and ending, and
@@ -1748,3 +1769,356 @@ def test_ssn_with_leading_zero_replaced_in_copy(page):
     assert "034567890" not in text and "34567890" not in text
     assert text.count("XXX-XX-XXXX") == 2
     assert read_dictionary(page.dictionary) == SAMPLE_ROWS
+
+
+# ---------------------------------------------------------------------------
+# Dictionary tab
+# ---------------------------------------------------------------------------
+
+# Scenario: list the dictionary with show_originals off (the default) and on;
+# search matches one entry; no full number appears when off.
+# Protects: account numbers are masked by default on the tab; show_originals
+# reveals them; search works server-side.
+# A failure means the tab leaks account numbers before the user asks to see them.
+def test_dictionary_list_is_masked_until_asked(page):
+    # --- masked by default, newest first; this is the whole answer ---
+    status, data = page.dict_tab("list")
+    assert status == 200
+    assert len(data.pop("version")) == 16
+    assert data == {
+        "dictionary": str(page.dictionary.resolve()), "next_id": "ACCT4",
+        "total": 3, "found": 3, "show_originals": False,
+        "entries": [{"row": 4, "number": "******567", "id": "ACCT3"},
+                    {"row": 3, "number": "******456", "id": "ACCT2"},
+                    {"row": 2, "number": "******345", "id": "ACCT1"}]}
+
+    # --- show_originals=True ---
+    _, data = page.dict_tab("list", show_originals=True)
+    assert data["show_originals"] is True
+    assert data["entries"][0]["number"] == "000034567"
+    assert data["entries"][2]["number"] == "000012345"
+
+    # --- search ---
+    # Searching a full number still answers with the masked one.
+    _, data = page.dict_tab("list", search="000012345")
+    assert (data["total"], data["found"]) == (3, 1)
+    assert data["entries"] == [{"row": 2, "number": "******345", "id": "ACCT1"}]
+
+
+# Scenario: add an entry, remove it, then undo the removal: the whole
+# round-trip through the three write routes.
+# Protects: add sets app.undo to None; remove sets it; undo clears it and
+# puts the entry back; file contents match after each step.
+# A failure means entries can't be managed from the tab, or undo doesn't work.
+def test_dictionary_add_remove_undo(page):
+    _, list_data = page.dict_tab("list")
+    version = list_data["version"]
+
+    # --- add ---
+    status, add_data = page.dict_tab("add", version=version, number="55566677")
+    assert status == 200
+    assert add_data["id"] == "ACCT4"
+    assert add_data["number"].startswith("*")  # masked by default
+    assert page.app.undo is None
+    assert page.app.own_version is not None
+
+    # file gained a row
+    rows = read_dictionary(page.dictionary)
+    assert ("55566677", "ACCT4") in rows
+
+    # list now shows four entries
+    _, list_data = page.dict_tab("list")
+    assert list_data["total"] == 4 and list_data["next_id"] == "ACCT5"
+    version = list_data["version"]
+
+    # --- remove ---
+    acct4_row = next(e["row"] for e in list_data["entries"] if e["id"] == "ACCT4")
+    status, rem_data = page.dict_tab("remove", version=version, row=acct4_row)
+    assert status == 200
+    assert rem_data["id"] == "ACCT4"
+    undo_token = rem_data["undo"]
+    assert page.app.undo is not None
+    # The removed row stays in the sheet as a blank row; leave it out here.
+    real_rows = [r for r in read_dictionary(page.dictionary) if r[0] is not None]
+    assert len(real_rows) == 3 and ("55566677", "ACCT4") not in real_rows
+
+    # --- undo ---
+    status, undo_data = page.dict_tab("undo", undo=undo_token)
+    assert status == 200 and undo_data["id"] == "ACCT4"
+    assert page.app.undo is None
+    rows = read_dictionary(page.dictionary)
+    assert ("55566677", "ACCT4") in rows
+
+
+# Scenario: add with a version that was current when it was listed, but
+# another add changed the file first; then remove with the same stale version;
+# then the settings are pointed at another dictionary.
+# Protects: 409 is returned; the file is not changed; app.undo stays put.
+# A failure means two simultaneous edits silently overwrite each other.
+def test_dictionary_change_refused_when_out_of_date(page):
+    _, list_data = page.dict_tab("list")
+    old_version = list_data["version"]
+
+    # advance the file by one add
+    page.dict_tab("add", version=old_version, number="55566677")
+    new_version = page.dict_tab("list")[1]["version"]
+    assert new_version != old_version
+
+    # add with the stale version → 409
+    status, data = page.dict_tab("add", version=old_version, number="66677788")
+    assert status == 409 and "changed" in data["error"]
+    rows = read_dictionary(page.dictionary)
+    assert len([r for r in rows if r[0] is not None]) == 4  # unchanged
+
+    # remove with stale version → 409
+    status, data = page.dict_tab("remove", version=old_version, row=2)
+    assert status == 409
+    assert len([r for r in read_dictionary(page.dictionary) if r[0] is not None]) == 4
+
+    # the settings now name another file, whose rows were never shown → 409
+    other = write_dictionary(page.root / "other.xlsx", SAMPLE_ROWS)
+    page.settings.write_text(f"[paths]\ndictionary = {other}\noutput_folder = {page.out}\n")
+    before = page.dictionary.read_bytes(), other.read_bytes()
+    assert page.dict_tab("remove", version=new_version, row=2)[0] == 409
+    assert (page.dictionary.read_bytes(), other.read_bytes()) == before
+
+
+# Scenario: two adds with backup on; then an external edit; then another add.
+# The first add backs up (own_version was None); the second doesn't (version
+# matches own_version); after the external edit the third does.
+# With backup_dictionary = no, none creates a backup, until it is turned on.
+# Protects: exactly one backup per "stranger's save", not one per click.
+# A failure means two rapid edits leave two copies when only one was needed.
+def test_dictionary_one_backup_for_several_changes(page):
+    # --- backup_dictionary = yes (default) ---
+    page.settings.write_text(
+        f"[paths]\ndictionary = {page.dictionary}\noutput_folder = {page.out}\n"
+        "[accounts]\nbackup_dictionary = yes\n"
+    )
+    _, list_data = page.dict_tab("list")
+    v0 = list_data["version"]
+
+    # first add: own_version is None → backup
+    _, a1 = page.dict_tab("add", version=v0, number="55566677")
+    assert a1["backup"] is not None
+
+    # second add: version == own_version → no backup
+    v1 = page.dict_tab("list")[1]["version"]
+    _, a2 = page.dict_tab("add", version=v1, number="66677788")
+    assert a2["backup"] is None
+
+    # simulate an outside edit (another row, saved by another program)
+    write_dictionary(page.dictionary, SAMPLE_ROWS + [("88899900", "ACCT9")])
+
+    # third add after outside edit: version != own_version → backup again
+    v2 = page.dict_tab("list")[1]["version"]
+    _, a3 = page.dict_tab("add", version=v2, number="77788899")
+    assert a3["backup"] is not None
+
+    backups = list(page.root.glob("accounts.backup-*"))
+    assert len(backups) == 2
+
+    # --- backup_dictionary = no ---
+    page2_root = page.root / "sub"
+    page2_root.mkdir()
+    d2 = write_dictionary(page2_root / "accounts2.xlsx", SAMPLE_ROWS)
+    settings2 = page2_root / "s2.ini"
+    settings2.write_text(
+        f"[paths]\ndictionary = {d2}\noutput_folder = {page2_root / 'out'}\n"
+        "[accounts]\nbackup_dictionary = no\n"
+    )
+    page.server.app.settings_path = settings2
+
+    _, ld = page.dict_tab("list")
+    assert page.dict_tab("add", version=ld["version"], number="11122233")[0] == 200
+    v3 = page.dict_tab("list")[1]["version"]
+    _, a4 = page.dict_tab("add", version=v3, number="22233344")
+    assert a4["backup"] is None
+    assert not list(page2_root.glob("accounts2.backup-*"))
+
+    # Turned on again: the next change makes the first backup of this file.
+    settings2.write_text(settings2.read_text().replace("= no", "= yes"))
+    v4 = page.dict_tab("list")[1]["version"]
+    _, a5 = page.dict_tab("add", version=v4, number="33344455")
+    assert a5["backup"] is not None
+
+    # restore settings for page tear-down
+    page.server.app.settings_path = page.settings
+
+
+# Scenario: a request arrives for add, remove or undo while a run holds
+# the busy lock; list goes through freely.
+# Protects: writes are serialised; list stays available during a run.
+# A failure means two edits can run at once, or the tab goes dark during scrub.
+def test_dictionary_busy(page):
+    page.app.busy.acquire()
+    try:
+        # writes are refused while busy
+        _, ld = page.dict_tab("list")  # list goes through (no busy lock)
+        assert ld["total"] == 3
+        assert page.dict_tab("add", version=ld["version"], number="55566677")[0] == 409
+        assert page.dict_tab("remove", version=ld["version"], row=2)[0] == 409
+        assert page.dict_tab("undo", undo="any")[0] == 409
+    finally:
+        page.app.busy.release()
+
+
+# Scenario: the dictionary file is gone, has one number with two IDs, or is
+# open in Excel; then the settings are broken.
+# Protects: missing file → 400; bad settings → 500; messages use clean(),
+# so a row number won't be blanked by safe_error().
+# A failure means a missing dictionary crashes the tab, or a row number
+# disappears from the message.
+def test_dictionary_problems_are_shown(page):
+    _, list_data = page.dict_tab("list")
+    good_version = list_data["version"]
+
+    # missing dictionary file
+    page.dictionary.unlink()
+    status, data = page.dict_tab("add", version=good_version, number="55566677")
+    assert status == 400 and "accounts.xlsx" in data["error"]
+
+    # one number with two IDs: the reason, without the number
+    write_dictionary(page.dictionary, SAMPLE_ROWS + [("12345", "ACCT7")])
+    status, data = page.dict_tab("list")
+    assert status == 400 and "345" in data["error"] and "12345" not in data["error"]
+
+    # open in Excel
+    write_dictionary(page.dictionary, SAMPLE_ROWS)
+    lock = page.dictionary.with_name("~$accounts.xlsx")
+    lock.write_text("")
+    status, data = page.dict_tab("list")
+    assert status == 400 and "open in Excel" in data["error"]
+    lock.unlink()
+
+    # break the settings
+    page.settings.write_text("[nope]\n")
+    status, data = page.dict_tab("add", version=good_version, number="55566677")
+    assert status == 500 and "settings problem" in data["error"]
+
+    # list also gives 500 on broken settings
+    status, data = page.dict_tab("list")
+    assert status == 500 and "settings problem" in data["error"]
+
+
+# Scenario: requests with wrong types or values for each dictionary route.
+# Protects: 400 for type errors, 409 for a wrong
+# undo token; app.undo is not cleared by a failed undo.
+# A failure means bad input crashes the server or silently does nothing.
+def test_dictionary_bad_requests(page):
+    # list: search isn't text → 400
+    status, data = page.dict_tab("list", search=5)
+    assert status == 400 and "bad options" in data["error"]
+
+    # list: search too long → 400
+    status, data = page.dict_tab("list", search="x" * (ui.MAX_SEARCH + 1))
+    assert status == 400 and "bad options" in data["error"]
+
+    # list: show_originals not a bool → 400
+    status, data = page.dict_tab("list", show_originals=5)
+    assert status == 400 and "bad options" in data["error"]
+
+    # add: show_originals not a bool → 400
+    _, ld = page.dict_tab("list")
+    status, data = page.dict_tab("add", version=ld["version"],
+                                   number="55566677", show_originals=5)
+    assert status == 400 and "bad options" in data["error"]
+
+    # remove: row is True (bool, not int) → 400
+    status, data = page.dict_tab("remove", version=ld["version"], row=True)
+    assert status == 400 and "bad choice" in data["error"]
+
+    # undo with no pending undo → 409
+    status, data = page.dict_tab("undo", undo="any-token")
+    assert status == 409 and "can't be undone" in data["error"]
+
+    # undo with wrong token does not clear app.undo
+    page.dict_tab("remove", version=ld["version"], row=2)
+    assert page.app.undo is not None
+    for wrong in ("wrong-token", None, 5, "\ud800"):
+        status, data = page.dict_tab("undo", undo=wrong)
+        assert status == 409 and "can't be undone" in data["error"], repr(wrong)
+    assert page.app.undo is not None  # kept so the person can retry
+
+
+# Scenario: the dictionary has more entries than PAGE_ROWS.
+# Protects: found and total show the real count; entries is capped at PAGE_ROWS.
+# A failure means extra entries are hidden in silence.
+def test_dictionary_long_list(page):
+    # make a dictionary larger than PAGE_ROWS
+    rows = [(f"{n:09d}", f"ACCT{n + 1}") for n in range(ui.PAGE_ROWS + 1)]
+    write_dictionary(page.dictionary, rows)
+    _, data = page.dict_tab("list")
+    assert data["total"] == ui.PAGE_ROWS + 1
+    assert data["found"] == ui.PAGE_ROWS + 1
+    assert len(data["entries"]) == ui.PAGE_ROWS
+
+
+# Scenario: add digits that were approved as an SSN on the Scrub tab.
+# Protects: the tab refuses them so an SSN never enters the dictionary.
+# A failure means an SSN gets stored and replaced with an account ID.
+def test_dictionary_add_refuses_an_approved_ssn(listed):
+    # Approve "234567890" (position SSN) as an SSN; app.last.ssns now holds it.
+    status, _ = listed.confirm(ssns=[SSN])
+    assert status == 200
+    assert "234567890" in listed.app.last.ssns
+
+    _, list_data = listed.dict_tab("list")
+    status, data = listed.dict_tab("add", version=list_data["version"],
+                                     number="234567890")
+    assert status == 400 and "approved as an SSN" in data["error"]
+    assert "234567890" not in data["error"]
+
+
+# Scenario: scrub, add the suspected account on the tab, then confirm it;
+# the same ID is used and no second row appears. Then remove the account,
+# scrub again, and confirm: the removed ID is retired (not reused).
+# Protects: the tab and the Scrub tab agree on IDs; removing an account
+# retires its sequence number.
+# A failure means the tab and Scrub tab create duplicate rows, or the removed
+# ID comes back.
+def test_confirm_after_dictionary_change(page):
+    # Scrub with ACCOUNT suspect ("44556677").
+    scrub(page, SUSPECT_FILES)
+
+    # --- add via tab; confirm uses same ID, no duplicate row ---
+    _, list_data = page.dict_tab("list")
+    page.dict_tab("add", version=list_data["version"], number="44556677")
+    rows_before = read_dictionary(page.dictionary)
+    assert ("44556677", "ACCT4") in rows_before
+
+    status, cdata = page.confirm(accounts=[ACCOUNT])
+    assert status == 200
+    rows_after = read_dictionary(page.dictionary)
+    assert rows_after == rows_before  # no second row for "44556677"
+    assert "ACCT4" in copy_text(page) and "44556677" not in copy_text(page)
+
+    # --- remove ACCT4; next confirm retires its ID ---
+    _, list_data = page.dict_tab("list")
+    acct4_row = next(e["row"] for e in list_data["entries"] if e["id"] == "ACCT4")
+    page.dict_tab("remove", version=list_data["version"], row=acct4_row)
+    assert all(r[1] != "ACCT4" for r in read_dictionary(page.dictionary))
+
+    # Scrub again: "44556677" reappears as a suspect.
+    scrub(page, SUSPECT_FILES)
+    status, cdata = page.confirm(accounts=[ACCOUNT])
+    assert status == 200
+    rows_final = read_dictionary(page.dictionary)
+    # ACCT4 is retired; the new confirm assigns ACCT5.
+    assert any(r == ("44556677", "ACCT5") for r in rows_final)
+    assert all(r[1] != "ACCT4" for r in rows_final)
+
+
+# Scenario: a scrub replaced an account; it is then removed on the Dictionary
+# tab, and another listed number is approved with Scrub again.
+# Protects: the new copies follow the dictionary as it is now.
+# A failure means Scrub again works from an old dictionary, so the copies
+# hold an ID that the dictionary no longer explains.
+def test_scrub_again_follows_a_removal(page):
+    files = {"clients.csv": b"Account Number\n000012345\n44556677\n"}
+    scrub(page, files)
+    assert "ACCT1" in copy_text(page)
+    version = page.dict_tab("list")[1]["version"]
+    assert page.dict_tab("remove", version=version, row=2)[0] == 200
+    assert page.confirm(files=files, accounts=[0])[0] == 200
+    assert copy_text(page).split() == ["Account", "Number", "000012345", "ACCT4"]
