@@ -85,6 +85,9 @@ _REFUSAL_CASES = [
     # Rule 6: written as a valid SSN ddd-dd-dddd.
     ("123-45-6789", "this is written like an SSN. SSNs never go into the dictionary"),
     ("123 45 6789", "this is written like an SSN. SSNs never go into the dictionary"),
+    # Rule 6 again, as Word writes it: non-breaking spaces, non-breaking hyphens.
+    ("123\u00a045\u00a06789", "this is written like an SSN. SSNs never go into the dictionary"),
+    ("123\u201145\u20116789", "this is written like an SSN. SSNs never go into the dictionary"),
     # Rule 8: already in the dictionary as ACCT1.
     ("0000-12345", "this account is already in the dictionary as ACCT1"),
     # Rule 9: looks like an ACCT ID (has ≥ 4 digits so check 5 passes first).
@@ -144,7 +147,7 @@ def test_remove_refuses_a_bad_row(make_settings, row):
 # ---------------------------------------------------------------------------
 
 
-# Scenario: add two accounts with separators in them.
+# Scenario: add accounts with separators in them, also ones pasted from Word.
 # Protects: account_chars is used for storage, so dashes and spaces are
 # stripped and the number is stored as a compact run of letters and digits.
 # A failure means the stored form doesn't match what the scrubber looks for.
@@ -164,9 +167,13 @@ def test_add_account_saves_as_written(make_settings):
     assert result2.number == "AB1234567"
     assert result2.account_id == "ACCT5"
 
-    # The file itself holds both as text, zeros kept, below the old rows.
+    # Pasted from Word, with non-breaking spaces between the groups.
+    result3 = add_account(settings, result2.version, "4433\u00a02211\u00a05566", frozenset(), False)
+    assert result3.number == "443322115566"
+
+    # The file itself holds them as text, zeros kept, below the old rows.
     assert read_dictionary(d.path) == SAMPLE_ROWS + [
-        ("0000776655", "ACCT4"), ("AB1234567", "ACCT5")]
+        ("0000776655", "ACCT4"), ("AB1234567", "ACCT5"), ("443322115566", "ACCT6")]
 
 
 # ---------------------------------------------------------------------------

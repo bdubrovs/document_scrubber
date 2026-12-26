@@ -252,13 +252,13 @@ def check_number(
     if not text:
         raise NotAccepted("type an account number")
 
-    # 2. Length and printable-character check.
-    if len(text) > MAX_TYPED or not all(ch.isprintable() for ch in text):
+    # 2. Length and printable-character check. Look-alike dashes and spaces
+    #    (Word's non-breaking ones, often pasted along) count as plain ones.
+    normed = normalize_separators(text)
+    if len(text) > MAX_TYPED or not all(ch.isprintable() for ch in normed):
         raise NotAccepted("that is too long, or has characters an account number can't have")
 
     # 3. Format, unicode-digit, and embedded-note check.
-    #    normalize_separators first so look-alike dashes count as plain dashes.
-    normed = normalize_separators(text)
     has_bad_alnum = any(
         ch.isalnum() and not ch.isdecimal() and not ch.isalpha()
         for ch in normed
@@ -291,7 +291,7 @@ def check_number(
         )
 
     # 6. Written in SSN format and passes the SSN validity rules.
-    if _SSN_FORMAT.fullmatch(normalize_separators(text)) and is_valid_ssn(digits_only(text)):
+    if _SSN_FORMAT.fullmatch(normed) and is_valid_ssn(digits_only(text)):
         raise NotAccepted("this is written like an SSN. SSNs never go into the dictionary")
 
     # 7. Digits match an already-approved SSN.
