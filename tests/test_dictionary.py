@@ -13,8 +13,10 @@ HOW IT WORKS
 from __future__ import annotations
 
 import os
+import re
 import stat
 import sys
+import zipfile
 
 import pytest
 
@@ -22,8 +24,10 @@ from scrubber.dictionary import (
     AccountDictionary,
     DictionaryError,
     DictionaryLockedError,
+    Entry,
     lock_file_for,
     normalize_account,
+    restore,
     save_lock,
     save_lock_path,
 )
@@ -642,3 +646,365 @@ def test_save_keeps_the_owners_content(tmp_path):
     assert any(s.title == "Help" for s in wb2.worksheets)
     assert wb2["Help"]["A1"].value == "Keep this sheet"
     wb2.close()
+
+
+# ---------------------------------------------------------------------------
+# Listing and removing accounts: entries(), is_same_as_an_id(), remove(), restore()
+# ---------------------------------------------------------------------------
+
+# Scenario: a dictionary with duplicate written forms, a custom ID, and
+# the Entry dataclass.
+# Protects: entries() returns file order with one entry per normalised number;
+#   is_same_as_an_id catches ACCT-shaped and dictionary-style IDs; Entry's
+#   number and account_id fields are hidden from repr.
+# A failure means the tab lists duplicates, accepts an ID as an account
+# number, or leaks account numbers into error messages or logs.
+def test_entries_and_ids(tmp_path):
+    rows = [
+        ("000012345", "ACCT1"),   # row 2
+        ("12345", "ACCT1"),       # row 3 — same account, different form
+        ("000023456", "ACCT2"),   # row 4
+        ("00034567", "CUST-7"),   # row 5 — custom ID style
+    ]
+    path = write_dictionary(tmp_path / "d.xlsx", rows)
+    d = AccountDictionary.load(path)
+
+    # entries() returns file order and deduplicates by normalised number.
+    es = d.entries()
+    assert len(es) == 3
+    assert es[0].row == 2 and es[0].account_id == "ACCT1"
+    assert es[1].row == 4 and es[1].account_id == "ACCT2"
+    assert es[2].row == 5 and es[2].account_id == "CUST-7"
+
+    # is_same_as_an_id catches ACCT-shaped text in any case.
+    assert d.is_same_as_an_id("ACCT9")
+    assert d.is_same_as_an_id("acct-009")
+    # is_same_as_an_id catches custom ID styles already in the file.
+    assert d.is_same_as_an_id("CUST-7")
+    # An ordinary number is not an ID.
+    assert not d.is_same_as_an_id("99999999")
+
+    # repr of Entry hides number and account_id; row is visible.
+    e = Entry(row=2, number="000012345", account_id="ACCT1")
+    r = repr(e)
+    assert "000012345" not in r
+    assert "ACCT1" not in r
+    assert "row=2" in r
+
+
+# Scenario: the highest ACCT ID is removed and then another account is added.
+# Protects: removed IDs are never given to another account, even after reload.
+# A failure means two accounts share an ID in later scrub output.
+def test_removed_id_is_never_given_again(tmp_path):
+    path = write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    # Remove ACCT3 (the highest ID in the sample).
+    d = AccountDictionary.load(path)
+    acct3_row = next(e.row for e in d.entries() if e.account_id == "ACCT3")
+    d.remove(acct3_row, backup=False)
+
+    # After reload the next new ID must be ACCT4, not ACCT3 again.
+    d2 = AccountDictionary.load(path)
+    assert d2.id_for("99999999") == ("ACCT4", True)
+    d2.save(backup=False)
+
+    # Remove ACCT4; next must be ACCT5.
+    d3 = AccountDictionary.load(path)
+    acct4_row = next(e.row for e in d3.entries() if e.account_id == "ACCT4")
+    d3.remove(acct4_row, backup=False)
+    d4 = AccountDictionary.load(path)
+    assert d4.id_for("88888888") == ("ACCT5", True)
+
+
+# Scenario: a row has a Notes column, a cell comment, a hyperlink, a formula
+# in an adjacent column, a side table behind a gap, and there is a second sheet.
+# Protects: remove() clears the target row's own cells and nothing else:
+#   the note value, comment and hyperlink are gone; a prefilled formula in the
+#   same heading block is left; the side table and the second sheet are
+#   untouched; other rows keep their row numbers.
+# A failure means the user loses annotations on other rows, or notes from the
+# removed row remain readable beside whatever account lands on that row next.
+def test_remove_empties_only_that_row(tmp_path):
+    import openpyxl
+    path = tmp_path / "accounts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    # Col 1: Account Number, 2: Account ID, 3: Notes, 4: Flags (formula col),
+    # 5: (heading of only spaces, which counts as a gap), 6: Other (side table).
+    ws.append(["Account Number", "Account ID", "Notes", "Flags", "  ", "Other"])
+    ws.append(["00011111", "ACCT1", "note text", None, None, "side-data"])
+    ws.append(["00022222", "ACCT2", "note2", None, None, "side2"])
+    # Formula in D2 (Flags column — adjacent, so included in _table_columns).
+    ws["D2"] = '=A2&"-ok"'
+    # Comment on A2 and hyperlink on B2.
+    from openpyxl.comments import Comment
+    ws["A2"].comment = Comment("admin note", "admin")
+    ws["B2"].hyperlink = "https://example.invalid"
+    # Second sheet that must survive.
+    ws2 = wb.create_sheet("Other info")
+    ws2["A1"] = "Keep this"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+    d = AccountDictionary.load(path)
+    target_row = next(e.row for e in d.entries() if e.account_id == "ACCT1")
+    entry, bak = d.remove(target_row, backup=False)
+    assert bak is None
+
+    wb_after = openpyxl.load_workbook(path)
+    ws_after = wb_after.worksheets[0]
+    # Number, ID and note are cleared.
+    assert ws_after.cell(row=target_row, column=1).value is None
+    assert ws_after.cell(row=target_row, column=2).value is None
+    assert ws_after.cell(row=target_row, column=3).value is None
+    # Comment and hyperlink are cleared.
+    assert ws_after["A2"].comment is None
+    assert ws_after["B2"].hyperlink is None
+    # Formula in D2 (Flags) is preserved — not in number/ID column.
+    assert ws_after.cell(row=target_row, column=4).value is not None
+    # Side table (column 6, beyond the empty-heading gap) is untouched.
+    assert ws_after.cell(row=target_row, column=6).value == "side-data"
+    # Row 3 (ACCT2) is unchanged and still at row 3.
+    assert ws_after.cell(row=3, column=1).value == "00022222"
+    assert ws_after.cell(row=3, column=2).value == "ACCT2"
+    # Second sheet survived.
+    assert wb_after["Other info"]["A1"].value == "Keep this"
+    wb_after.close()
+
+
+# Scenario: the same account number is listed on two rows with different
+# written forms (000012345 and 12345, both ACCT1).
+# Protects: remove() finds and empties both rows; entries() had listed it once.
+# A failure means one written form of a removed account still matches documents.
+def test_remove_takes_every_row_of_the_account(tmp_path):
+    import openpyxl
+    rows = [("000012345", "ACCT1"), ("12345", "ACCT1"), ("000023456", "ACCT2")]
+    path = write_dictionary(tmp_path / "accounts.xlsx", rows)
+    d = AccountDictionary.load(path)
+
+    # entries() shows ACCT1 only once (first row).
+    es = d.entries()
+    assert sum(1 for e in es if e.account_id == "ACCT1") == 1
+    target_row = next(e.row for e in es if e.account_id == "ACCT1")
+
+    d.remove(target_row, backup=False)
+
+    # Both rows of ACCT1 must be blank in the saved file.
+    wb = openpyxl.load_workbook(path)
+    ws = wb.worksheets[0]
+    assert ws.cell(row=2, column=1).value is None   # 000012345 cleared
+    assert ws.cell(row=3, column=1).value is None   # 12345 cleared
+    # ACCT2 is unaffected.
+    assert ws.cell(row=4, column=1).value == "000023456"
+    wb.close()
+
+    # Reloading sees only ACCT2.
+    d2 = AccountDictionary.load(path)
+    assert not d2.is_known("000012345")
+    assert d2.is_known("000023456")
+
+
+# Scenario: the last row is removed and then a new account is added.
+# Protects: the new row has no stale note from the emptied row beside it.
+# A failure means a removed account's notes end up associated with a new one.
+def test_add_after_removing_the_last_row(tmp_path):
+    import openpyxl
+    path = tmp_path / "accounts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Account Number", "Account ID", "Notes"])
+    ws.append(["00011111", "ACCT1", "old important note"])
+    ws.append(["00022222", "ACCT2", "note2"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+    # Remove ACCT2 (the last row).
+    d = AccountDictionary.load(path)
+    last_entry = d.entries()[-1]
+    d.remove(last_entry.row, backup=False)
+
+    # Add a new account; it should not inherit the old note.
+    d2 = AccountDictionary.load(path)
+    d2.id_for("00033333")
+    d2.save(backup=False)
+
+    wb2 = openpyxl.load_workbook(path)
+    ws2 = wb2.worksheets[0]
+    # Find the new row (last non-blank row).
+    new_row = max(
+        r for r in range(2, ws2.max_row + 1)
+        if ws2.cell(row=r, column=1).value is not None
+    )
+    # Notes column of the new row is empty.
+    assert ws2.cell(row=new_row, column=3).value is None
+    wb2.close()
+
+
+# ---------------------------------------------------------------------------
+# Helpers that set up refusal scenarios for test_remove_refusals.
+# ---------------------------------------------------------------------------
+
+def _merged_case(tmp_path):
+    """Dictionary with a merged cell in a column of the account row.
+
+    The Notes column is merged across rows 2 and 3 so that loading still
+    succeeds (A and B are intact), but remove() finds the merge and refuses.
+    """
+    import openpyxl
+    path = tmp_path / "accounts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Account Number", "Account ID", "Notes"])
+    ws.append(["00011111", "ACCT1", "note A"])
+    ws.append(["00022222", "ACCT2", "note B"])
+    # Merge the Notes column across both rows so C2 is in a merged range.
+    ws.merge_cells("C2:C3")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+    before = path.read_bytes()
+    d = AccountDictionary.load(path)
+    return d, 2, before, path
+
+
+def _macro_case(tmp_path):
+    """Dictionary with a macro member (xl/vbaProject.bin)."""
+    plain = write_dictionary(tmp_path / "plain.xlsx", SAMPLE_ROWS)
+    patched = tmp_path / "accounts.xlsx"
+    with zipfile.ZipFile(plain) as zin, zipfile.ZipFile(patched, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info, zin.read(info))
+        zout.writestr("xl/vbaProject.bin", b"fake macro")
+    before = patched.read_bytes()
+    d = AccountDictionary.load(patched)
+    return d, 2, before, patched
+
+
+def _formula_other_row_case(tmp_path):
+    """Dictionary where a different row's ID cell holds a formula."""
+    base = write_dictionary(tmp_path / "base.xlsx",
+                            [("00011111", "ACCT1"), ("00022222", "ACCT2")])
+    patched = tmp_path / "accounts.xlsx"
+    # Inject a formula with cached value into B3 so load() succeeds, but
+    # reload after remove() (which strips cached values) fails.
+    with zipfile.ZipFile(base) as zin, zipfile.ZipFile(patched, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info)
+            if info.filename.startswith("xl/worksheets/sheet"):
+                data = re.sub(
+                    rb'<c r="B3"[^>]*>.*?</c>',
+                    b'<c r="B3" t="str"><f>CONCAT("ACCT","2")</f><v>ACCT2</v></c>',
+                    data,
+                    flags=re.DOTALL,
+                )
+            zout.writestr(info, data)
+    before = patched.read_bytes()
+    d = AccountDictionary.load(patched)  # succeeds because cached value "ACCT2"
+    return d, 2, before, patched          # remove row 2 (ACCT1)
+
+
+def _locked_case(tmp_path):
+    """Dictionary with the Excel lock file present."""
+    path = write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    before = path.read_bytes()
+    d = AccountDictionary.load(path)
+    lock_file_for(path).write_text("")   # simulate Excel opening it after load
+    return d, 2, before, path
+
+
+def _outside_edit_case(tmp_path):
+    """Dictionary edited externally after loading."""
+    path = write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    d = AccountDictionary.load(path)
+    # Modify the file after loading so the stamp differs.
+    write_dictionary(path, SAMPLE_ROWS + [("99999999", "ACCT9")])
+    os.utime(path, ns=(1, 1))
+    before = path.read_bytes()           # 'before' is AFTER the outside edit
+    return d, 2, before, path
+
+
+# Scenario: remove() is called but the file cannot be safely modified.
+# Protects: a refused removal leaves the dictionary byte-for-byte unchanged
+#   and creates no backup.
+# A failure means a failed remove() corrupts the file or leaves a partial copy.
+@pytest.mark.parametrize("prepare", [
+    _merged_case, _macro_case, _formula_other_row_case,
+    _locked_case, _outside_edit_case,
+], ids=["merged", "macro", "formula-other-row", "locked", "outside-edit"])
+def test_remove_refusals(tmp_path, prepare):
+    d, row, before, path = prepare(tmp_path)
+    with pytest.raises(DictionaryError):
+        d.remove(row)
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob("*.backup-*"))
+
+
+# Scenario: remove() is called with a row that holds no account.
+# Protects: a clear error without touching the file.
+# A failure means remove() silently does nothing, or crashes obscurely.
+def test_remove_unknown_row(dictionary_path):
+    d = AccountDictionary.load(dictionary_path)
+    with pytest.raises(KeyError, match="no account in that row"):
+        d.remove(999)
+
+
+# Scenario: the LAST_ID_PROPERTY custom document property holds a non-integer.
+# Protects: bogus values are treated as 0 so numbering still works correctly.
+# A failure means a corrupted property prevents any account from being added.
+@pytest.mark.parametrize("bad_value", ["abc", "-3", ""])
+def test_last_id_property_ignores_nonsense(tmp_path, bad_value):
+    import openpyxl
+    from openpyxl.packaging.custom import StringProperty
+    path = write_dictionary(tmp_path / "d.xlsx", SAMPLE_ROWS)
+    wb = openpyxl.load_workbook(path)
+    wb.custom_doc_props.append(StringProperty(name="Scrubber last ACCT number",
+                                               value=bad_value))
+    wb.save(path)
+    # Highest ACCT in file is 3; the bogus property is ignored, so next is 4.
+    d = AccountDictionary.load(path)
+    assert d.id_for("99999999") == ("ACCT4", True)
+
+
+# Scenario: restore() puts earlier bytes back and preserves the file mode.
+# Protects: undo restores the dictionary byte-for-byte to its pre-removal state.
+# A failure means undo silently corrupts the dictionary or widens its permissions.
+def test_restore(tmp_path):
+    path = write_dictionary(tmp_path / "accounts.xlsx", SAMPLE_ROWS)
+    if sys.platform != "win32":
+        os.chmod(path, 0o600)
+    original_bytes = path.read_bytes()
+    original_stamp = (path.stat().st_size, path.stat().st_mtime_ns)
+
+    # Remove an account so the file changes.
+    d = AccountDictionary.load(path)
+    target_row = d.entries()[0].row
+    d.remove(target_row, backup=False)
+    after_remove_stamp = (path.stat().st_size, path.stat().st_mtime_ns)
+    assert path.read_bytes() != original_bytes
+
+    # restore() puts the original bytes back.
+    new_stamp = restore(path, original_bytes, after_remove_stamp)
+    assert path.read_bytes() == original_bytes
+    assert new_stamp == (path.stat().st_size, path.stat().st_mtime_ns)
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+    # restore() refuses if the file changed since the content was captured.
+    write_dictionary(path, SAMPLE_ROWS + [("99999999", "ACCT9")])
+    stale_stamp = (1, 1)                # wrong stamp
+    with pytest.raises(DictionaryError, match="was changed since then"):
+        restore(path, original_bytes, stale_stamp)
+    # File is unchanged from the outside edit.
+    assert ("99999999", "ACCT9") in read_dictionary(path)
+
+    # restore() refuses with the Excel lock file present.
+    current_stamp = (path.stat().st_size, path.stat().st_mtime_ns)
+    lock_file_for(path).write_text("")
+    with pytest.raises(DictionaryLockedError, match="open in Excel"):
+        restore(path, original_bytes, current_stamp)
+    lock_file_for(path).unlink()
+
+    # restore() refuses when the file is read-only (POSIX only).
+    if sys.platform != "win32" and os.getuid() != 0:
+        os.chmod(path, 0o444)
+        with pytest.raises(DictionaryError, match="read-only"):
+            restore(path, original_bytes, current_stamp)
+        os.chmod(path, 0o600)
