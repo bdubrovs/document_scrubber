@@ -66,9 +66,10 @@ KEY RULES
       deleting it could let two runs lock different files.
     * Excel's lock file (~$accounts.xlsx) means the workbook is open; we stop
       instead of fighting Excel for the file.
-    * save() and remove() refuse before writing if the file is read-only, or
-      if it holds macros, charts, pictures, pivot tables or embedded files
-      that openpyxl would silently drop on resave.  The temp file is created
+    * save() and remove() refuse before writing if the file is read-only, isn't
+      named .xlsx (Excel wouldn't open what openpyxl writes), or holds
+      macros, charts, pictures, pivot tables or embedded files that openpyxl
+      would silently drop on resave.  The temp file is created
       with mode 0600 and then copymode copies the owner's permissions before
       the atomic replace, so the saved file keeps whatever mode the owner set.
     * save() and remove() reload the saved temp file and compare every account
@@ -713,9 +714,10 @@ def _file_stamp(path: Path) -> Tuple[int, int]:
 def _refuse_unsafe_save(path: Path) -> None:
     """Raise DictionaryError before writing if the file can't be saved safely.
 
-    Two situations are caught here, before any temp file is created:
+    Three situations are caught here, before any temp file is created:
     - The file is not writable by the current process (read-only file or
       a folder the user can't write to).
+    - The file isn't named .xlsx: Excel would refuse to open the result.
     - The file holds zip members that openpyxl drops silently on resave:
       macros (xl/vbaProject.bin), charts (xl/charts/), pictures
       (xl/media/), drawing objects (xl/drawings/drawing...), pivot tables
@@ -725,6 +727,12 @@ def _refuse_unsafe_save(path: Path) -> None:
     """
     if not os.access(path, os.W_OK):
         raise DictionaryError(f"{path.name} is read-only; nothing was saved")
+    # openpyxl always writes a plain .xlsx workbook. Excel refuses to open one
+    # that is named .xlsm (macros) or .xltx/.xltm (templates).
+    if path.suffix.lower() != ".xlsx":
+        raise DictionaryError(
+            f"{path.name} is not an .xlsx file, so it can only be changed in Excel. "
+            f"Nothing was saved")
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
             if any(name.startswith(prefix) for prefix in _LOST_ON_SAVE):

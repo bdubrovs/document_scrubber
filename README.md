@@ -443,8 +443,8 @@ masked until you tick **Show full account numbers**.
 - **Backup:** one dated copy is saved before your first change, not one for each click
   (see `backup_dictionary` in [Settings](#settings)). A new one is made when something
   else changed the file in between.
-- Nothing is saved if the dictionary is open in Excel, is read-only, has changed since
-  the page showed it, or holds macros, pictures or charts, which would be lost. The tab
+- Nothing is saved if the dictionary is open in Excel, is read-only, isn't an `.xlsx`
+  file, has changed since the page showed it, or holds macros, pictures or charts, which would be lost. The tab
   says which. You can look at the list during a scrub, but not change it.
 
 ## Settings

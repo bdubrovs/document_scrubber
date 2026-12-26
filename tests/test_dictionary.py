@@ -1144,3 +1144,23 @@ def test_remove_in_an_excel_table(tmp_path):
     dictionary.save(backup=False)
     sheet = openpyxl.load_workbook(path).worksheets[0]
     assert [sheet.cell(5, column).value for column in (2, 3)] == ["ACCT4", "0044455566"]
+
+
+# Scenario: the dictionary is a macro workbook or template by name, but holds no
+# macros; an account is added, then one is removed.
+# Protects: both are refused before anything is written, with the reason, and
+# such a file can still be read for a run.
+# A failure means the only copy is saved as something Excel won't open.
+@pytest.mark.parametrize("name", ["accounts.xlsm", "accounts.XLTX", "accounts.xltm"])
+def test_only_xlsx_is_saved(tmp_path, name):
+    path = write_dictionary(tmp_path / name, SAMPLE_ROWS)
+    before = path.read_bytes()
+    dictionary = AccountDictionary.load(path)
+    assert dictionary.is_known("000012345")
+    with pytest.raises(DictionaryError, match="not an .xlsx file"):
+        dictionary.remove(2)
+    dictionary.id_for("55566677")
+    with pytest.raises(DictionaryError, match="not an .xlsx file"):
+        dictionary.save()
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob("*.backup-*")) and not list(tmp_path.glob(".*.saving-*"))
