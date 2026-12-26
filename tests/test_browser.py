@@ -435,10 +435,12 @@ def test_dictionary_tab(corpus, server, tab):
             and "/api/dictionary/add" not in p] == []
 
 
-# Scenario: the Remove button of a row is double-clicked very quickly.
-# Protects: the tooSoon() guard stops the second click and only one account
-# is removed from the list and the Excel file.
-# A failure means a double-click removes two accounts or misses the removal.
+# Scenario: the Remove button of a row is double-clicked; then a slower second
+# click lands on the next row's button, once the list was redrawn. The page's
+# clock is held still for that one, so the test doesn't depend on speed.
+# Protects: each time only one account is removed from the list and the Excel
+# file, and a later click works again.
+# A failure means a double click removes two accounts or misses the removal.
 def test_double_click_removes_one_account(corpus, server, tab):
     accounts_before = len(read_dictionary(corpus.root / "accounts.xlsx"))
     tab.click("#tab-dictionary")
@@ -448,8 +450,27 @@ def test_double_click_removes_one_account(corpus, server, tab):
     tab.locator("#dict-status button", has_text="Undo").wait_for()
     tab.locator("#dict-count", has_text=f"{accounts_before - 1} account").wait_for()
 
-    after = [r for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None]
-    assert len(after) == accounts_before - 1
+    def saved():
+        """How many accounts the Excel file holds now."""
+        return len([r for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None])
+
+    assert saved() == accounts_before - 1
+
+    # An hour later, so the clicks above no longer count.
+    now = tab.evaluate("performance.now() + 3600000")
+    tab.evaluate("now => { performance.now = () => now; }", now)
+    first = tab.locator("#dict-entries button").first
+    first.click()
+    tab.locator("#dict-undo:focus").wait_for()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 2} account").wait_for()
+    first.click()  # 0 ms later on the page's clock: ignored
+    tab.evaluate("now => { performance.now = () => now + 400; }", now)
+    # A search asks the server too, so a removal it let through would show here.
+    tab.fill("#dict-search", "ACCT")
+    tab.locator("#dict-count", has_text=f"{accounts_before - 2} of {accounts_before - 2} account").wait_for()
+    assert saved() == accounts_before - 2
+    first.click()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 3} of {accounts_before - 3} account").wait_for()
 
     assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
 

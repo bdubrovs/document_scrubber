@@ -2169,3 +2169,58 @@ def test_other_settings_save_without_a_dictionary(page):
     status, data = page.save_settings(paths={"dictionary": str(page.dictionary)},
                                       accounts={"mode": "last3"})
     assert (status, data) == (200, {"changed": ["accounts.mode"]})
+
+
+# Scenario: the dictionary is externally changed between the remove and the
+# undo (e.g. another person edits it in Excel and saves).
+# Protects: undo refuses when the file changed since the remove,
+# because putting back the bytes captured at remove time would overwrite the
+# external changes. The file keeps the other program's rows.
+# A failure means undo silently corrupts the dictionary by ignoring concurrent
+# changes.
+def test_dictionary_undo_refused_after_external_change(page):
+    # Remove an account to get a valid undo token.
+    _, list_data = page.dict_tab("list")
+    version = list_data["version"]
+    _, rem_data = page.dict_tab("remove", version=version, row=2)
+    assert page.app.undo is not None
+    undo_token = rem_data["undo"]
+
+    # Another program saves the file with one more row.
+    write_dictionary(page.dictionary, SAMPLE_ROWS + [("99988877", "ACCT9")])
+    outside = page.dictionary.read_bytes()
+
+    # Undo must refuse because the file's stamp no longer matches what was
+    # captured at remove time.  restore() raises DictionaryError in this case
+    # (not OutOfDate), so the HTTP status is 400 and the error message says
+    # "changed since".
+    status, data = page.dict_tab("undo", undo=undo_token)
+    assert status == 400, f"expected 400 but got {status}: {data}"
+    assert "changed since" in data["error"]
+    assert page.dictionary.read_bytes() == outside
+
+
+# Scenario: two browser tabs send a change for the same list at the same moment,
+# several times over.
+# Protects: exactly one of them is saved; the other is told to look again.
+# A failure means one change silently overwrites the other, or two accounts get
+# the same ID.
+def test_two_changes_at_once_save_one(page):
+    for turn in range(5):
+        version = page.dict_tab("list")[1]["version"]
+        start, answers = threading.Barrier(2), []
+
+        def add(number):
+            """Wait for the other thread, then send the add."""
+            start.wait(timeout=10)
+            answers.append(page.dict_tab("add", version=version, number=number)[0])
+
+        threads = [threading.Thread(target=add, args=(f"5556667{turn}{n}",)) for n in (1, 2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        assert sorted(answers) == [200, 409]
+    rows = read_dictionary(page.dictionary)
+    assert len(rows) == len(SAMPLE_ROWS) + 5
+    assert len({account_id for _, account_id in rows}) == len(rows)

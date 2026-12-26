@@ -1008,3 +1008,139 @@ def test_restore(tmp_path):
         with pytest.raises(DictionaryError, match="read-only"):
             restore(path, original_bytes, current_stamp)
         os.chmod(path, 0o600)
+
+
+# Scenario: the workbook holds a custom document property that is unrelated to
+# the scrubber's own LAST_ID_PROPERTY (e.g. a "Project" or "Department" tag
+# the owner added in Excel's Document Properties panel), and an account is then
+# removed.
+# Protects: remove() must not silently delete the owner's custom properties;
+# it only writes LAST_ID_PROPERTY and must leave every other property intact.
+# A failure means the user loses metadata they stored on the workbook, with no
+# warning, the first time they remove an account from the page.
+def test_remove_keeps_other_custom_properties(tmp_path):
+    import openpyxl
+    from openpyxl.packaging.custom import StringProperty
+
+    path = tmp_path / "accounts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Account Number", "Account ID"])
+    ws.append(["00011111", "ACCT1"])
+    ws.append(["00022222", "ACCT2"])
+    # Add a custom property that belongs to the owner, not the scrubber.
+    wb.custom_doc_props.append(StringProperty(name="Department", value="Finance"))
+    wb.custom_doc_props.append(StringProperty(name="Project", value="Q4-2025"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+    d = AccountDictionary.load(path)
+    target_row = next(e.row for e in d.entries() if e.account_id == "ACCT1")
+    d.remove(target_row, backup=False)
+
+    # Reload and check that the owner's custom properties survived.
+    wb2 = openpyxl.load_workbook(path)
+    prop_names = wb2.custom_doc_props.names
+    assert "Department" in prop_names, "owner's 'Department' property was lost after remove()"
+    assert "Project" in prop_names, "owner's 'Project' property was lost after remove()"
+    assert str(wb2.custom_doc_props["Department"].value) == "Finance"
+    assert str(wb2.custom_doc_props["Project"].value) == "Q4-2025"
+    # The scrubber's own property must also be there.
+    assert "Scrubber last ACCT number" in prop_names
+    wb2.close()
+
+
+# Scenario: the last (and only) account in the dictionary is removed, leaving
+# the file with the header row only, and then a new account is added.
+# Protects: the LAST_ID_PROPERTY records the highest ID ever used, so after
+# removing ACCT1 and reloading an empty dictionary the next new entry gets
+# ACCT2, never ACCT1 again.  The new row also appears in the right place (row
+# 2, right after the header) with no stale data from the old row beside it.
+# A failure means the removed account's ID is handed to a new account, so old
+# scrubbed copies that used ACCT1 would then refer to two different accounts.
+def test_remove_all_entries_then_add(tmp_path):
+    import openpyxl
+
+    path = tmp_path / "accounts.xlsx"
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.append(["Account Number", "Account ID", "Notes"])
+    ws.append(["00011111", "ACCT1", "original note"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+
+    # Remove the only entry.
+    d = AccountDictionary.load(path)
+    target_row = d.entries()[0].row
+    d.remove(target_row, backup=False)
+
+    # The file now has the header and one blank data row.
+    d2 = AccountDictionary.load(path)
+    assert d2.entries() == [], "dictionary should be empty after removing the only entry"
+
+    # Add a new account; must get ACCT2, not ACCT1.
+    assert d2.id_for("00022222") == ("ACCT2", True)
+    d2.save(backup=False)
+
+    # The file should have exactly one data row (the new one) with no stale note.
+    wb2 = openpyxl.load_workbook(path)
+    ws2 = wb2.worksheets[0]
+    # Find the first non-blank data row.
+    new_row = next(
+        (r for r in range(2, ws2.max_row + 1)
+         if ws2.cell(row=r, column=1).value is not None),
+        None
+    )
+    assert new_row is not None, "no data row was written after the add"
+    assert ws2.cell(row=new_row, column=2).value == "ACCT2"
+    # Notes column of the new row is empty (no stale data from the removed row).
+    assert ws2.cell(row=new_row, column=3).value is None
+    wb2.close()
+
+
+# Scenario: a workbook laid out the owner's way: the columns start at B, the ID
+# comes before the number, numbers are stored as numbers, and the rows are an
+# Excel table with a filter, conditional formatting and a highlighted cell.
+# Protects: removing an account clears its own row in the right columns only,
+# and the table, filter and formatting are still there; adding works after it.
+# A failure means the tab clears the wrong cells or takes the owner's layout
+# apart.
+def test_remove_in_an_excel_table(tmp_path):
+    import openpyxl
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import PatternFill
+    from openpyxl.worksheet.table import Table
+
+    path = tmp_path / "accounts.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    for row in (["side", "Account ID", "Account Number", "Owner"], [None, "ACCT1", 11122233, "Ann"],
+                [None, "ACCT2", 22233344, "Bob"], [None, "ACCT3", 33344455, "Cid"]):
+        sheet.append(row)
+    sheet["A1"] = None  # the table starts at column B
+    sheet["A3"] = "note outside the table"
+    table = Table(displayName="Accounts", ref="B1:D4")
+    sheet.add_table(table)
+    yellow = PatternFill("solid", start_color="FFFF00", end_color="FFFF00")
+    sheet["C3"].fill = yellow
+    sheet.conditional_formatting.add("C2:C4", CellIsRule(operator="greaterThan", formula=["1"], fill=yellow))
+    workbook.save(path)
+
+    dictionary = AccountDictionary.load(path)
+    dictionary.remove(3, backup=False)
+
+    sheet = openpyxl.load_workbook(path).worksheets[0]
+    assert [[cell.value for cell in row] for row in sheet.iter_rows(min_row=1, max_row=4)] == [
+        [None, "Account ID", "Account Number", "Owner"], [None, "ACCT1", 11122233, "Ann"],
+        ["note outside the table", None, None, None], [None, "ACCT3", 33344455, "Cid"]]
+    kept = sheet.tables["Accounts"]
+    assert kept.ref == "B1:D4" and kept.autoFilter.ref == "B1:D4"
+    assert [str(area.sqref) for area in sheet.conditional_formatting] == ["C2:C4"]
+    assert sheet["C3"].fill.start_color.rgb == "00FFFF00"
+
+    # The next account goes below the table, not into the emptied row.
+    dictionary = AccountDictionary.load(path)
+    assert dictionary.id_for("0044455566") == ("ACCT4", True)
+    dictionary.save(backup=False)
+    sheet = openpyxl.load_workbook(path).worksheets[0]
+    assert [sheet.cell(5, column).value for column in (2, 3)] == ["ACCT4", "0044455566"]
