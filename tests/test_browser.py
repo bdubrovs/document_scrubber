@@ -294,6 +294,7 @@ def test_settings_by_keyboard(corpus, server, tab):
     before = (corpus.root / "settings.ini").read_bytes()
     tab.focus("#tab-scrub")
     tab.keyboard.press("ArrowRight")
+    tab.keyboard.press("ArrowRight")
     shortest = tab.locator("#set-accounts-min_digits")
     shortest.wait_for()
     shortest.fill("2")
@@ -313,10 +314,41 @@ def test_settings_by_keyboard(corpus, server, tab):
 
     tab.focus("#tab-settings")
     tab.keyboard.press("ArrowLeft")
+    tab.keyboard.press("ArrowLeft")
     tab.set_input_files("#picker", corpus.inputs / "clients.csv")
     tab.click("#scrub")
     tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
     assert re.search(r"\*{3,}\d{3}", (corpus.out / "clients.csv").read_text(encoding="utf-8"))
+
+
+# Scenario: the Dictionary tab is opened, searched, unmasked, then masked again.
+# Protects: it lists the accounts masked until the box is ticked, finds one by
+# its full number, and shows no error or Try again when nothing is wrong.
+# A failure means the tab shows full numbers unasked, the search finds nothing,
+# or the page looks broken when it isn't.
+def test_dictionary_list(corpus, server, tab):
+    accounts = read_dictionary(corpus.root / "accounts.xlsx")
+    number, account_id = accounts[0]
+    cells = tab.locator("#dict-entries td.num")
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=f"{len(accounts)} account").wait_for()
+    assert cells.count() == len(accounts)
+    assert all(re.fullmatch(r"\*+\w{3}", shown) for shown in cells.all_inner_texts())
+    assert not tab.locator("#dict-retry").is_visible()
+    assert not tab.locator("#dict-load-error").is_visible()
+
+    tab.fill("#dict-search", number)
+    tab.locator("#dict-count", has_text=f"1 of {len(accounts)}").wait_for()
+    assert tab.locator("#dict-entries tr").nth(1).locator("td").all_inner_texts()[1] == account_id
+    assert number not in cells.all_inner_texts()
+    tab.check("#dict-show")
+    tab.locator("#dict-entries td.num", has_text=number).wait_for()
+    tab.uncheck("#dict-show")
+    tab.locator("#dict-entries td.num", has_text="***").wait_for()
+    assert number not in cells.all_inner_texts()
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+    # What was searched for is never part of an address.
+    assert not any(number in address for address in tab.addresses)
 
 
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;

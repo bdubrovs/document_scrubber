@@ -73,7 +73,7 @@ def test_script_requests_use_secret():
     assert js.count("fetch(") == 1  # every request goes through api()
     assert re.findall(r'api\("(/api/[a-z/]+)', js) == ["/api/settings", "/api/clear", "/api/run",
                                                         "/api/confirm", "/api/settings/edit",
-                                                        "/api/settings/save"]
+                                                        "/api/settings/save", "/api/dictionary/list"]
     assert "`/api/upload?name=${encodeURIComponent(files[i].name)}&batch=${encodeURIComponent(batch)}`" in js
     # Download links name their run, so an older tab's link gets 404.
     assert "`/api/download/${encodeURIComponent(run)}/${file.download}?t=${encodeURIComponent(token)}`" in js
@@ -218,3 +218,21 @@ def test_settings_tab_has_every_setting():
         entry = fields[fields.index(f'key: "{key}"'):]
         options = entry[entry.index("options: ["):entry.index("]],")]
         assert tuple(re.findall(r'\["(\w+)", "', options)) == allowed, key
+
+
+# Scenario: the Dictionary tab's Show checkbox starts unticked, and the
+# search term is sent in the request body, not in the URL.
+# Protects: account numbers are hidden on first view, and the search never
+# appears in a URL that could be logged or shared.
+# A failure means full numbers are exposed before the user asks to see them,
+# or the search leaks into request logs.
+def test_dictionary_tab_is_masked_at_first():
+    html, js = text("index.html"), text("app.js")
+    # The Show checkbox has no "checked" attribute, so it starts unticked, and
+    # the browser may not restore an earlier tick when the page is reloaded.
+    box = re.search(r'<input[^>]*id="dict-show"[^>]*>', html).group()
+    assert "checked" not in box and 'autocomplete="off"' in box
+    # The search and show flag go in the JSON body, not in the URL.
+    load = js[js.index("async function loadDictionary"):js.index("function renderEntries")]
+    assert 'body: JSON.stringify' in load
+    assert 'show_originals' in load and 'search' in load

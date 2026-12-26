@@ -23,6 +23,7 @@
 
     <nav class="tabs" role="tablist" aria-label="Views">
       <button type="button" role="tab" id="tab-scrub" aria-controls="panel-scrub" aria-selected="true">Scrub</button>
+      <button type="button" role="tab" id="tab-dictionary" aria-controls="panel-dictionary" aria-selected="false" tabindex="-1">Dictionary</button>
       <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" tabindex="-1">Settings</button>
     </nav>
 
@@ -81,6 +82,25 @@
         </div>
       </div>
     </section>
+    </div>
+
+    <div id="panel-dictionary" role="tabpanel" aria-labelledby="tab-dictionary" hidden>
+      <section class="card" aria-labelledby="dict-heading">
+        <h2 id="dict-heading">Account dictionary</h2>
+        <p class="hint">Accounts listed here are replaced in every file. The list is in <span id="dict-file">…</span>.</p>
+        <p id="dict-load-error" class="error" role="alert" hidden></p>
+        <button id="dict-retry" type="button" hidden>Try again</button>
+        <div id="dict-list" hidden>
+          <div class="field">
+            <label for="dict-search">Find an account number or ID</label>
+            <input type="text" id="dict-search" autocomplete="off" spellcheck="false">
+          </div>
+          <!-- autocomplete="off": Firefox must not tick it again after a reload. -->
+          <label class="check"><input type="checkbox" id="dict-show" autocomplete="off"> Show full account numbers</label>
+          <p id="dict-count" role="status"></p>
+          <div id="dict-entries" class="files-list" role="region" aria-label="Accounts in the dictionary" tabindex="0"></div>
+        </div>
+      </section>
     </div>
 
     <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>

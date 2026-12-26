@@ -13,6 +13,11 @@
   The answer replaces the results. Decisions that aren't sent are only on the
   page and can be undone.
 
+  The Dictionary tab lists the account numbers in the dictionary, filtered
+  by a search box. It reloads when the tab opens, on each key press (200 ms
+  delay), and when the Show checkbox or Try again is clicked. Numbers are
+  masked until Show is ticked.
+
   The Settings tab loads every setting as written in the settings file,
   shows a form built from FIELDS below, and saves only on Save. Only the
   fields changed on the page are sent, so an edit made to the file in a text
@@ -429,7 +434,7 @@ function suspectRow(item, group, oneFile, decision) {
     if (!list.childNodes.length) list.append(...item.places.slice(1).map((p) => el("p", placeText(p, oneFile))));
   });
   if (!item[group.key === "possible_ssn" ? "ssn" : "account"]) {
-    more.append(el("p", "This can't be approved as it stands. If it is an account, type it into the dictionary in Excel."));
+    more.append(el("p", "This can't be approved as it stands. If it is an account, add the right number on the Dictionary tab."));
   }
   where.append(more);
   if (item.twin) {
@@ -780,19 +785,21 @@ function showResult(index, focus = false) {
 
 // ------------------------------------------------------------------- tabs
 function showTab(name) {
-  for (const tab of ["scrub", "settings"]) {
+  for (const tab of ["scrub", "dictionary", "settings"]) {
     const selected = tab === name;
     $(`tab-${tab}`).setAttribute("aria-selected", String(selected));
     $(`tab-${tab}`).tabIndex = selected ? 0 : -1;
     $(`panel-${tab}`).hidden = !selected;
   }
+  // Load the dictionary whenever that tab comes into view.
+  if (name === "dictionary") loadDictionary();
   // Read the file again each time the tab opens, unless there are unsaved
   // changes, so the form shows edits made outside the page.
   if (name === "settings" && changedCount() === 0) loadEdit(true);
 }
 
 function setUpTabs() {
-  const tabs = [$("tab-scrub"), $("tab-settings")];
+  const tabs = [$("tab-scrub"), $("tab-dictionary"), $("tab-settings")];
   tabs.forEach((tab, index) => {
     tab.addEventListener("click", () => showTab(tab.id.slice(4)));
     // Left and right arrows move between tabs, as in other tab lists.
@@ -832,7 +839,7 @@ const FIELDS = [
               ["keyword", "Same as the one above (older name)"]],
     help: "They are listed, not replaced. Ones already in the dictionary are always replaced." },
   { section: "accounts", key: "backup_dictionary", label: "Back up the dictionary before the scrubber changes it", kind: "yesno",
-    help: "Used when you add accounts on the Scrub tab." },
+    help: "Used when you change accounts on the Dictionary tab or add them on the Scrub tab." },
   { group: "SSNs" },
   { section: "ssn", key: "replacement", label: "Replace SSNs with", kind: "text",
     help: "Must not contain digits." },
@@ -1032,10 +1039,96 @@ function setUpEdit() {
   $("edit-discard").addEventListener("click", () => { showProblems({}); loadEdit(); });
 }
 
+// ------------------------------------------------------------- dictionary
+// State for the dictionary tab: version for optimistic concurrency,
+// asked to discard answers from stale requests, and busy to block
+// concurrent changes.
+let dictVersion = null;
+let dictAsked = 0;
+let dictBusy = false;
+
+// Load the dictionary from the server and render the account list. A counter
+// (dictAsked) lets a later call discard the answer from an earlier one that
+// arrived after it.
+async function loadDictionary() {
+  const asked = ++dictAsked;
+  const search = $("dict-search").value;
+  const show = $("dict-show").checked;
+  try {
+    const data = await api("/api/dictionary/list", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ search, show_originals: show }),
+    });
+    if (asked !== dictAsked) return;  // a newer request supersedes this one
+    $("dict-load-error").hidden = true;
+    $("dict-retry").hidden = true;
+    $("dict-list").hidden = false;
+    $("dict-file").textContent = data.dictionary;
+    dictVersion = data.version;
+    const { found, total, entries } = data;
+    // Build the count message in four forms: no accounts, all shown,
+    // filtered, and filtered with more out of view.
+    let countText;
+    if (total === 0) {
+      countText = "No accounts yet.";
+    } else if (!search.trim()) {
+      countText = plural(total, "account");
+    } else {
+      countText = `${found} of ${plural(total, "account")}`;
+    }
+    if (found > entries.length) {
+      countText += ` Only the first ${entries.length.toLocaleString("en")} are shown; search to find others.`;
+    }
+    $("dict-count").textContent = countText;
+    renderEntries(entries);
+  } catch (error) {
+    if (asked !== dictAsked) return;
+    $("dict-load-error").textContent = error.message;
+    $("dict-load-error").hidden = false;
+    $("dict-retry").hidden = false;
+    $("dict-list").hidden = true;
+    // Nothing is shown any more, so nothing may be changed: a change needs
+    // the version of a list that the person can see.
+    $("dict-entries").replaceChildren();
+    dictVersion = null;
+  }
+}
+
+// Draw the account list as a table with one row per entry. The number
+// column uses class "num" for the fixed-width font. replaceChildren drops
+// whatever was there; every string goes through textContent, never parsed.
+function renderEntries(entries) {
+  const table = el("table");
+  const header = el("tr");
+  ["Account number", "Account ID"].forEach((h) => header.append(el("th", h)));
+  table.append(header);
+  for (const entry of entries) {
+    const row = el("tr");
+    row.append(el("td", entry.number, "num"), el("td", entry.id));
+    table.append(row);
+  }
+  $("dict-entries").replaceChildren(table);
+}
+
+// Wire the search box, the Show checkbox and the Try again button.
+// The search debounces to 200 ms so we don't send on every keystroke;
+// the other two reload at once.
+function setUpDictionary() {
+  let searchTimer = null;
+  $("dict-search").addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(loadDictionary, 200);
+  });
+  $("dict-show").addEventListener("change", loadDictionary);
+  $("dict-retry").addEventListener("click", loadDictionary);
+}
+
 // ------------------------------------------------------------------ start
 setUpDrop();
 setUpTabs();
 setUpEdit();
+setUpDictionary();
 $("scrub").addEventListener("click", scrub);
 loadSettings();
 renderChosen();

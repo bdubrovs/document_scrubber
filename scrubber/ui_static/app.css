@@ -19,6 +19,10 @@
   color-scheme: light dark;
 }
 
+/* hidden always hides: without this, a rule that sets display (buttons do)
+   wins over the attribute and the element stays in view. */
+[hidden] { display: none !important; }
+
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #15171b;
@@ -159,7 +163,7 @@ details summary { cursor: pointer; color: var(--accent); }
 #confirmed:focus { outline: none; }
 #confirmed p { margin: 4px 0; word-break: break-word; }
 
-/* Tabs (Scrub / Settings) */
+/* Tabs (Scrub / Dictionary / Settings) */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
 .tabs button {
   border: 1px solid transparent; border-bottom: 0; border-radius: 8px 8px 0 0;
@@ -225,6 +229,9 @@ button.link {
   border: 0; padding: 0; background: none; color: var(--accent);
   text-align: left; text-decoration: underline; overflow-wrap: anywhere;
 }
+
+/* Dictionary tab */
+#dict-file { word-break: break-all; }
 
 /* Settings form */
 .group { border-top: 1px solid var(--line); padding-top: 12px; margin: 0 0 16px; }
