@@ -533,6 +533,37 @@ def test_change_the_dictionary(corpus, server, tab):
     assert tab.input_value("#dict-search") == ""
 
 
+# Scenario: an account is removed, and the list takes a while to load again;
+# meanwhile the person clicks into the search box and types two words.
+# Protects: the focus stays in the search box, so all of the text arrives there.
+# A failure means the focus jumps to Undo while typing: letters get lost, and a
+# space presses Undo and brings the removed account back.
+def test_typing_after_a_removal_keeps_the_focus(corpus, server, tab):
+    tab.click("#tab-dictionary")
+    remove = tab.locator("#dict-entries button").first
+    remove.wait_for()
+    held, holding = [], True
+    tab.route("**/api/dictionary/list",
+              lambda route: held.append(route) if holding else route.continue_())
+    with tab.expect_request("**/api/dictionary/list"):
+        remove.click()
+    tab.locator("#dict-undo").wait_for()
+    after_removal = read_dictionary(corpus.root / "accounts.xlsx")
+    tab.click("#dict-search")
+    tab.keyboard.type("AC")
+
+    # Let the held list through; its Remove buttons work again when it is done.
+    holding = False
+    for route in held:
+        route.continue_()
+    tab.locator("#dict-entries button:enabled").first.wait_for()
+    tab.keyboard.type("CT 1")
+
+    assert tab.input_value("#dict-search") == "ACCT 1"
+    assert tab.locator("#dict-undo").count() == 1
+    assert read_dictionary(corpus.root / "accounts.xlsx") == after_removal
+
+
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;
 # both share their last four digits. Run as the page opens, then masked.
 # Protects: the results table has one row per distinct number (not one per

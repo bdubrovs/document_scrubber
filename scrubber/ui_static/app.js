@@ -1155,13 +1155,15 @@ function renderEntries(entries) {
 }
 
 // Guard a dictionary change: take the busy lock, disable the form and row
-// buttons, run work(), reload the list, then release. Focus goes to focusId.
+// buttons, run work(), reload the list, then release. Focus goes to focusId,
+// unless the person has moved on to another field.
 // If work() throws, its message is shown in #dict-error; the list still
 // reloads so the tab stays consistent. The status bar is never touched here,
 // so callers set it themselves.
 async function changeDictionary(work, focusId) {
   if (dictBusy) return;
   dictBusy = true;
+  const focusBefore = document.activeElement;
   $("dict-add").disabled = true;
   for (const btn of $("dict-entries").querySelectorAll("button")) btn.disabled = true;
   $("dict-error").hidden = true;
@@ -1177,6 +1179,10 @@ async function changeDictionary(work, focusId) {
   // Re-enable everything: renderEntries made buttons disabled (dictBusy was true).
   $("dict-add").disabled = dictVersion === null;
   for (const btn of $("dict-entries").querySelectorAll("button")) btn.disabled = false;
+  // Someone who has gone on to another field meanwhile, such as the search
+  // box, stays there: moving them would send what they type to Undo.
+  const focusNow = document.activeElement;
+  if (focusNow && focusNow !== document.body && focusNow !== focusBefore) return;
   // After a refused Remove there is no Undo to go to, and the clicked button
   // was redrawn: the search box keeps a keyboard user near the list.
   ($(focusId) || $("dict-search")).focus();
