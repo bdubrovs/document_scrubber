@@ -4,7 +4,8 @@ approved accounts to the dictionary.
 
 WHERE IT SITS
     Called only by ui.py, for POST /api/confirm. A scrub by itself never gets
-    here: this is the only module that saves the dictionary.
+    here: only this module and manage.py (the Dictionary tab) save the
+    dictionary.
 
 DATA FLOW
     positions in the latest list, as the page sent them
