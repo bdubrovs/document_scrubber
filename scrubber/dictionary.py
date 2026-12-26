@@ -68,8 +68,8 @@ KEY RULES
       instead of fighting Excel for the file.
     * save() and remove() refuse before writing if the file is read-only, isn't
       named .xlsx (Excel wouldn't open what openpyxl writes), or holds
-      macros, charts, pictures, pivot tables or embedded files that openpyxl
-      would silently drop on resave.  The temp file is created
+      macros, charts, pictures, pivot tables, embedded files or newer Excel
+      features that openpyxl would silently drop on resave.  The temp file is created
       with mode 0600 and then copymode copies the owner's permissions before
       the atomic replace, so the saved file keeps whatever mode the owner set.
     * save() and remove() reload the saved temp file and compare every account
@@ -121,7 +121,21 @@ _LOST_ON_SAVE = (
     "xl/drawings/drawing",
     "xl/pivotTables/",
     "xl/embeddings/",
+    "xl/threadedComments/",             # comments with replies
+    "xl/slicers/", "xl/timelines/",     # filter buttons
+    "xl/activeX/", "xl/ctrlProps/",     # buttons and other form controls
+    "xl/richData/",                     # pictures placed in a cell, linked data
+    "xl/connections.xml", "xl/queryTables/",  # data from outside the workbook
 )
+# Not listed: xl/persons/ (Excel writes it without any comment too) and
+# customXml/ (labels other programs attach). Losing them changes nothing that
+# the owner sees in the workbook.
+
+# Newer Excel features kept in an extension list inside a sheet: dropdown lists
+# that take their values from another sheet, sparklines, some conditional
+# formatting. openpyxl drops the whole list. Typed text can't match: its "<" is
+# escaped in the file.
+_SHEET_EXTENSIONS = re.compile(rb"<(?:\w+:)?extLst\b")
 
 
 def has_note(number_text: str) -> bool:
@@ -721,7 +735,8 @@ def _refuse_unsafe_save(path: Path) -> None:
     - The file holds zip members that openpyxl drops silently on resave:
       macros (xl/vbaProject.bin), charts (xl/charts/), pictures
       (xl/media/), drawing objects (xl/drawings/drawing...), pivot tables
-      (xl/pivotTables/) and embedded files (xl/embeddings/).  Cell
+      (xl/pivotTables/), embedded files (xl/embeddings/) and the others in
+      _LOST_ON_SAVE; or a sheet has an extension list, which is dropped too.  Cell
       comments live in xl/drawings/commentsDrawing..., which does NOT
       match, so they are preserved.
     """
@@ -735,9 +750,12 @@ def _refuse_unsafe_save(path: Path) -> None:
             f"Nothing was saved")
     with zipfile.ZipFile(path) as zf:
         for name in zf.namelist():
-            if any(name.startswith(prefix) for prefix in _LOST_ON_SAVE):
+            if name.startswith(_LOST_ON_SAVE) or (
+                    name.startswith("xl/worksheets/") and name.endswith(".xml")
+                    and _SHEET_EXTENSIONS.search(zf.read(name))):
                 raise DictionaryError(
-                    f"{path.name} holds macros, pictures or charts that would be lost; "
+                    f"{path.name} holds macros, pictures, charts or other Excel features "
+                    f"(such as a dropdown list from another sheet) that would be lost; "
                     f"change the accounts in Excel. Nothing was saved")
 
 

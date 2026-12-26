@@ -16,7 +16,7 @@ resolves: []
 ## Check before merge to main
 - [ ] **RC-23-01** · verify: manual · areas: dictionary
   **What:** the dictionary stays usable in real Excel after changes on the tab.
-  **How:** use a copy of the real dictionary, with a column of your own. On the Dictionary tab add an account, remove another one, undo that, and remove it again. Open the file in Excel.
+  **How:** use a copy of the real dictionary, with a column of your own. If the tab says the file holds features that would be lost, note which it has. On the Dictionary tab add an account, remove another one, undo that, and remove it again. Open the file in Excel.
   **Expected:** no repair message. The new account is at the bottom with its leading zeros. The removed row is empty, with your own column's text in it gone too. Everything else, formatting included, is as before. One dated backup is beside the file.
 - [ ] **RC-23-02** · verify: manual · areas: dictionary, windows
   **What:** a dictionary that is open in Excel is left alone.
@@ -48,5 +48,5 @@ resolves: []
 - Undo goes back one step only.
 - The highest ID used is stored in the workbook's properties. If another program saves the file without them, the ID of a removed last account can be given out again.
 - A removed row stays in the sheet as an empty row.
-- Only an `.xlsx` dictionary can be changed from the page. This now also goes for Scrub again.
-- A dictionary with macros, pictures, charts, merged cells in the row, or formulas in the number or ID column has to be changed in Excel.
+- Only an `.xlsx` dictionary can be changed from the page. This now also goes for Scrub again, and so does the longer list of Excel features below.
+- A dictionary with macros, pictures, charts, comments with replies, slicers, form controls, data connections, sparklines, dropdown lists from another sheet, merged cells in the row, or formulas in the number or ID column has to be changed in Excel.

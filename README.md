@@ -438,13 +438,16 @@ masked until you tick **Show full account numbers**.
   is lost, and numbering goes on from the highest ID in the file.
 - **In your workbook** the removed row is emptied, not deleted, together with your own
   columns next to it, so a note can't end up beside another account. Formulas in those
-  columns stay. All other rows stay as they are.
+  columns stay. All other rows stay as they are. Excel works out every formula again
+  when you open the file; until then other programs may show them empty.
 - **To correct a number,** remove it and add the right one. It gets a new ID.
 - **Backup:** one dated copy is saved before your first change, not one for each click
   (see `backup_dictionary` in [Settings](#settings)). A new one is made when something
   else changed the file in between.
 - Nothing is saved if the dictionary is open in Excel, is read-only, isn't an `.xlsx`
-  file, has changed since the page showed it, or holds macros, pictures or charts, which would be lost. The tab
+  file, has changed since the page showed it, or holds something that saving would lose: macros,
+  pictures, charts, comments with replies, slicers, form controls, data connections,
+  sparklines, or dropdown lists that take their values from another sheet. The tab
   says which. You can look at the list during a scrub, but not change it.
 
 ## Settings

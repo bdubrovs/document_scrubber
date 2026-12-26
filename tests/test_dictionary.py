@@ -603,7 +603,7 @@ def test_save_refuses_macros_and_charts(tmp_path, member):
     before = patched.read_bytes()
     d = AccountDictionary.load(patched)
     d.id_for("99999999")
-    with pytest.raises(DictionaryError, match="macros, pictures or charts"):
+    with pytest.raises(DictionaryError, match="macros, pictures, charts"):
         d.save(backup=False)
     assert patched.read_bytes() == before
 
@@ -1164,3 +1164,72 @@ def test_only_xlsx_is_saved(tmp_path, name):
         dictionary.save()
     assert path.read_bytes() == before
     assert not list(tmp_path.glob("*.backup-*")) and not list(tmp_path.glob(".*.saving-*"))
+
+
+# Scenario: the workbook has a newer Excel feature that openpyxl drops when it
+# saves: a part of its own, or an extension list inside a sheet (here a dropdown
+# list with values from another sheet, also with a prefix on the tag).
+# Protects: adding and removing are refused before anything is written, and the
+# file can still be read for a run.
+# A failure means the owner's dropdowns, comments or buttons silently vanish the
+# first time the page changes the dictionary.
+@pytest.mark.parametrize("part", [
+    "xl/threadedComments/threadedComment1.xml", "xl/slicers/slicer1.xml", "xl/timelines/timeline1.xml",
+    "xl/activeX/activeX1.xml", "xl/ctrlProps/ctrlProp1.xml", "xl/richData/rdrichvalue.xml",
+    "xl/connections.xml", "xl/queryTables/queryTable1.xml",
+    b"<extLst><ext uri='{CCE6A557}'/></extLst>", b"<x:extLst xmlns:x='urn:x'/>"])
+def test_features_lost_on_save_are_refused(tmp_path, part):
+    plain = write_dictionary(tmp_path / "plain.xlsx", SAMPLE_ROWS)
+    path = tmp_path / "accounts.xlsx"
+    with zipfile.ZipFile(plain) as source, zipfile.ZipFile(path, "w") as target:
+        for info in source.infolist():
+            data = source.read(info)
+            if isinstance(part, bytes) and info.filename == "xl/worksheets/sheet1.xml":
+                data = data.replace(b"</worksheet>", part + b"</worksheet>")
+            target.writestr(info, data)
+        if isinstance(part, str):
+            target.writestr(part, "<x/>")
+    before = path.read_bytes()
+
+    dictionary = AccountDictionary.load(path)
+    assert dictionary.is_known("000012345")
+    with pytest.raises(DictionaryError, match="would be lost"):
+        dictionary.remove(2)
+    dictionary.id_for("55566677")
+    with pytest.raises(DictionaryError, match="would be lost"):
+        dictionary.save()
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob("*.backup-*"))
+
+
+# Scenario: a workbook with what Excel adds to ordinary files (a people list
+# without comments, a label), a normal comment, a dropdown list with typed
+# values, and a note that contains the text "<extLst>".
+# Protects: ordinary workbooks can still be changed from the page.
+# A failure means the tab refuses dictionaries that would lose nothing.
+def test_ordinary_workbook_is_not_refused(tmp_path):
+    import openpyxl
+    from openpyxl.comments import Comment
+    from openpyxl.worksheet.datavalidation import DataValidation
+
+    plain, path = tmp_path / "plain.xlsx", tmp_path / "accounts.xlsx"
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    for row in (["Account Number", "Account ID", "Note"], *[[*row, "<extLst>"] for row in SAMPLE_ROWS]):
+        sheet.append(row)
+    sheet["A3"].comment = Comment("keep", "owner")
+    choices = DataValidation(type="list", formula1='"open,closed"')
+    choices.add("C2:C4")
+    sheet.add_data_validation(choices)
+    workbook.save(plain)
+    with zipfile.ZipFile(plain) as source, zipfile.ZipFile(path, "w") as target:
+        for info in source.infolist():
+            target.writestr(info, source.read(info))
+        target.writestr("xl/persons/person.xml", "<x/>")
+        target.writestr("customXml/item1.xml", "<x/>")
+
+    AccountDictionary.load(path).remove(2, backup=False)
+
+    sheet = openpyxl.load_workbook(path).worksheets[0]
+    assert sheet["A3"].comment.text == "keep" and sheet["C3"].value == "<extLst>"
+    assert [str(rule.sqref) for rule in sheet.data_validations.dataValidation] == ["C2:C4"]
