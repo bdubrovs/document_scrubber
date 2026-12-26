@@ -351,6 +351,135 @@ def test_dictionary_list(corpus, server, tab):
     assert not any(number in address for address in tab.addresses)
 
 
+# Scenario: the Dictionary tab is opened by keyboard; a new account is added
+# (checked by status text, row order and the Excel file), a duplicate is refused
+# with the typed text kept, Remove moves focus to Undo, then the tab is left and
+# returned; Undo still works; with Show ticked, add and remove leave the full
+# number out of every message, and after unticking Show it is nowhere in the
+# page's text.
+# Protects: keyboard navigation reaches the tab; Add shows a masked status and
+# puts the new row on top; duplicates keep the typed text and show an error;
+# Remove focuses the Undo button; Undo survives switching to another tab;
+# full numbers never leak into messages or the page body.
+# A failure means a keyboard user can't add or remove accounts, or the page
+# exposes a full account number in a status message or the visible body text.
+def test_dictionary_tab(corpus, server, tab):
+    accounts = read_dictionary(corpus.root / "accounts.xlsx")
+    n_initial = len(accounts)
+    next_id = f"ACCT{n_initial + 1}"
+    next_id2 = f"ACCT{n_initial + 2}"
+    new_number = "55566677890"
+    new_number2 = "44455566677"
+
+    # Open the Dictionary tab from the keyboard (Scrub -> Dictionary).
+    tab.focus("#tab-scrub")
+    tab.keyboard.press("ArrowRight")
+    tab.locator("#dict-count", has_text=f"{n_initial} account").wait_for()
+
+    # Add a new account; status shows the masked number and the new ID.
+    tab.fill("#dict-number", new_number)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text=f"is {next_id}").wait_for()
+    assert new_number not in tab.locator("#dict-status p").inner_text()
+
+    # Count increases; the new row is on top of the list.
+    tab.locator("#dict-count", has_text=f"{n_initial + 1} account").wait_for()
+    assert tab.locator("#dict-entries tr").nth(1).locator("td").nth(1).inner_text() == next_id
+
+    # The row is in the Excel file on disk.
+    file_rows = [(r[0], r[1]) for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None]
+    assert (new_number, next_id) in file_rows
+
+    # Duplicate add: error appears and the typed text stays in the input.
+    tab.fill("#dict-number", new_number)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-error", has_text="already in the dictionary").wait_for()
+    assert tab.locator("#dict-number").input_value() == new_number
+
+    # Remove the new row with the keyboard; focus goes to the Undo button. The
+    # button is there a moment before the focus, so wait for the focus itself.
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").press("Enter")
+    tab.locator("#dict-undo:focus").wait_for()
+    assert new_number not in tab.locator("#dict-status p").inner_text()
+
+    # Switch to Settings and back; Undo is still present and works.
+    tab.click("#tab-settings")
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    tab.wait_for_timeout(PAUSE)  # guard: tooSoon() blocks a click within 400ms of a decision
+    tab.press("#dict-undo", "Enter")
+    tab.locator("#dict-status p", has_text="Put back").wait_for()
+    tab.locator("#dict-count", has_text=f"{n_initial + 1} account").wait_for()
+    tab.wait_for_timeout(PAUSE)  # guard: tooSoon() resets on every decision; Remove is blocked within 400ms of Undo
+
+    # With Show ticked: add then remove a second account; messages stay masked.
+    tab.check("#dict-show")
+    tab.fill("#dict-number", new_number2)
+    tab.keyboard.press("Enter")
+    tab.locator("#dict-status p", has_text=f"is {next_id2}").wait_for()
+    assert new_number2 not in tab.locator("#dict-status p").inner_text()
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").click()
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    assert new_number2 not in tab.locator("#dict-status p").inner_text()
+
+    # Untick Show; the full number is nowhere in the page's text.
+    tab.uncheck("#dict-show")
+    # new_number is still in the list (put back by Undo) and was visible as full
+    # text when Show was on; this waits for the reload to mask it.
+    tab.locator("#dict-entries td.num", has_text=new_number).wait_for(state="hidden")
+    assert new_number2 not in tab.locator("body").inner_text()
+
+    # The duplicate-add path returns 400; that is expected here.
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico")
+            and "/api/dictionary/add" not in p] == []
+
+
+# Scenario: the Remove button of a row is double-clicked very quickly.
+# Protects: the tooSoon() guard stops the second click and only one account
+# is removed from the list and the Excel file.
+# A failure means a double-click removes two accounts or misses the removal.
+def test_double_click_removes_one_account(corpus, server, tab):
+    accounts_before = len(read_dictionary(corpus.root / "accounts.xlsx"))
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-count", has_text=f"{accounts_before} account").wait_for()
+
+    tab.locator("#dict-entries tr").nth(1).locator("button", has_text="Remove").dblclick()
+    tab.locator("#dict-status button", has_text="Undo").wait_for()
+    tab.locator("#dict-count", has_text=f"{accounts_before - 1} account").wait_for()
+
+    after = [r for r in read_dictionary(corpus.root / "accounts.xlsx") if r[0] is not None]
+    assert len(after) == accounts_before - 1
+
+    assert [p for p in tab.problems if not p.endswith("/favicon.ico")] == []
+
+
+# Scenario: the Excel lock file exists when the Dictionary tab is opened, then
+# the lock is removed and Try again is clicked.
+# Protects: a locked dictionary gives a readable error with a Try again button;
+# removing the lock and clicking Try again loads the list normally.
+# A failure means the tab stays broken after the lock is gone, or gives no
+# message when the dictionary is locked.
+def test_dictionary_recovers_from_an_error(corpus, server, tab):
+    # Create the Excel lock file before opening the tab, so the first load fails.
+    lock = corpus.root / "~$accounts.xlsx"
+    lock.touch()
+
+    tab.click("#tab-dictionary")
+    tab.locator("#dict-load-error", has_text="close it and try again").wait_for()
+    assert tab.locator("#dict-retry").is_visible()
+
+    # Remove the lock and retry; the list loads.
+    lock.unlink()
+    tab.click("#dict-retry")
+    tab.locator("#dict-count", has_text="account").wait_for()
+
+    # The first list request returns 400 (lock file present); that is expected here.
+    assert [p for p in tab.problems
+            if not p.endswith("/favicon.ico")
+            and "/api/dictionary/list" not in p] == []
+
+
 # Scenario: a CSV with one SSN repeated seven times then another SSN once;
 # both share their last four digits. Run as the page opens, then masked.
 # Protects: the results table has one row per distinct number (not one per
