@@ -1,13 +1,13 @@
 ---
 pr: 23
 title: See, add and remove dictionary accounts on the page
-commits: [1f4f3cf, 88debe0, ce558f7, 6a147cb, 5eb7da5, a0005c9, 9a5f3ea, 7915a08, 9920f0b, 59f5066, 8cc19cd, 6e976ff]
+commits: [1f4f3cf, 88debe0, ce558f7, 6a147cb, 5eb7da5, a0005c9, 9a5f3ea, 7915a08, 9920f0b, 59f5066, 8cc19cd, 6e976ff, 742d872]
 areas: [scrubber/manage.py, scrubber/dictionary.py, scrubber/ui.py, scrubber/ui_static, scrubber/confirm.py, scrubber/settings.py, settings.example.ini, README.md]
 resolves: []
 ---
 
 ## Verified before merge to dev
-- Automated, on 6e976ff: 1,792 tests pass on macOS with Python 3.12, 99% coverage. The 33 browser tests pass in Chrome.
+- Automated, on 742d872: 1,793 tests pass on macOS with Python 3.12, 99% coverage. The 33 browser tests pass in Chrome.
 - **The whole job:** in the real program with the network blocked, an account was added and replaced in the next scrub, removed and left readable, then brought back by Undo with the same ID. No answer or terminal line held the full number.
 - **The tests can fail:** six safety checks were taken out on purpose, one at a time: the check for a changed file, the SSN check, the highest ID, masking, the edge of the table and the double-click guard. A test failed each time.
 - **Unusual workbooks:** an Excel table that starts at column B with its columns swapped, numbers stored as numbers, a filter, conditional formatting and the owner's own workbook properties. All were kept, as read back with openpyxl.
