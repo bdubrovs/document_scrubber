@@ -7,7 +7,8 @@ an output folder.
 
 - SSNs become `XXX-XX-XXXX`.
 - Account numbers **in your Excel dictionary** become their ID (`ACCT1`). You
-  can choose to keep only their last 3 digits (`*****789`) instead.
+  can choose to keep only their last 3 digits (`*****789`) instead. Add, find and
+  remove them on the page's **Dictionary** tab, or in Excel.
 - **Any other account number stays readable.** The scrubber lists the ones it
   suspects and warns you. You decide: on the page with **Approve**, **Change** and
   **Deny** buttons, or by copying rows from an Excel list into the dictionary. Then
@@ -102,7 +103,8 @@ python -m scrubber.ui
 Your browser opens a page where you can:
 
 1. See the settings in use (dictionary, output folder), or change any
-   setting on the **Settings** tab (see [Settings](#settings)).
+   setting on the **Settings** tab (see [Settings](#settings)). See, add and remove
+   accounts on the **Dictionary** tab (see [On the Dictionary tab](#on-the-dictionary-tab)).
 2. Drop files onto the page, or click **Choose files**.
 3. Choose this run's account-number mode and whether to show original numbers
    (ticked when the page opens).
@@ -152,6 +154,11 @@ computer, at `http://127.0.0.1:<port>/?t=<secret>`:
 - The list of suspected numbers, the SSNs you approve and the numbers you deny
   are kept only in memory, until the next **Scrub** or until the program stops. The
   page sends back only which rows you chose, never the numbers. Only accounts you approve are saved, in your dictionary.
+- The **Dictionary** tab shows numbers **masked** until you tick **Show full account
+  numbers**, and the program sends the page no full number before that. A number you
+  type there, to add or find it, is never part of an address.
+- After you remove an account, the dictionary as it was stays in memory for **Undo**,
+  until your next change on that tab or until the program stops.
 - **Scrub again** sends the same files from your browser once more, since the
   uploaded copies are already deleted.
 - Download links belong to the latest run: after a newer run (say in
@@ -368,9 +375,11 @@ that is already there (`-n`).
 
 - **A run never changes the dictionary.** It only reads it, in both modes. You
   add the accounts: by hand, from the
-  [Excel list](#with-the-excel-list), or by approving them
-  [on the page](#on-the-page). Only **Scrub again** on the page writes to it, and
-  only the accounts you approved, as new rows at the bottom.
+  [Excel list](#with-the-excel-list), on the page's
+  [Dictionary tab](#on-the-dictionary-tab), or by approving them
+  [on the page](#on-the-page). Only the page writes to it: **Scrub again** adds
+  the accounts you approved, and the Dictionary tab adds or removes the one you
+  choose. New accounts are new rows at the bottom.
 - **Matching ignores leading zeros, dashes and spaces**, because Excel often
   turns `000012345` into `12345`. This means `12345` and `0012345` count as
   the same account.
@@ -389,20 +398,65 @@ that is already there (`-n`).
 - **Rows added by earlier versions.** They added every number that looked like an
   account by themselves, so some may be wrong guesses. Those rows are at the
   bottom, with `ACCT` IDs; the oldest backup
-  (`accounts.backup-20261213-153000.xlsx`) shows what was there before. You can
-  delete wrong rows, but not the one with the highest `ACCT` number: its ID
-  would be suggested again for another account.
+  (`accounts.backup-20261213-153000.xlsx`) shows what was there before. Remove
+  wrong ones on the Dictionary tab. If you delete rows in Excel instead, keep the
+  one with the highest `ACCT` number: its ID would be suggested again for
+  another account.
 - Scrubbed files are placed in the output folder only at the end of a run. If
   it is interrupted before that, nothing is written there.
 - **Close the dictionary in Excel** before running; the tool stops if Excel
   has it open.
 - **Two runs at once** (two terminals, or the command line and the page) are
-  safe: runs only read the dictionary, and **Scrub again** locks it while it adds rows. Two command-line runs write the
+  safe: runs only read the dictionary, and the page locks it while it adds or removes accounts. Two command-line runs write the
   same Excel list, though: the last one to finish wins.
 - If the file has a problem (missing columns, one number with two IDs, one ID
   for two numbers, a row with only a number or only an ID, a note next to a
   number such as `12345678 (closed)`), the tool stops
   and names the rows before changing anything.
+
+### On the Dictionary tab
+
+The tab lists every account in the dictionary, the newest first. The numbers are
+masked until you tick **Show full account numbers**.
+
+- **Find:** type part of a number or an ID. Dashes and leading zeros don't matter.
+  At most 1,000 accounts are shown; search to find others.
+- **Add:** type the number and click **Add**. It is replaced in every later run, by
+  the next `ACCT` ID or by an **Account ID** you type yourself, such as `SMITH-1`.
+  The tab refuses:
+  - an account that is already there (it names its ID);
+  - a number with a note or other signs beside it, with fewer than 4 digits
+    (zeros at the start don't count), or with more than 30 letters and digits;
+  - something that looks like an account ID;
+  - an SSN: one written `123-45-6789`, or one you approved as an SSN on the Scrub
+    tab. Nine plain digits are accepted with a warning, as they can be either;
+  - an ID of your own that another account has (`smith1` counts as `SMITH-1`), that
+    contains an account number from the dictionary or an SSN you approved, or that is `ACCT` and a number.
+    It starts with a letter and has at most 30 letters, digits, dashes and
+    underscores, with at most 8 digits.
+- **Remove:** happens at once, with an **Undo** beside the message. Later runs leave
+  that number readable; copies you already made don't change. Undo works until your
+  next change on the tab, and only while nothing else has changed the file.
+- **A removed `ACCT` ID is never given to another account**, so in an old copy it always
+  means the same one. IDs you typed yourself aren't remembered once removed: don't use
+  them again for another account. The highest number used is stored in the workbook's properties
+  (`Scrubber last ACCT number`). If another program saves the file without them, it
+  is lost, and numbering goes on from the highest ID in the file.
+- **In your workbook** the removed row is emptied, not deleted, together with your own
+  columns next to it, so a note can't end up beside another account. Formulas in those
+  columns stay. All other rows stay as they are. Excel works out every formula again
+  when you open the file; until then other programs may show them empty.
+- **To correct a number,** remove it and add the right one. It gets a new ID.
+- **Backup:** one dated copy is saved before your first change, not one for each click
+  (see `backup_dictionary` in [Settings](#settings)). A new one is made when something
+  else changed the file in between.
+- Nothing is saved if the dictionary is open in Excel, is read-only, isn't an `.xlsx`
+  file, has changed since the page showed it, or holds something that saving would lose: macros,
+  pictures, charts, comments with replies, slicers, form controls, data connections,
+  sparklines, formulas that fill several cells (such as `=SORT`), dropdown lists that
+  take their values from another sheet, or some conditional formatting (such as data
+  bars). The tab
+  says which. You can look at the list during a scrub, but not change it.
 
 ## Settings
 
@@ -420,7 +474,9 @@ checks each value with the same rules as a run and writes only the lines
 that changed into `settings.ini` (or the `--settings` file), so its comments
 and layout stay. Only settings you changed on the page are saved, so edits
 made to the file elsewhere while the tab is open are kept. A bad value is named next to its field and nothing is
-saved. Saving is refused while a run is in progress; the next run, on the
+saved. A new `dictionary` path is saved only if that file can be used: it exists, its
+first sheet has the **Account Number** and **Account ID** headers, its rows have no
+problems and it isn't open in Excel. The **Dictionary** tab then shows the new file. Saving is refused while a run is in progress; the next run, on the
 page or the command line, uses the new values. If the file already has a
 bad value (say, from a typo in a text editor), the tab still opens and shows
 which setting to fix.
@@ -434,7 +490,7 @@ which setting to fix.
 | | `exclude_keywords` | `phone, tel, fax, zip, date, amount, invoice` | Words that cancel a keyword |
 | | `min_digits` / `max_digits` | `6` / `17` | Length range for suspected account numbers. A labelled number that is shorter is not listed |
 | | `with_letters` | `review` | Which suspected account numbers with letters are listed: `off`, `column`, `review` or `keyword` (see [What gets scrubbed](#what-gets-scrubbed)) |
-| | `backup_dictionary` | `yes` | Save a dated copy of the dictionary before **Scrub again** on the page adds accounts to it |
+| | `backup_dictionary` | `yes` | Save a dated copy of the dictionary before the page changes it |
 | `[ssn]` | `replacement` | `XXX-XX-XXXX` | Replacement text (no digits allowed) |
 | | `keywords` | `ssn, social security, ss#, ss no` | Words marking a plain 9-digit SSN |
 | `[report]` | `show_originals` | `no` | Show full originals in the command line's report. The page has its own checkbox |
@@ -531,7 +587,9 @@ Nothing changes until you click **Scrub again**. Until then the row stays where 
 and **Undo** beside it takes the decision back, also after **Deny**. **Scrub again** scrubs the same files again and says which IDs the accounts got.
 
 - **Approved accounts** are saved in the dictionary, so every later run replaces
-  them too. **Approved SSNs** are never saved: they are replaced in these files, and
+  them too. Each gets the next `ACCT` ID, unless you type your own in **ID (optional)**
+  in its row, with the same rules as [on the Dictionary tab](#on-the-dictionary-tab).
+  If one ID can't be used, nothing is added and the page says which number it is about. **Approved SSNs** are never saved: they are replaced in these files, and
   a new **Scrub** lists them again.
 - **Denied numbers** stay denied while you scrub the same files again. To take one
   back after that, open **Denied** below the list and click **Undo**. A new
@@ -539,7 +597,7 @@ and **Undo** beside it takes the decision back, also after **Deny**. **Scrub aga
   readable in the copies.
 - **No Approve button** means the number can't be added as it stands, for
   example because a word is joined to it or it is part of a longer number. If it is an
-  account, type the right number into the dictionary in Excel.
+  account, add the right number on the [Dictionary tab](#on-the-dictionary-tab).
 - If the dictionary is open in Excel, or a file was changed or moved since you chose it,
   nothing is added and your decisions stay on the page.
 - If a number was in a **file name**, the new copy has a new name. The page names the
@@ -653,7 +711,8 @@ scrubber/
   settings.py     reads and checks settings.ini
   detectors.py    finds SSNs and account numbers in text
   confirm.py      checks what was approved or denied on the page, adds the accounts
-  dictionary.py   the Excel account dictionary (read, look up; only confirm.py adds and saves)
+  manage.py       the Dictionary tab's rules: list, find, add, remove, undo
+  dictionary.py   the Excel account dictionary (read, look up; only confirm.py and manage.py change it)
   tables.py       finds the header row of a table
   scrub.py        decides each replacement and applies it to text
   suspects.py     merges suspected account numbers of all files into one list

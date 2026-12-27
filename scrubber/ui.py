@@ -36,6 +36,10 @@ DATA FLOW
        Runs re-read the file, so a saved change applies to the next run.
     7. Ctrl+C in the terminal stops the server, after any run in progress
        has finished and its answer is sent, and removes uploads.
+    8. The Dictionary tab lists, adds, removes and undoes entries in the
+       account dictionary (POST /api/dictionary/{list,add,remove,undo}).
+       add, remove and undo take the busy lock (one at a time), then
+       dictionary_lock; list skips the busy lock so it works during a run.
 
 KEY RULES (security)
     * Listens on 127.0.0.1 only; there is no option to listen elsewhere, and
@@ -89,6 +93,20 @@ KEY RULES (security)
       saved, and it is saved before the scrub, whose copies use the new IDs.
     * The latest list and the SSNs approved so far (LastRun) hold full numbers.
       They live in memory only, until the next Scrub or until the page stops.
+    * Dictionary numbers are masked by default (show_originals defaults to
+      False on list); shown_number applies the same rule as the Scrub tab.
+      The answer to an add is always masked.
+    * version_of identifies a particular on-disk state of the dictionary; the
+      tab echoes it back on each write so any concurrent change is detected
+      before saving.
+    * dictionary_lock is taken by any Dictionary tab write (under busy) and by
+      confirm.py saving accounts; list takes it only briefly without busy, so
+      the Dictionary tab stays readable during a scrub run.
+    * A new dictionary path is saved only after that file was read and found
+      usable (both headers, no bad rows); a refused one changes nothing.
+    * app.undo holds the removed account's bytes in process memory only;
+      nothing is written to disk until undo is called, and undo is set to
+      None on stop so bytes are dropped.
 """
 
 from __future__ import annotations
@@ -114,6 +132,19 @@ from typing import AbstractSet, Callable, Dict, FrozenSet, List, Optional, Seque
 from scrubber.confirm import Added, add_accounts, old_copies, read_choice
 from scrubber.dictionary import DictionaryError
 from scrubber.detectors import account_key, digits_only
+from scrubber.manage import (
+    MAX_SEARCH,
+    NotAccepted,
+    OutOfDate,
+    Undo,
+    add_account,
+    find_entries,
+    open_dictionary,
+    open_file,
+    remove_account,
+    undo_removal,
+    version_of,
+)
 from scrubber.handlers import supported_extensions
 from scrubber.report import (
     FileReport,
@@ -153,7 +184,7 @@ MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_RUN_BYTES = 1024 * 1024 * 1024
 MAX_FILES = 500
 MAX_JSON_BYTES = 10 * 1024
-MAX_CONFIRM_BYTES = 256 * 1024  # /api/confirm: one position for every decided number
+MAX_CONFIRM_BYTES = 512 * 1024  # /api/confirm: a position, and maybe an ID, for every decided number
 MAX_NAME_UNITS = 200          # in UTF-8 bytes and in UTF-16 units (Windows)
 PAGE_ROWS = 1000              # suspected numbers sent to the page per group
 CHUNK = 1024 * 1024
@@ -241,7 +272,7 @@ class App:
         self.settings_path = settings_path
         self.port = port
         self.token = secrets.token_urlsafe(32)
-        self.busy = threading.Lock()          # one run, upload or clear at a time
+        self.busy = threading.Lock()          # one run, upload, clear or dict write at a time
         self.sending = threading.Condition()  # guards unsent
         self.unsent = 0                       # answers of runs, uploads... not sent yet
         self.stopping = False                 # set by stop() (Ctrl+C); refuses new work
@@ -254,6 +285,9 @@ class App:
         self.run_id: Optional[str] = None     # ID of that run, used in download links
         self.output_folder: Optional[Path] = None
         self.last: Optional[LastRun] = None   # context for the next /api/confirm
+        self.dictionary_lock = threading.Lock()       # held while the tab reads/writes the dictionary
+        self.undo: Optional[Undo] = None              # the latest remove, for one undo
+        self.own_version: Optional[str] = None        # version the tab last saved (backup rule)
 
     def settings(self) -> Settings:
         """Read the settings file again (raises SettingsError)."""
@@ -620,7 +654,11 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         routes = {"/api/clear": self._clear, "/api/upload": self._upload,
                   "/api/run": self._run, "/api/confirm": self._confirm,
-                  "/api/settings/save": self._settings_save}
+                  "/api/settings/save": self._settings_save,
+                  "/api/dictionary/list": self._dictionary_list,
+                  "/api/dictionary/add": self._dictionary_add,
+                  "/api/dictionary/remove": self._dictionary_remove,
+                  "/api/dictionary/undo": self._dictionary_undo}
         if path not in routes:
             return self._error(404, "not found")
         self._dispatch(routes[path])
@@ -682,11 +720,42 @@ class Handler(BaseHTTPRequestHandler):
         self._locked(lambda: self._save(values))
 
     def _save(self, values: Dict) -> Tuple[int, Dict]:
-        """Save checked values (lock held); return the answer."""
+        """Save checked values (lock held); return the answer.
+
+        A new dictionary path is saved only if the file there can be used.
+        The answer then has "accounts", how many it lists.
+        """
+        app = self.app
         try:
-            return 200, {"changed": save_settings(self.app.settings_path, values)}
+            accounts = self._check_new_dictionary(values)
+            changed = save_settings(app.settings_path, values)
+        except DictionaryError as exc:
+            return 400, {"error": "some settings need fixing; nothing was saved",
+                         "problems": {"paths.dictionary": f"can't be used: {clean(exc)}"}}
         except SettingsError as exc:
             return 400, {"error": f"not saved: {clean(exc)}"}
+        if accounts is None:
+            return 200, {"changed": changed}
+        app.undo = None  # it belongs to the dictionary used until now
+        return 200, {"changed": changed, "accounts": accounts}
+
+    def _check_new_dictionary(self, values: Dict) -> Optional[int]:
+        """How many accounts the newly chosen dictionary lists; None if the
+        path doesn't change.
+
+        Raises DictionaryError if the file is missing, lacks a header, has bad
+        rows or is open in Excel. A path that stays the same isn't checked, so
+        the other settings can be saved while the dictionary has a problem.
+        """
+        path = self.app.settings_path
+        chosen = values.get("paths", {}).get("dictionary")
+        if chosen is None or chosen.strip() == read_raw_settings(path)["paths"]["dictionary"]:
+            return None
+        # Relative paths start from the settings file's folder, as in a run.
+        # Joining an absolute path gives just that path.
+        file = full_path(full_path(path).parent / Path(chosen.strip()).expanduser())
+        with self.app.dictionary_lock:
+            return len(open_file(file).entries())
 
     def _read_json(self, limit: int = MAX_JSON_BYTES) -> Optional[Dict]:
         """The request's JSON object body up to limit bytes, or None after sending an error."""
@@ -838,9 +907,10 @@ class Handler(BaseHTTPRequestHandler):
         """Carry out what was approved and denied, and scrub the files again.
 
         Body: {"batch": ID, "run": run ID, "accounts": [positions], "ssns":
-        [positions], "denied": [positions]}. "denied" is the complete set, so
-        taking a denial back works too. Mode and "show originals" are those
-        of the run whose list the page shows.
+        [positions], "denied": [positions], "ids": [texts]}. "ids" holds the ID
+        typed for each of "accounts", "" for the next ACCT ID; it may be left
+        out. "denied" is the complete set, so taking a denial back works too.
+        Mode and "show originals" are those of the run whose list the page shows.
         """
         options = self._read_json(MAX_CONFIRM_BYTES)
         if options is None:
@@ -864,16 +934,23 @@ class Handler(BaseHTTPRequestHandler):
                                    "nothing was added. Scrub the files again")
             try:
                 choice = read_choice(last.suspects, options.get("accounts"), options.get("ssns"),
-                                     options.get("denied"))
+                                     options.get("denied"), options.get("ids"))
                 settings = replace(app.settings(), mode=last.mode)
             except ValueError as exc:
                 raise Refused(400, str(exc)) from None
             except SettingsError as exc:
                 raise Refused(500, f"settings problem: {clean(exc)}") from None
             files = self._batch_files()
+            # The earlier SSNs too, or this scrub writes them back into the copies.
+            ssns = last.ssns | choice.ssns
             # Everything is checked and the files are here: only now save.
+            # dictionary_lock keeps the tab's list read consistent with this save.
             try:
-                added = add_accounts(choice.accounts, settings) if choice.accounts else Added([], None)
+                with app.dictionary_lock:
+                    added = (add_accounts(choice.accounts, settings, choice.own_ids, ssns)
+                             if choice.accounts else Added([], None))
+            except NotAccepted as exc:  # an ID that can't be used; holds no number
+                raise Refused(400, clean(exc)) from None
             except DictionaryError as exc:
                 raise Refused(400, safe_error(exc)) from None
             backup = clean(added.backup.name) if added.backup else None
@@ -881,8 +958,6 @@ class Handler(BaseHTTPRequestHandler):
             # nothing new, so the next answer can't name it any more.
             saved = "" if not added.ids else (
                 "the accounts are in the dictionary" + (f" (backup: {backup})" if backup else "") + ", but ")
-            # The earlier SSNs too, or this scrub writes them back into the copies.
-            ssns = last.ssns | choice.ssns
             try:
                 result = run_scrub(files, settings, confirmed_ssns=ssns)
             except Exception as exc:  # noqa: BLE001 (say that the accounts were saved)
@@ -938,6 +1013,179 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             shutil.copyfileobj(handle, self.wfile, CHUNK)
 
+    # ------------------------------------------------------------- dictionary tab
+    def _dictionary_list(self):
+        """List and search the account dictionary without taking the busy lock.
+
+        Body: {"search": str, "show_originals": bool}. The search is applied
+        server-side so a full number never needs to be in the URL or the reply.
+        Numbers are masked by default. The answer is sent after releasing
+        dictionary_lock so the lock is not held during a potentially slow write.
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        search = data.get("search", "")
+        show = data.get("show_originals", False)
+        if not isinstance(search, str):
+            return self._error(400, "bad options")
+        if len(search) > MAX_SEARCH:
+            return self._error(400, "bad options")
+        if not isinstance(show, bool):
+            return self._error(400, "bad options")
+
+        def work(settings: Settings) -> Dict:
+            """Read the dictionary and build the answer."""
+            dictionary = open_dictionary(settings)
+            matched = find_entries(dictionary, search)
+            return {
+                "dictionary": clean(str(dictionary.path)),
+                "version": version_of(dictionary.path, dictionary.stamp),
+                "next_id": dictionary.next_ids(1)[0],
+                "total": len(dictionary.entries()),
+                "found": len(matched),
+                "show_originals": show,
+                "entries": [
+                    {"row": entry.row,
+                     "number": shown_number(entry.number, show),
+                     "id": clean(entry.account_id)}
+                    for entry in matched[:PAGE_ROWS]
+                ],
+            }
+
+        # _with_dictionary has let go of the lock by the time it returns or
+        # raises, so every answer, errors included, is sent without it.
+        status, response = self._with_dictionary(work)
+        self._json(status, response)
+
+    def _dictionary_add(self):
+        """Add an account number to the dictionary (busy lock required).
+
+        Body: {"version": str, "number": str, "id": str}. An empty or missing
+        id gives the next ACCT ID. The number in the answer is always masked:
+        the page puts it in a message that stays on screen.
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        version = data.get("version")
+        typed = data.get("number")
+        app = self.app
+
+        def work(settings: Settings) -> Dict:
+            """Add the account; return the response dict."""
+            # Back up only when this is the first change since someone else
+            # (another run, an Excel edit, another browser tab) last saved.
+            backup = settings.backup_dictionary and version != app.own_version
+            result = add_account(
+                settings, version, typed,
+                app.last.ssns if app.last else frozenset(),
+                backup, data.get("id"),
+            )
+            self._remember_version(settings, result.version)
+            app.undo = None
+            return {
+                "number": shown_number(result.number, False),
+                "id": clean(result.account_id),
+                "note": result.note,
+                "backup": clean(result.backup.name) if result.backup else None,
+            }
+
+        self._locked(lambda: self._with_dictionary(work))
+
+    def _dictionary_remove(self):
+        """Remove an account row from the dictionary (busy lock required).
+
+        Body: {"version": str, "row": int}. Answers with an undo token so the
+        operation can be reversed once.
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        version = data.get("version")
+        row = data.get("row")
+        app = self.app
+
+        def work(settings: Settings) -> Dict:
+            """Remove the account row; set app.undo; return the response dict."""
+            backup = settings.backup_dictionary and version != app.own_version
+            result = remove_account(settings, version, row, backup)
+            self._remember_version(settings, result.version)
+            app.undo = result.undo
+            return {
+                "id": clean(result.account_id),
+                "backup": clean(result.backup.name) if result.backup else None,
+                "undo": result.undo.token,
+            }
+
+        self._locked(lambda: self._with_dictionary(work))
+
+    def _dictionary_undo(self):
+        """Put a removed account back (busy lock required).
+
+        Body: {"undo": token}. The token must match app.undo exactly, checked
+        with hmac.compare_digest. A failed undo keeps app.undo so it can be
+        tried again (e.g. after closing Excel).
+        """
+        data = self._read_json()
+        if data is None:
+            return
+        app = self.app
+
+        def work(settings: Settings) -> Dict:
+            """Check the token, restore the file, clear app.undo."""
+            # Token check: out-of-date responses (409) for both missing and wrong token.
+            if app.undo is None:
+                raise OutOfDate(
+                    "this can't be undone any more; use the backup of the dictionary"
+                )
+            token = data.get("undo")
+            if not isinstance(token, str) or not hmac.compare_digest(
+                token.encode("utf-8", "backslashreplace"), app.undo.token.encode()
+            ):
+                raise OutOfDate(
+                    "this can't be undone any more; use the backup of the dictionary"
+                )
+            undo = app.undo
+            # undo_removal may raise OutOfDate (file changed) or DictionaryError (I/O).
+            # On any error, app.undo is NOT cleared so the person can retry.
+            new_version = undo_removal(undo, settings)
+            self._remember_version(settings, new_version)
+            app.undo = None
+            return {"id": clean(undo.account_id)}
+
+        self._locked(lambda: self._with_dictionary(work))
+
+    def _remember_version(self, settings: Settings, version: str) -> None:
+        """Note the version the tab just saved, so the next change needs no
+        new backup. With backups off nothing is noted: if they are turned on
+        later, the next change must make one.
+        """
+        self.app.own_version = version if settings.backup_dictionary else None
+
+    def _with_dictionary(self, work: Callable[[Settings], Dict]) -> Tuple[int, Dict]:
+        """Read settings, then run work(settings) under dictionary_lock.
+
+        Changes come here with the busy lock already held; the list comes
+        without it. The order is always busy, then dictionary_lock, so the two
+        can't block each other. OutOfDate → 409; NotAccepted or
+        DictionaryError → 400 with clean(exc), not safe_error (these messages
+        may contain row numbers from 1000 up which safe_error would blank).
+        SettingsError → 500.
+        """
+        app = self.app
+        try:
+            settings = app.settings()
+        except SettingsError as exc:
+            raise Refused(500, f"settings problem: {clean(exc)}") from None
+        try:
+            with app.dictionary_lock:
+                return 200, work(settings)
+        except OutOfDate as exc:
+            raise Refused(409, clean(exc)) from None
+        except (NotAccepted, DictionaryError) as exc:
+            raise Refused(400, clean(exc)) from None
+
 
 class LocalServer(ThreadingHTTPServer):
     """The web server: one thread per request, port not shareable.
@@ -974,6 +1222,7 @@ def stop(server: LocalServer) -> None:
     try:
         app.stopping = True
         app.last = None  # it holds full numbers
+        app.undo = None  # it holds the removed account's bytes
         app.clear_uploads()
     finally:
         app.busy.release()

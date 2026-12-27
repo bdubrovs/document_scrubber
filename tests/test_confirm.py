@@ -18,6 +18,7 @@ import pytest
 
 from scrubber.confirm import MAX_PICKS, Added, add_accounts, old_copies, read_choice
 from scrubber.dictionary import AccountDictionary, DictionaryError
+from scrubber.manage import NotAccepted
 from scrubber.suspects import Suspect
 from tests.conftest import SAMPLE_ROWS, read_dictionary, write_dictionary
 
@@ -108,6 +109,61 @@ def test_accounts_saved_as_text(make_settings):
     rows = [("000077665544", "ACCT4"), ("AB1234567", "ACCT5")]
     assert added.ids == rows
     assert read_dictionary(settings.dictionary) == SAMPLE_ROWS + rows
+
+
+# Scenario: the page sends IDs typed for the accounts: none at all, one for
+# each, and lists that don't fit the accounts.
+# Protects: every ID stays with its own number, and a list that doesn't fit is
+# refused; repr shows no ID.
+# A failure means an account gets the ID meant for another one.
+def test_choice_keeps_ids_with_their_numbers():
+    assert read_choice(SUSPECTS, [SHORT, ACCOUNT], [], []).own_ids == ["", ""]
+    choice = read_choice(SUSPECTS, [SHORT, ACCOUNT], [], [], ["LEE-1", ""])
+    assert list(zip(choice.accounts, choice.own_ids)) == [("34567890", "LEE-1"), ("44556677", "")]
+    assert "LEE" not in repr(choice)
+    for ids in ("LEE-1", {}, [], ["LEE-1"], ["LEE-1", None], ["LEE-1", 5], ["A", "B", "C"]):
+        with pytest.raises(ValueError, match="bad choice"):
+            read_choice(SUSPECTS, [SHORT, ACCOUNT], [], [], ids)
+
+
+# Scenario: three accounts are approved, the middle one with an ID of its own;
+# then the request is repeated with another ID.
+# Protects: the typed ID is saved, numbering goes on without a gap, and a
+# repeat keeps the saved ID and leaves the file alone.
+# A failure means typed IDs are ignored, or a second click changes an ID that
+# is already in copies.
+def test_own_ids_are_saved(make_settings):
+    settings = make_settings()
+    numbers = ["55443322", "66554433", "77665544"]
+    rows = [("55443322", "ACCT4"), ("66554433", "LEE-1"), ("77665544", "ACCT5")]
+    assert add_accounts(numbers, settings, ["", "LEE-1", ""]).ids == rows
+    assert read_dictionary(settings.dictionary) == SAMPLE_ROWS + rows
+    before = settings.dictionary.read_bytes()
+    assert add_accounts(numbers, settings, ["", "KIM-2", ""]) == Added(rows, None)
+    assert settings.dictionary.read_bytes() == before
+
+
+# Scenario: two accounts are approved, and one ID can't be used: it is an ACCT
+# ID, the same as the other one's, or contains the number of either account.
+# Protects: neither account is added, no backup is made, and the message names
+# the right number by its last 3 digits only.
+# A failure means half of a request is saved, or an ID carries an account
+# number into every copy.
+@pytest.mark.parametrize("ids, ending, reason", [
+    (["", "ACCT9"], "433", "given automatically"),
+    (["LEE-1", "lee1"], "433", "already has the ID LEE-1"),
+    (["C-55443322", ""], "322", "contains an account number"),
+    (["", "C-55443322"], "433", "contains an account number"),
+    (["C-66554433", ""], "322", "contains the number of another account"),
+])
+def test_one_bad_id_adds_nothing(make_settings, ids, ending, reason):
+    settings = make_settings()
+    before = settings.dictionary.read_bytes()
+    with pytest.raises(NotAccepted, match=f"ending {ending}: .*{reason}.*Nothing was added") as refused:
+        add_accounts(["55443322", "66554433"], settings, ids)
+    assert not re.search(r"\d{4}", str(refused.value))
+    assert settings.dictionary.read_bytes() == before
+    assert not list(settings.dictionary.parent.glob("*.backup-*"))
 
 
 # Scenario: the same account is approved twice.

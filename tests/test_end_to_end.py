@@ -1117,3 +1117,68 @@ def test_confirm_through_the_page(corpus, page):
     assert page.process.wait(timeout=60) == 0
     assert leaks("".join(iter(lambda: page.lines.get(timeout=5), None)), numbers) == []
     assert not list((corpus.root / "tmp").iterdir())
+
+
+# Scenario: on the real page server, with the network blocked: add an account
+# to the dictionary, scrub a file (ID in the copy), remove the account, scrub
+# (readable and listed), undo, scrub (same ID), interrupt.
+# Protects: the page's dictionary API changes what the scrubber replaces;
+# the remove and undo are consistent; no server answer or terminal line
+# holds the full account number.
+# A failure means adding or removing an account from the page has no effect
+# on what the scrubber does, or a full number leaks into a response or the log.
+def test_dictionary_through_the_page(corpus, page):
+    new_number = "55566677890"
+    csv_path = corpus.inputs / "new_account.csv"
+    csv_path.write_text(f"Account Number\n{new_number}\n", encoding="utf-8")
+
+    # Get the current version and add the new account to the dictionary.
+    status, listed = page.post_json("/api/dictionary/list", {"search": "", "show_originals": False})
+    assert status == 200
+    version = listed["version"]
+    next_id = listed["next_id"]
+
+    status, added = page.post_json("/api/dictionary/add", {"version": version, "number": new_number})
+    assert status == 200 and added["id"] == next_id
+    assert leaks(json.dumps(added), {new_number}) == []
+
+    # Scrub: the account is in the dictionary, so its ID appears in the copy.
+    result1 = _scrub_through_page(page, [csv_path])
+    assert result1["exit_code"] == 0
+    assert leaks(json.dumps(result1), {new_number}) == []
+    output1 = (corpus.out / "new_account.csv").read_text(encoding="utf-8")
+    assert next_id in output1 and new_number not in output1
+
+    # Remove the account (found by its ID in the masked list).
+    status, listed2 = page.post_json("/api/dictionary/list", {"search": "", "show_originals": False})
+    assert status == 200
+    entry = next(e for e in listed2["entries"] if e["id"] == next_id)
+    status, removed = page.post_json(
+        "/api/dictionary/remove", {"version": listed2["version"], "row": entry["row"]})
+    assert status == 200
+    assert leaks(json.dumps(removed), {new_number}) == []
+    undo_token = removed["undo"]
+
+    # Scrub: account not in dictionary; file stays readable and is listed.
+    result2 = _scrub_through_page(page, [csv_path])
+    assert result2["exit_code"] == EXIT_STILL_READABLE
+    assert leaks(json.dumps(result2), {new_number}) == []
+    assert new_number in (corpus.out / "new_account.csv").read_text(encoding="utf-8")
+
+    # Undo: the account is restored and gets the same ID.
+    status, undone = page.post_json("/api/dictionary/undo", {"undo": undo_token})
+    assert status == 200 and undone["id"] == next_id
+
+    # Scrub: the account has its old ID back in the output.
+    result3 = _scrub_through_page(page, [csv_path])
+    assert result3["exit_code"] == 0
+    assert leaks(json.dumps(result3), {new_number}) == []
+    output3 = (corpus.out / "new_account.csv").read_text(encoding="utf-8")
+    assert next_id in output3 and new_number not in output3
+
+    # Interrupt; the terminal log holds no full number.
+    page.interrupt()
+    assert page.process.wait(timeout=60) == 0
+    output = "".join(iter(lambda: page.lines.get(timeout=5), None))
+    assert leaks(output, {new_number}) == []
+    assert not list((corpus.root / "tmp").iterdir())
