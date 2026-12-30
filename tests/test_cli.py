@@ -189,6 +189,33 @@ def test_not_an_office_file(ws, capsys, name, program, old, new, content):
     assert "zip" not in out.lower() and not (ws.out / name).exists()
 
 
+# Scenario: PDFs that can't be read: one with a password, an empty one, one
+# cut off after its first line, and one that is plain text.
+# Protects: the message says in plain words what is wrong and what to do, with
+# no technical error or folder name in it, and nothing is written for the file.
+# A failure means the user gets a technical error and no way forward.
+@pytest.mark.parametrize("content, reason, advice", [
+    (None, "this PDF is password-protected.", "save a copy without one"),
+    (b"", "not a valid PDF file.", "Download or export it again"),
+    (b"%PDF-1.7\n", "not a valid PDF file.", "Download or export it again"),
+    (b"plain text", "not a valid PDF file.", "Download or export it again"),
+])
+def test_unreadable_pdf(ws, capsys, content, reason, advice):
+    source = ws.root / "a.pdf"
+    if content is None:
+        document = pymupdf.open()
+        document.new_page()
+        document.save(source, encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw")
+    else:
+        source.write_bytes(content)
+    assert ws.run(inputs=[source]) == 1
+    out = capsys.readouterr().out
+    failed = next(line for line in out.splitlines() if "FAILED" in line)
+    assert f"FAILED: {reason}" in failed and advice in failed
+    assert "Error" not in failed and str(ws.root) not in failed
+    assert not (ws.out / "a.pdf").exists()
+
+
 # Scenario: a real Word file with one part's bytes damaged, so it still opens
 # as a zip but that part can't be unpacked.
 # Protects: the message says part of the file is damaged, not that it isn't a

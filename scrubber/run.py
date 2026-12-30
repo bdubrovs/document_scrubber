@@ -74,6 +74,7 @@ from typing import AbstractSet, List, Optional
 from scrubber.detectors import account_key
 from scrubber.dictionary import AccountDictionary, DictionaryError, lock_file_for
 from scrubber.handlers import FileResult, handler_for, supported_extensions
+from scrubber.handlers.pdf_handler import UnreadablePdf
 from scrubber.report import FileReport, clean, hide_numbers, safe_error
 from scrubber.scrub import Replacement, TextScrubber
 from scrubber.settings import Settings, full_path
@@ -511,6 +512,9 @@ def _scrub_one(job: Job, staging: Path, scrubber: TextScrubber) -> FileReport:
     except zipfile.BadZipFile:  # Word and Excel files are zips inside
         target.unlink(missing_ok=True)
         return FileReport(name, error=_bad_office_file(job.source), suspects=job.name_suspects)
+    except UnreadablePdf as exc:  # its message is already in plain words
+        target.unlink(missing_ok=True)
+        return FileReport(name, error=str(exc), suspects=job.name_suspects)
     except Exception as exc:  # one bad file must not stop the run
         target.unlink(missing_ok=True)
         return FileReport(name, error=f"{type(exc).__name__}: {exc}", suspects=job.name_suspects)
