@@ -48,6 +48,10 @@ KEY RULES
       (which are not scrubbed).
     * Password-protected and damaged PDFs are refused (we can't read them).
       UnreadablePdf says so in plain words, which run.py shows as they are.
+    * PyMuPDF opens and repairs a PDF that was cut off early, and often it can
+      still be scrubbed. If it can't be saved, _save() checks whether pages
+      are gone, and only then calls the file damaged. _scrub_xmp() does the
+      same if the XMP metadata is gone. Any other failure keeps its own message.
 """
 
 from __future__ import annotations
@@ -114,7 +118,12 @@ class _Line:
 
 
 class UnreadablePdf(ValueError):
-    """The PDF can't be opened. The message says why and what to do, without a path."""
+    """The PDF can't be read. The message says why and what to do, without a path."""
+
+
+# What UnreadablePdf says about a file that is empty, damaged, cut off or no PDF.
+_NOT_VALID = ("not a valid PDF file. It may be empty or damaged. Download or "
+              "export it again, and try again")
 
 
 def _open_pdf(source: Path) -> pymupdf.Document:
@@ -131,8 +140,36 @@ def _open_pdf(source: Path) -> pymupdf.Document:
             raise UnreadablePdf(f"this PDF can't be read ({exc.strerror or 'unknown reason'}). "
                                 f"Check that you have permission to open it and that no other "
                                 f"program is using it, and try again") from None
-        raise UnreadablePdf("not a valid PDF file. It may be empty or damaged. Download or "
-                            "export it again, and try again") from None
+        raise UnreadablePdf(_NOT_VALID) from None
+
+
+def _has_lost_pages(document: pymupdf.Document) -> bool:
+    """True if the PDF has no pages, or lists a page that isn't in the file.
+
+    That is how a PDF that was cut off early looks once PyMuPDF has repaired it.
+    """
+    if document.page_count == 0:
+        return True
+    for number in range(document.page_count):
+        try:
+            page_object = document.xref_object(document.page_xref(number), compressed=True)
+        except RuntimeError:  # past the end of the file, or cut off halfway
+            return True
+        if not page_object.startswith("<<"):  # "null": the number is known, the page is gone
+            return True
+    return False
+
+
+def _save(document: pymupdf.Document, target: Path) -> None:
+    """Save the scrubbed PDF, or raise UnreadablePdf if it was cut off too early."""
+    try:
+        document.save(target, garbage=4, deflate=True, clean=True)
+    except (ValueError, pymupdf.mupdf.FzErrorArgument):
+        # What PyMuPDF raises for no pages, and for a missing page. Both can
+        # have other causes too, so look at the pages before blaming the file.
+        if _has_lost_pages(document):
+            raise UnreadablePdf(_NOT_VALID) from None
+        raise
 
 
 def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
@@ -173,7 +210,7 @@ def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
         _scrub_properties(document, scrubber, result)
         _scrub_xmp(document, scrubber, result)
 
-        document.save(target, garbage=4, deflate=True, clean=True)
+        _save(document, target)
     finally:
         document.close()
 
@@ -523,9 +560,13 @@ def _scrub_xmp(document, scrubber: TextScrubber, result: FileResult) -> None:
     """Scrub the XML copy of the document properties (XMP metadata).
 
     Always checked, not only when the plain properties changed: XMP can
-    hold values the plain properties don't.
+    hold values the plain properties don't. Raises UnreadablePdf if the PDF
+    says it has XMP but the XMP isn't there, as in a file cut off early.
     """
-    xmp = document.get_xml_metadata()
+    try:
+        xmp = document.get_xml_metadata()
+    except pymupdf.mupdf.FzErrorFormat:  # "object is not a stream"
+        raise UnreadablePdf(_NOT_VALID) from None
     if not xmp:
         return
     new_xmp, records = scrubber.scrub(xmp, "document properties (XMP)")

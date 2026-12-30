@@ -649,7 +649,9 @@ Not handled:
   `.docx` or `.xlsx` that is password-protected, damaged, or really an older
   format with a new extension fails, and the message says how to fix it: open
   it in Word or Excel and save it as a new file without a password. A `.pdf` that
-  is password-protected, empty or damaged fails too, with its own advice.
+  is password-protected, empty, damaged or cut off early (an incomplete
+  download) fails too, with its own advice. If enough of a cut-off PDF is left,
+  it is repaired and scrubbed instead.
 - Pictures, embedded objects other than Excel/Word files, and other
   unrecognised parts: a warning names them, and if such a part visibly holds
   an SSN or an account in the dictionary the whole file fails instead.
