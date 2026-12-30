@@ -118,10 +118,19 @@ class UnreadablePdf(ValueError):
 
 
 def _open_pdf(source: Path) -> pymupdf.Document:
-    """Open source, or raise UnreadablePdf if it is empty, damaged or no PDF at all."""
+    """Open source, or raise UnreadablePdf if it is locked, empty, damaged or no PDF."""
     try:
         return pymupdf.open(source)
     except pymupdf.FileDataError:  # an empty file's error is a kind of this one
+        # PyMuPDF raises the same error when it isn't allowed to read the file,
+        # so try reading it to tell the two apart.
+        try:
+            with open(source, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            raise UnreadablePdf(f"this PDF can't be read ({exc.strerror or 'unknown reason'}). "
+                                f"Check that you have permission to open it and that no other "
+                                f"program is using it, and try again") from None
         raise UnreadablePdf("not a valid PDF file. It may be empty or damaged. Download or "
                             "export it again, and try again") from None
 

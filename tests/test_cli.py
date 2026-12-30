@@ -34,6 +34,7 @@ import pytest
 from scrubber import cli
 from scrubber import run as run_module
 from scrubber.dictionary import AccountDictionary, DictionaryError
+from scrubber.handlers import pdf_handler
 from scrubber.settings import load_settings
 from tests.conftest import SAMPLE_ROWS, approve_found, read_dictionary, write_dictionary, zip_text
 
@@ -214,6 +215,33 @@ def test_unreadable_pdf(ws, capsys, content, reason, advice):
     assert f"FAILED: {reason}" in failed and advice in failed
     assert "Error" not in failed and str(ws.root) not in failed
     assert not (ws.out / "a.pdf").exists()
+
+
+# Scenario: a good PDF the user has no permission to read. PyMuPDF reports it
+# with the same error as a damaged one.
+# Protects: the message blames the permission, not the file, and shows no path.
+# A failure means the user downloads a good file again, which doesn't help.
+def test_pdf_without_permission(ws, monkeypatch):
+    source = ws.root / "a.pdf"
+    document = pymupdf.open()
+    document.new_page()
+    document.save(source)
+
+    def damaged(*args):
+        """pymupdf.open(), for a file it may not read."""
+        raise pymupdf.FileDataError(f"Failed to open file '{source}'.")
+
+    def refused(*args):
+        """open(), for a file the user may not read."""
+        raise PermissionError(13, "Permission denied", str(source))
+
+    monkeypatch.setattr(pdf_handler.pymupdf, "open", damaged)
+    monkeypatch.setattr(pdf_handler, "open", refused, raising=False)
+    with pytest.raises(pdf_handler.UnreadablePdf) as caught:
+        pdf_handler._open_pdf(source)
+    message = str(caught.value)
+    assert "can't be read (Permission denied)" in message and "damaged" not in message
+    assert str(ws.root) not in message
 
 
 # Scenario: a real Word file with one part's bytes damaged, so it still opens
