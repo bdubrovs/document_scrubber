@@ -190,8 +190,28 @@ def test_not_an_office_file(ws, capsys, name, program, old, new, content):
     assert "zip" not in out.lower() and not (ws.out / name).exists()
 
 
+def cut_pdf(pages, keep, xmp=False):
+    """The start of a made-up PDF, like a download that stopped early.
+
+    pages  how many pages the whole PDF has
+    keep   how much to keep: a number of bytes, or a share such as 0.25
+    xmp    True to give it XMP metadata, as most programs do
+    """
+    document = pymupdf.open()
+    for number in range(pages):
+        page = document.new_page()
+        for line in range(20):
+            page.insert_text((50, 60 + line * 20), f"Made-up page {number + 1} line {line + 1}")
+    if xmp:
+        document.set_xml_metadata("<x>made-up</x>")
+    content = document.tobytes()
+    return content[:keep if isinstance(keep, int) else int(len(content) * keep)]
+
+
 # Scenario: PDFs that can't be read: one with a password, an empty one, one
-# cut off after its first line, and one that is plain text.
+# cut off after its first line, one that is plain text, and three cut off early
+# that PyMuPDF does open: with no pages left, with some pages gone, and with
+# the metadata gone.
 # Protects: the message says in plain words what is wrong and what to do, with
 # no technical error or folder name in it, and nothing is written for the file.
 # A failure means the user gets a technical error and no way forward.
@@ -200,7 +220,10 @@ def test_not_an_office_file(ws, capsys, name, program, old, new, content):
     (b"", "not a valid PDF file.", "Download or export it again"),
     (b"%PDF-1.7\n", "not a valid PDF file.", "Download or export it again"),
     (b"plain text", "not a valid PDF file.", "Download or export it again"),
-])
+    (cut_pdf(1, 60), "not a valid PDF file.", "Download or export it again"),
+    (cut_pdf(5, 0.25), "not a valid PDF file.", "Download or export it again"),
+    (cut_pdf(1, 0.5, xmp=True), "not a valid PDF file.", "Download or export it again"),
+], ids=["password", "empty", "first line", "plain text", "no pages", "lost pages", "lost metadata"])
 def test_unreadable_pdf(ws, capsys, content, reason, advice):
     source = ws.root / "a.pdf"
     if content is None:
@@ -215,6 +238,38 @@ def test_unreadable_pdf(ws, capsys, content, reason, advice):
     assert f"FAILED: {reason}" in failed and advice in failed
     assert "Error" not in failed and str(ws.root) not in failed
     assert not (ws.out / "a.pdf").exists()
+
+
+# Scenario: a five-page PDF that lost only its last part, where every page is
+# still there.
+# Protects: it is repaired and scrubbed as before, with the text of all pages.
+# A failure means a file that can still be used is refused, or loses text.
+def test_slightly_cut_off_pdf(ws):
+    source = ws.root / "a.pdf"
+    source.write_bytes(cut_pdf(5, 0.9))
+    assert ws.run(inputs=[source]) == 0
+    with pymupdf.open(ws.out / "a.pdf") as document:
+        assert [f"Made-up page {number} line 20" in page.get_text()
+                for number, page in enumerate(document, 1)] == [True] * 5
+
+
+# Scenario: saving a sound PDF fails for a reason of its own.
+# Protects: that error is passed on as it is.
+# A failure means the user is told to download a good file again, and the real
+# problem stays hidden.
+@pytest.mark.parametrize("error", [ValueError, pymupdf.mupdf.FzErrorArgument])
+def test_other_save_failures_keep_their_message(tmp_path, monkeypatch, error):
+    document = pymupdf.open()
+    document.new_page()
+
+    def refused(*args, **kwargs):
+        """document.save(), failing for another reason."""
+        raise error("something else")
+
+    monkeypatch.setattr(document, "save", refused)
+    with pytest.raises(error, match="something else") as caught:
+        pdf_handler._save(document, tmp_path / "a.pdf")
+    assert not isinstance(caught.value, pdf_handler.UnreadablePdf)
 
 
 # Scenario: a good PDF the user has no permission to read. PyMuPDF reports it
