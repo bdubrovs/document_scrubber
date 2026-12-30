@@ -1321,3 +1321,25 @@ def test_many_files_stay_usable(corpus, server, tab):
         "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
     )
     tab.unroute("**/api/run*")
+
+
+# Scenario: a run's results in a phone-wide window, with an output folder whose
+# long path has no space or dash to break at.
+# Protects: the path wraps, so the page doesn't scroll sideways.
+# A failure means part of the results is out of view in a narrow window.
+def test_long_output_folder_wraps(corpus, server, tab):
+    tab.set_viewport_size({"width": 375, "height": 800})
+    groups = ("likely", "possible_ssn", "unsure")
+    result = {"exit_code": 0, "error": None, "readable_note": "", "denied": [], "confirmed": None,
+              "files": [{"name": "a.csv", "status": "ok", "message": "", "replacements": [],
+                         "warnings": [], "download": None, "readable": 0}],
+              "suspects": {group: {"total": 0, "items": []} for group in groups},
+              "output_folder": "/" + "folder" * 20, "show_originals": False, "run": "fake-run"}
+    tab.route("**/api/run*", lambda route: route.fulfill(json=result))
+    single = corpus.root / "narrow.txt"
+    single.write_text("hello\n")
+    tab.set_input_files("#picker", single)
+    tab.click("#scrub")
+    tab.locator("#progress", has_text="Done.").wait_for(timeout=60_000)
+    assert "folderfolder" in tab.locator("#summary").inner_text()
+    assert tab.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

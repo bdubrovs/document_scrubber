@@ -451,6 +451,30 @@ def test_save_lock_unusual_folders(dictionary_path, monkeypatch):
     monkeypatch.undo()
 
 
+# Scenario: the dictionary's folder is read-only, so no lock file can be made
+# and there is none to open either.
+# Protects: the message names the folder as the cause, and the dictionary stays
+# as it was.
+# A failure means the user reads "No such file" and looks for the wrong problem.
+def test_read_only_folder_is_named(dictionary_path, monkeypatch):
+    d = AccountDictionary.load(dictionary_path)
+    d.id_for("99999999")
+    before = dictionary_path.read_bytes()
+    real_open = open
+
+    def read_only(file, mode="r", *args, **kwargs):
+        """open(), in a folder where no file can be made."""
+        if str(file).endswith("scrubber-lock") and "a" in mode:
+            raise PermissionError(13, "Permission denied")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", read_only)
+    with pytest.raises(DictionaryError, match="folder holding accounts.xlsx is read-only"):
+        d.save(backup=False)
+    monkeypatch.undo()
+    assert dictionary_path.read_bytes() == before
+
+
 # Scenario: the shipped accounts.template.xlsx, used as is and filled in.
 # Protects: the template loads as an empty dictionary, and once rows are
 # typed into it (number column is text, so zeros stay) they are used and

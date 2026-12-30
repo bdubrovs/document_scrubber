@@ -169,6 +169,8 @@ details summary { cursor: pointer; color: var(--accent); }
 #confirmed:empty { display: none; }
 #confirmed:focus { outline: none; }
 #confirmed p { margin: 4px 0; word-break: break-word; }
+/* A long output folder wraps instead of making a narrow page scroll sideways. */
+#summary { overflow-wrap: anywhere; }
 
 /* Tabs (Scrub / Dictionary / Settings) */
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }

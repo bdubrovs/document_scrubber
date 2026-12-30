@@ -46,7 +46,8 @@ KEY RULES
       A PDF with no text at all is skipped and not written; otherwise every
       page holding pictures is named in a warning, and so are attached files
       (which are not scrubbed).
-    * Password-protected PDFs are refused (we can't read them).
+    * Password-protected and damaged PDFs are refused (we can't read them).
+      UnreadablePdf says so in plain words, which run.py shows as they are.
 """
 
 from __future__ import annotations
@@ -112,13 +113,36 @@ class _Line:
                      if box is not None and not char.isspace()), None)
 
 
+class UnreadablePdf(ValueError):
+    """The PDF can't be opened. The message says why and what to do, without a path."""
+
+
+def _open_pdf(source: Path) -> pymupdf.Document:
+    """Open source, or raise UnreadablePdf if it is locked, empty, damaged or no PDF."""
+    try:
+        return pymupdf.open(source)
+    except pymupdf.FileDataError:  # an empty file's error is a kind of this one
+        # PyMuPDF raises the same error when it isn't allowed to read the file,
+        # so try reading it to tell the two apart.
+        try:
+            with open(source, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            raise UnreadablePdf(f"this PDF can't be read ({exc.strerror or 'unknown reason'}). "
+                                f"Check that you have permission to open it and that no other "
+                                f"program is using it, and try again") from None
+        raise UnreadablePdf("not a valid PDF file. It may be empty or damaged. Download or "
+                            "export it again, and try again") from None
+
+
 def scrub_pdf(source: Path, target: Path, scrubber: TextScrubber) -> FileResult:
     """Scrub one PDF from source into target."""
     result = FileResult()
-    document = pymupdf.open(source)
+    document = _open_pdf(source)
     try:
         if document.needs_pass:
-            raise ValueError("PDF is password-protected")
+            raise UnreadablePdf("this PDF is password-protected. Open it with its password, "
+                                "save a copy without one and try again")
 
         text_pages, image_only_pages, picture_pages = 0, [], []
         for page in document:

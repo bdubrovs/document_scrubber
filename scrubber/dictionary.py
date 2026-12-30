@@ -688,6 +688,10 @@ def save_lock(path: Path) -> Iterator[None]:
         # Locking works on a file opened read-only, so try that.
         try:
             handle = open(lock_path, "rb")
+        except FileNotFoundError:
+            # There is no lock file: the folder itself refused to make one.
+            raise DictionaryError(f"the folder holding {path.name} is read-only, or you don't "
+                                  f"have permission to save in it; nothing was saved") from None
         except OSError as exc:
             raise DictionaryError(f"can't open the lock file next to {path.name}: "
                                   f"{exc.strerror or exc}") from None
